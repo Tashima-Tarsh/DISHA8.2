@@ -44,7 +44,7 @@ jobs:
             if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$MANUAL_RELEASE" == true ]]; then
               enabled=true
             elif [[ "$GITHUB_EVENT_NAME" == push && "$BEFORE" =~ ^[0-9a-f]{40}$ ]] && git cat-file -e "$BEFORE^{commit}"; then
-              if git diff --quiet "$BEFORE" "$GITHUB_SHA" -- releases/checkout-workflow/ releases/agentic/ releases/website/checkout/frontend/ ':(exclude)releases/checkout-workflow/n8n/test-dispatch.sh' ':(exclude)releases/checkout-workflow/n8n/compose.ci.yml' ':(exclude)releases/checkout-workflow/n8n/compose.regular-ci.yml'; then
+              if git diff --quiet "$BEFORE" "$GITHUB_SHA" -- ops/release-production.sh releases/checkout-workflow/ releases/agentic/ releases/website/checkout/frontend/ ':(exclude)releases/checkout-workflow/n8n/test-dispatch.sh' ':(exclude)releases/checkout-workflow/n8n/compose.ci.yml' ':(exclude)releases/checkout-workflow/n8n/compose.regular-ci.yml'; then
                 :
               else
                 rc=$?
