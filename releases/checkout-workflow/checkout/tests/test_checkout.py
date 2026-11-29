@@ -79,14 +79,18 @@ def test_callback_is_idempotent_and_unverified(client):
     assert len(client.get(path + "/events", headers=headers).json()) == 1
 
 
-def test_synthetic_proof_is_unverified_and_cannot_replay(client):
+def test_client_submitted_proof_is_always_rejected(client):
     _, path, headers = create(client)
-    receipt = client.post("/api/demo/sessions/" + path.rsplit("/", 1)[-1] + "/issue-test-proof", headers=headers).json()["receipt"]
-    response = client.post(path + "/proof", headers=headers, json={"receipt": receipt}).json()
-    assert response["test_attested"] and not response["financially_verified"]
-    response = client.post(path + "/proof", headers=headers, json={"receipt": receipt}).json()
-    assert response["result"] == "REPLAY"
-    assert response["state"] == "SIMULATED_PROOF_VALID"
+    # Any client-submitted receipt is rejected; never settles, never attested.
+    response = client.post(path + "/proof", headers=headers, json={"receipt": {"payload": {"txref": "fake-123"}}}).json()
+    assert response["result"] == "EVIDENCE_REJECTED"
+    assert response["financially_verified"] is False
+    assert "test_attested" not in response
+    assert response["state"] != "SIMULATED_PROOF_VALID"
+    # Replaying the same rejected proof is still a rejection, not a success.
+    response = client.post(path + "/proof", headers=headers, json={"receipt": {"payload": {"txref": "fake-123"}}}).json()
+    assert response["result"] == "EVIDENCE_REJECTED"
+    assert response["financially_verified"] is False
 
 
 def test_expired_session(client):
