@@ -15,9 +15,9 @@ def client(tmp_path, monkeypatch):
         yield client
 
 
-def create(client, mode="P2P", mcc=None):
+def create(client, mode="P2P", mcc=None, *, amount_paise=49900):
     response = client.post("/api/sessions", json={
-        "mode": mode, "vpa": "person@upi", "name": "Person", "amount_paise": 49900, "mcc": mcc,
+        "mode": mode, "vpa": "person@upi", "name": "Person", "amount_paise": amount_paise, "mcc": mcc,
     })
     assert response.status_code == 201
     session = response.json()
@@ -70,7 +70,8 @@ def test_personal_mcc_rejected(client):
 
 
 def test_callback_is_idempotent_and_unverified(client):
-    _, path, headers = create(client)
+    session, path, headers = create(client, amount_paise=100)
+    assert session["amount_paise"] == 100
     for _ in range(2):
         response = client.post(path + "/observe", headers=headers, json={"event": "BROWSER_RESUMED"})
         assert response.json()["state"] == "BROWSER_RETURNED"

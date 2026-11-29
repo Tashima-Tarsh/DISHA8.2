@@ -37,7 +37,7 @@ export const PaymentSafety: React.FC = () => {
           </div>
         ))}
       </div>
-      <button className="btn-primary" style={{"marginTop":"1.5rem"}} onClick={() => window.location.href='/checkout'}>Create Verified Checkout</button>
+      <button className="btn-primary" style={{"marginTop":"1.5rem"}} onClick={() => window.location.href='https://checkout.disha8-2.thenitishkr.in/agenticcheckouttest'}>Try the ₹1 checkout</button>
     </section>
   )
 }

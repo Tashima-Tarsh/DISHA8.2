@@ -21,7 +21,7 @@ local_image[workflow]=agentic-n8n:ci
 container[checkout]=checkout
 container[agentic]=agentic
 container[workflow]=workflow
-keys=(index.html merchant-login/index.html superadmin-login/index.html merchant-portal/index.html owner-dashboard/index.html agent-portal/index.html checkout/index.html public-landing/index.html)
+keys=(index.html about/index.html how-it-works/index.html payment-safety/index.html compare-and-save/index.html contact/index.html privacy/index.html terms/index.html cookie-preferences/index.html checkout/index.html public-landing/index.html)
 changed=()
 published=()
 refresh_website() {
