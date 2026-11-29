@@ -78,7 +78,7 @@ def device_bearer(request: Request, authorization: Token = None, *, allow_offlin
     """Authenticate an enrolled device using its stored credential.
 
     By default the device must be ONLINE. Pass allow_offline=True for the
-    heartbeat endpoint so a device that fell OFFLINE (missed the 90s window)
+    status and heartbeat endpoints so a device that fell OFFLINE (missed the 90s window)
     can re-heartbeat and come back online instead of being locked out.
     Revoked or expired credentials are still rejected.
     """
@@ -100,7 +100,7 @@ def device_bearer(request: Request, authorization: Token = None, *, allow_offlin
         raise HTTPException(401, "Device revoked")
     if row["expires"] is not None and row["expires"] <= now:
         raise HTTPException(401, "Device credential expired")
-    if row["state"] != DEVICE_STATE_ONLINE and not allow_offline:
+    if row["state"] != DEVICE_STATE_ONLINE and not (allow_offline and row["state"] == DEVICE_STATE_OFFLINE):
         raise HTTPException(401, "Device not enrolled")
     return row
 
@@ -941,7 +941,7 @@ def device_pair(request: Request, item: DevicePairInput):
 @router.get("/android/device/status")
 def device_status(request: Request, authorization: Token = None):
     """Return only the authenticated device's own connection status."""
-    identity = device_bearer(request, authorization, )
+    identity = device_bearer(request, authorization, allow_offline=True)
     with request.app.state.engine.connect() as conn:
         row = conn.execute(select(devices).where(
             devices.c.device_id == identity["device_id"]
@@ -963,7 +963,7 @@ def device_heartbeat(request: Request, authorization: Token = None):
     Allows an OFFLINE device to re-heartbeat and return to ONLINE; revoked
     or expired credentials are still rejected.
     """
-    row = device_bearer(request, authorization, )
+    row = device_bearer(request, authorization, allow_offline=True)
     ts = now()
     with request.app.state.engine.begin() as conn:
         conn.execute(
