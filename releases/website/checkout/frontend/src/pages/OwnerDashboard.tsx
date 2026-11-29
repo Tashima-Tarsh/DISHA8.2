@@ -82,8 +82,7 @@ export const OwnerDashboard: React.FC = () => {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
 
-  const isLocalAdmin = localStorage.getItem('disha_superadmin_auth') === 'authenticated'
-  const isAuthorized = (isLoaded && isSignedIn) || isLocalAdmin
+  const isAuthorized = isLoaded && isSignedIn
 
   const [tab, setTab] = useState<AdminTab>('executive')
   const [sidebarOpen, setSidebarOpen] = useState(false)
@@ -98,10 +97,10 @@ export const OwnerDashboard: React.FC = () => {
   const [provBiz, setProvBiz] = useState('')
 
   useEffect(() => {
-    if (isLoaded && !isSignedIn && !isLocalAdmin) {
+    if (isLoaded && !isSignedIn) {
       navigate('/superadmin-login', { replace: true })
     }
-  }, [isLoaded, isSignedIn, isLocalAdmin, navigate])
+  }, [isLoaded, isSignedIn, navigate])
 
   const overviewQ = useQuery({
     queryKey: ['sa-overview'],
@@ -417,7 +416,7 @@ export const OwnerDashboard: React.FC = () => {
     []
   )
 
-  if (!isLoaded && !isLocalAdmin) {
+  if (!isLoaded) {
     return (
       <div className="disha-saas-root flex flex-col items-center justify-center min-h-screen bg-[#FAF8F4] text-[#1C2120] p-6">
         <div className="animate-spin w-8 h-8 border-4 border-[#065F46] border-t-transparent rounded-full mb-3" />
@@ -466,8 +465,7 @@ export const OwnerDashboard: React.FC = () => {
 
   const adminEmail =
     user?.primaryEmailAddress?.emailAddress ||
-    localStorage.getItem('disha_superadmin_email') ||
-    'nitish@thenitishkr.in'
+    'Signed-in user'
 
   return (
     <div className="disha-saas-root flex">
@@ -533,8 +531,6 @@ export const OwnerDashboard: React.FC = () => {
           <button
             type="button"
             onClick={async () => {
-              localStorage.removeItem('disha_superadmin_auth')
-              localStorage.removeItem('disha_superadmin_email')
               if (isSignedIn) await signOut({ redirectUrl: '/superadmin-login' })
               else navigate('/superadmin-login', { replace: true })
             }}
