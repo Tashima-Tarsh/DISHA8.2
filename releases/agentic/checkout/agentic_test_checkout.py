@@ -24,7 +24,7 @@ def auto_enabled():
 
 
 def scope(conn, *, lock=False):
-    identity = os.getenv("AGENTIC_LOGIN_MERCHANT_ID", "")
+    identity = os.getenv("AGENTIC_TEST_MERCHANT_ID", "").strip() or os.getenv("AGENTIC_LOGIN_MERCHANT_ID", "").strip()
     if not re.fullmatch(r"[0-9a-f]{32}", identity):
         raise HTTPException(503, "Test checkout not configured")
     query = select(accounts.c.id).where(accounts.c.merchant_id == identity).order_by(accounts.c.id).limit(2)

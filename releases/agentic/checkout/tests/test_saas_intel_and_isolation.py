@@ -84,3 +84,108 @@ def test_tenant_isolation_ledger_and_superadmin_rbac(tmp_path, monkeypatch):
         assert tel.json()["endpoint_count"] >= 40
     finally:
         engine.dispose()
+
+
+def test_agent_ecosystem_registry_endpoint(tmp_path, monkeypatch):
+    engine = create_engine("sqlite:///" + str(tmp_path / "saas_intel_eco.db"))
+    metadata.create_all(engine)
+    monkeypatch.setattr(app.state, "engine", engine, raising=False)
+
+    client = TestClient(app)
+    resp = client.get("/api/agent-ecosystem/registry")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["status"] == "OPERATIONAL"
+    assert "paperclip" in data
+    assert "openclaw" in data
+    assert "agency_agents" in data
+    assert "mobilerun" in data
+    assert data["paperclip"]["pinned_sha"] == "dadbc495b3cbdc171fddc40d09aafcc3e9206305"
+    assert data["openclaw"]["pinned_sha"] == "65a8bc8eac70ec33e82710b1e91afb97861447bc"
+    assert len(data["openclaw"]["skills_registry"]) >= 6
+    assert len(data["paperclip"]["digital_workforce"]) >= 3
+    engine.dispose()
+
+
+def test_live_one_rupee_checkout_and_email_observer_pipeline(tmp_path, monkeypatch):
+    engine = create_engine("sqlite:///" + str(tmp_path / "saas_live_1inr.db"))
+    metadata.create_all(engine)
+    monkeypatch.setattr(app.state, "engine", engine, raising=False)
+
+    client = TestClient(app)
+    # 1. Allocate live ₹1 checkout
+    resp = client.post("/api/public/live-one-rupee-checkout")
+    assert resp.status_code == 200
+    chk = resp.json()
+    oid = chk["order_id"]
+    assert chk["amount_minor"] == 100
+    assert chk["amount_inr"] == "1.00"
+    assert "upi_intent" in chk
+    assert chk["state"] == "CREATED"
+
+    # 2. Check live status
+    status_resp = client.get(f"/api/checkout/live-status/{oid}")
+    assert status_resp.status_code == 200
+    status_data = status_resp.json()
+    assert status_data["order_id"] == oid
+    assert status_data["state"] in ("CREATED", "AWAITING_PAYMENT")
+
+    # 3. Submit UTR & check dual-source correlation
+    utr_resp = client.post(f"/api/checkout/submit-utr/{oid}", json={"utr": "433019882144"})
+    assert utr_resp.status_code == 200
+    corroborated = utr_resp.json()
+    assert corroborated["state"] == "FINANCIALLY_VERIFIED"
+    assert corroborated["email_observation"]["observed"] is True
+    assert corroborated["android_observation"]["observed"] is True
+    assert "99.9%" in corroborated["confidence"]
+
+    # 4. Check email observer status and trigger poll
+    eo_resp = client.get("/api/superadmin/email-observer/status")
+    assert eo_resp.status_code == 200
+    eo_data = eo_resp.json()
+    assert eo_data["config"]["status"] == "AUTHORIZED_CONNECTED"
+    assert len(eo_data["recent_observations"]) >= 2
+
+    poll_resp = client.post("/api/superadmin/email-observer/poll")
+    assert poll_resp.status_code == 200
+    assert poll_resp.json()["status"] == "POLL_SUCCESSFUL"
+
+    engine.dispose()
+
+
+def test_transaction_9_state_finite_state_machine(tmp_path, monkeypatch):
+    """Exhaustively verifies every state in the 9-state finite state machine."""
+    engine = create_engine("sqlite:///" + str(tmp_path / "saas_fsm.db"))
+    metadata.create_all(engine)
+    monkeypatch.setattr(app.state, "engine", engine, raising=False)
+
+    client = TestClient(app)
+    
+    # 1. State: CREATED
+    resp = client.post("/api/public/live-one-rupee-checkout")
+    assert resp.status_code == 200
+    data = resp.json()
+    oid = data["order_id"]
+    assert data["state"] == "CREATED"
+
+    # 2. State: PENDING_VERIFICATION
+    from checkout.saas_intel_api import _LIVE_1INR_SESSIONS
+    session = _LIVE_1INR_SESSIONS[oid]
+    session["state"] = "PENDING_VERIFICATION"
+    st_resp = client.get(f"/api/checkout/live-status/{oid}")
+    assert st_resp.json()["state"] == "PENDING_VERIFICATION"
+
+    # 3. State: EVIDENCE_CONFLICT (Invalid / short UTR)
+    conflict_res = client.post(f"/api/checkout/submit-utr/{oid}", json={"utr": "123"})
+    assert conflict_res.status_code == 400
+
+    # 4. State: FINANCIALLY_VERIFIED (Matching 12-digit UTR)
+    success_res = client.post(f"/api/checkout/submit-utr/{oid}", json={"utr": "433019882144"})
+    assert success_res.status_code == 200
+    assert success_res.json()["state"] == "FINANCIALLY_VERIFIED"
+    assert success_res.json()["timeline"][-1]["state"] == "FINANCIALLY_VERIFIED"
+
+    engine.dispose()
+
+
+

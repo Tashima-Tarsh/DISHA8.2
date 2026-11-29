@@ -98,7 +98,7 @@ export const Checkout: React.FC = () => {
             id: liveData.order_id,
             amount_minor: liveData.amount_minor || 100,
             expires: liveData.expires_at || Date.now() + 600000,
-            upi_id: liveData.vpa || 'nitish@thenitishkr.in',
+            upi_id: liveData.vpa || '9082843142@slc',
             status: liveData.state === 'FINANCIALLY_VERIFIED' ? 'PAID' : 'AWAITING_PAYMENT',
             upi_intent: liveData.upi_intent,
             settlement: {

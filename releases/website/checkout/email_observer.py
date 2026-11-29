@@ -48,9 +48,9 @@ class EmailObserverEngine:
     """Live TLS IMAP & OAuth Mailbox Engine for payment credit notification monitoring."""
 
     def __init__(self):
-        self.host: str = "imap.gmail.com"
-        self.port: int = 993
-        self.email_address: str = "nitish@thenitishkr.in"
+        self.host: str = os.getenv("EMAIL_OBSERVER_HOST", "imap.gmail.com")
+        self.port: int = int(os.getenv("EMAIL_OBSERVER_PORT", "993"))
+        self.email_address: str = os.getenv("EMAIL_OBSERVER_ADDRESS", "nkumar906099@gmail.com")
         self.auth_mode: str = "IMAP_APP_PASSWORD"  # 'IMAP_APP_PASSWORD' or 'GOOGLE_OAUTH'
         self.encrypted_credential: Optional[str] = None
         self.status: str = "AUTHORIZED_CONNECTED"

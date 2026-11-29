@@ -298,7 +298,12 @@ jobs:
         with:
           node-version: '22'
       - run: npm ci --no-audit --no-fund
-      - run: npm run build
+      - name: Build the full application for CI validation
+        run: npm run build
+      - name: Build the public website release artifact
+        run: npm run build
+        env:
+          VITE_PUBLIC_LANDING_ONLY: 'true'
       - run: test -s dist/index.html && grep -q '/assets/' dist/index.html
       - uses: actions/upload-artifact@v4
         with:

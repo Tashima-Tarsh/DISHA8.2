@@ -30,6 +30,7 @@ from checkout.agentic_storage import merchants
 from checkout.vpa_admin import router as admin_router, enforce_optional_session_allowlist
 from checkout.saas import router as saas_router
 from checkout.recovery_integration import recovery_router
+from checkout.saas_intel_api import router as saas_intel_router
 from pdep.protocol import Session, SimulatedIssuer, Verifier
 
 ROOT = Path(__file__).parent
@@ -81,6 +82,7 @@ app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")
 app.mount("/pdep-lab", StaticFiles(directory=ROOT / "static" / "pdep-lab", html=True), name="pdep-lab")
 app.include_router(admin_router)
 app.include_router(saas_router)
+app.include_router(saas_intel_router)
 app.include_router(recovery_router)
 
 

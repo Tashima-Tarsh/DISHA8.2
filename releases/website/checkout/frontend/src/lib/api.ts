@@ -16,18 +16,9 @@ export async function apiRequest<T>(
   getToken: () => Promise<string | null>,
   options: RequestInit = {}
 ): Promise<T> {
-  let token = await getToken().catch(() => null)
+  const token = await getToken().catch(() => null)
   const headers: Record<string, string> = {
     ...(options.headers as Record<string, string>),
-  }
-
-  // Support local platform owner authentication session when Clerk JWT is not present
-  if (!token && typeof window !== 'undefined') {
-    if (localStorage.getItem('disha_superadmin_auth') === 'authenticated') {
-      headers['X-Superadmin-Auth'] = 'authenticated'
-      headers['X-Superadmin-Email'] = localStorage.getItem('disha_superadmin_email') || 'nitish@thenitishkr.in'
-      token = 'disha_superadmin_authorized'
-    }
   }
 
   if (token) {
