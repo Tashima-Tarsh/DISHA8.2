@@ -1,0 +1,157 @@
+#!/usr/bin/env bash
+# Run only from the protected production job, using artifacts from the same CI run.
+set -Eeuo pipefail
+umask 077
+: "${GITHUB_SHA:?}" "${PROD_AWS_ACCOUNT:?}" "${PROD_ECS_CLUSTER:?}" "${PROD_WEBSITE_BUCKET:?}" "${PROD_WEBSITE_DISTRIBUTION:?}"
+[[ "$GITHUB_SHA" =~ ^[a-f0-9]{40}$ ]]
+[[ "$(aws sts get-caller-identity --query Account --output text)" == "$PROD_AWS_ACCOUNT" ]]
+registry="$PROD_AWS_ACCOUNT.dkr.ecr.$AWS_REGION.amazonaws.com"
+work=$(mktemp -d)
+components=(checkout agentic workflow)
+declare -A service repo local_image container previous revision digest
+service[checkout]=$PROD_CHECKOUT_SERVICE
+service[agentic]=$PROD_AGENTIC_SERVICE
+service[workflow]=$PROD_WORKFLOW_SERVICE
+repo[checkout]=$PROD_CHECKOUT_ECR
+repo[agentic]=$PROD_AGENTIC_ECR
+repo[workflow]=$PROD_WORKFLOW_ECR
+local_image[checkout]=pdep-checkout:test
+local_image[agentic]=agentic-pay:ci
+local_image[workflow]=agentic-n8n:ci
+container[checkout]=checkout
+container[agentic]=agentic
+container[workflow]=workflow
+keys=(index.html merchant-login/index.html superadmin-login/index.html merchant-portal/index.html owner-dashboard/index.html agent-portal/index.html checkout/index.html public-landing/index.html)
+changed=()
+published=()
+refresh_website() {
+  local invalidation
+  invalidation=$(aws cloudfront create-invalidation --distribution-id "$PROD_WEBSITE_DISTRIBUTION" --paths '/*' --query Invalidation.Id --output text)
+  aws cloudfront wait invalidation-completed --distribution-id "$PROD_WEBSITE_DISTRIBUTION" --id "$invalidation"
+}
+cleanup() {
+  local rc=$?
+  trap - EXIT INT TERM
+  if (( rc != 0 )); then
+    set +e
+    echo "::error::Release failed. Restoring prior ECS revisions and website index objects."
+    for k in "${changed[@]}"; do
+      aws ecs update-service --cluster "$PROD_ECS_CLUSTER" --service "${service[$k]}" --task-definition "${previous[$k]}" >/dev/null || echo "::error::ECS rollback update failed for $k"
+    done
+    for k in "${changed[@]}"; do
+      aws ecs wait services-stable --cluster "$PROD_ECS_CLUSTER" --services "${service[$k]}" || echo "::error::ECS rollback stability check failed for $k"
+    done
+    for i in "${published[@]}"; do
+      key="${keys[$i]}"
+      if [[ -f "$work/site-$i.absent" ]]; then
+        aws s3api delete-object --bucket "$PROD_WEBSITE_BUCKET" --key "$key" >/dev/null || echo "::error::Website rollback delete failed for $key"
+        continue
+      fi
+      # Restore the backed-up object and its original HTTP metadata.
+      jq --arg bucket "$PROD_WEBSITE_BUCKET" --arg key "$key" \
+        '{Bucket:$bucket,Key:$key,ContentType,CacheControl,ContentEncoding,ContentDisposition,ContentLanguage,Metadata,Expires} | with_entries(select(.value != null))' \
+        "$work/site-$i.json" > "$work/site-$i.restore.json"
+      aws s3api put-object --cli-input-json "file://$work/site-$i.restore.json" --body "$work/site-$i.body" >/dev/null || echo "::error::Website rollback failed for $key"
+    done
+    if (( ${#published[@]} > 0 )); then
+      refresh_website || echo "::error::Website rollback cache invalidation failed"
+    fi
+  fi
+  rm -rf "$work"
+  exit "$rc"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+test -s release-artifacts/website/index.html
+test -d release-artifacts/website/assets
+for k in "${components[@]}"; do
+  artifact="release-artifacts/release-$k/release-$k.tar.gz"
+  test -s "$artifact"
+  gzip -dc "$artifact" | docker load >/dev/null
+  docker image inspect "${local_image[$k]}" >/dev/null
+  aws ecs describe-services --cluster "$PROD_ECS_CLUSTER" --services "${service[$k]}" > "$work/$k.service.json"
+  jq -e '(.failures|length)==0 and (.services|length)==1 and (.services[0] | .desiredCount > 0 and .runningCount == .desiredCount and (.deployments|length)==1 and .deployments[0].rolloutState=="COMPLETED")' "$work/$k.service.json" >/dev/null
+  previous[$k]=$(jq -er '.services[0].taskDefinition' "$work/$k.service.json")
+  aws ecs describe-task-definition --task-definition "${previous[$k]}" --include TAGS > "$work/$k.original.json"
+  jq -e --arg name "${container[$k]}" '[.taskDefinition.containerDefinitions[] | select(.name==$name)] | length==1' "$work/$k.original.json" >/dev/null
+done
+# Back up index objects before changing any AWS runtime. Existing hashed assets
+# are retained. Missing SPA index objects can be restored by deleting new ones.
+for i in "${!keys[@]}"; do
+  if aws s3api get-object --bucket "$PROD_WEBSITE_BUCKET" --key "${keys[$i]}" "$work/site-$i.body" > "$work/site-$i.json" 2>"$work/site-$i.err"; then
+    :
+  elif grep -qE 'NoSuchKey|Not Found|\(404\)' "$work/site-$i.err"; then
+    touch "$work/site-$i.absent"
+  else
+    echo "::error::Unable to back up existing website object; release blocked"
+    exit 1
+  fi
+done
+aws ecr get-login-password --region "$AWS_REGION" | docker login --username AWS --password-stdin "$registry" >/dev/null
+for k in "${components[@]}"; do
+  image="$registry/${repo[$k]}:$GITHUB_SHA"
+  local_id=$(docker image inspect --format '{{.Id}}' "${local_image[$k]}")
+  # Existing immutable tag is reusable only if its image config matches the
+  # exact tested Docker image. Never delete or overwrite release tags.
+  aws ecr batch-get-image --repository-name "${repo[$k]}" --image-ids "imageTag=$GITHUB_SHA" > "$work/$k.existing.json"
+  if jq -e '(.images|length)==1' "$work/$k.existing.json" >/dev/null; then
+    existing_id=$(jq -er '.images[0].imageManifest | fromjson | .config.digest' "$work/$k.existing.json")
+    [[ "$existing_id" == "$local_id" ]]
+  else
+    jq -e '(.failures|length)==1 and .failures[0].failureCode=="ImageNotFound"' "$work/$k.existing.json" >/dev/null
+    docker tag "${local_image[$k]}" "$image"
+    docker push "$image"
+  fi
+  digest[$k]=$(aws ecr describe-images --repository-name "${repo[$k]}" --image-ids "imageTag=$GITHUB_SHA" --query 'imageDetails[0].imageDigest' --output text)
+  [[ "${digest[$k]}" =~ ^sha256:[a-f0-9]{64}$ ]]
+  aws ecr batch-get-image --repository-name "${repo[$k]}" --image-ids "imageDigest=${digest[$k]}" > "$work/$k.published.json"
+  [[ "$(jq -er '.images[0].imageManifest | fromjson | .config.digest' "$work/$k.published.json")" == "$local_id" ]]
+  pin="$registry/${repo[$k]}@${digest[$k]}"
+  jq --arg name "${container[$k]}" --arg image "$pin" '
+    . as $original | .taskDefinition |
+    .containerDefinitions |= map(if .name==$name then .image=$image else . end) |
+    del(.taskDefinitionArn,.revision,.status,.requiresAttributes,.compatibilities,.registeredAt,.registeredBy,.deregisteredAt) |
+    if ($original.tags // [] | length)>0 then .tags=$original.tags else . end
+  ' "$work/$k.original.json" > "$work/$k.register.json"
+done
+for k in "${components[@]}"; do
+  revision[$k]=$(aws ecs register-task-definition --cli-input-json "file://$work/$k.register.json" --query 'taskDefinition.taskDefinitionArn' --output text)
+  [[ "${revision[$k]}" == arn:aws:ecs:*:task-definition/* ]]
+done
+# Make sure main has not changed while waiting for production approval/builds.
+[[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')" == "$GITHUB_SHA" ]]
+for k in "${components[@]}"; do
+  current=$(aws ecs describe-services --cluster "$PROD_ECS_CLUSTER" --services "${service[$k]}" --query 'services[0].taskDefinition' --output text)
+  [[ "$current" == "${previous[$k]}" ]]
+  changed+=("$k")
+  aws ecs update-service --cluster "$PROD_ECS_CLUSTER" --service "${service[$k]}" --task-definition "${revision[$k]}" >/dev/null
+  aws ecs wait services-stable --cluster "$PROD_ECS_CLUSTER" --services "${service[$k]}"
+  aws ecs describe-services --cluster "$PROD_ECS_CLUSTER" --services "${service[$k]}" > "$work/$k.after.json"
+  jq -e --arg td "${revision[$k]}" '.services[0] | .taskDefinition==$td and .runningCount==.desiredCount and .deployments[0].rolloutState=="COMPLETED"' "$work/$k.after.json" >/dev/null
+  mapfile -t tasks < <(aws ecs list-tasks --cluster "$PROD_ECS_CLUSTER" --service-name "${service[$k]}" --desired-status RUNNING --query 'taskArns[]' --output text | tr '\t' '\n')
+  (( ${#tasks[@]} > 0 ))
+  aws ecs describe-tasks --cluster "$PROD_ECS_CLUSTER" --tasks "${tasks[@]}" > "$work/$k.tasks.json"
+  jq -e --arg td "${revision[$k]}" --arg name "${container[$k]}" --arg digest "${digest[$k]}" '(.failures|length)==0 and (.tasks|length)>0 and all(.tasks[]; .taskDefinitionArn==$td and .lastStatus=="RUNNING" and any(.containers[]; .name==$name and .imageDigest==$digest and .lastStatus=="RUNNING"))' "$work/$k.tasks.json" >/dev/null
+  printf '%s: %s\n' "$k" "${digest[$k]}" >> "$GITHUB_STEP_SUMMARY"
+done
+for url in "$PROD_CHECKOUT_HEALTH_URL" "$PROD_AGENTIC_HEALTH_URL"; do
+  [[ "$url" == https://* ]]
+  curl -fsS --retry 5 --retry-delay 2 --retry-all-errors --max-time 20 "$url" >/dev/null
+done
+aws s3 cp release-artifacts/website/assets/ "s3://$PROD_WEBSITE_BUCKET/assets/" --recursive --cache-control 'public,max-age=31536000,immutable' --only-show-errors
+aws s3 cp release-artifacts/website/assets/ "s3://$PROD_WEBSITE_BUCKET/react-ui/assets/" --recursive --cache-control 'public,max-age=31536000,immutable' --only-show-errors
+for i in "${!keys[@]}"; do
+  published+=("$i")
+  aws s3 cp release-artifacts/website/index.html "s3://$PROD_WEBSITE_BUCKET/${keys[$i]}" --content-type 'text/html; charset=utf-8' --cache-control 'no-cache,max-age=0' --metadata "release=$GITHUB_SHA" --only-show-errors
+done
+refresh_website
+curl -fsS --retry 3 --max-time 30 "$PROD_WEBSITE_URL/" -o "$work/live-index.html"
+cmp release-artifacts/website/index.html "$work/live-index.html"
+while IFS= read -r -d '' file; do
+  asset="${file#release-artifacts/website/assets/}"
+  curl -fsS --retry 3 --max-time 30 "$PROD_WEBSITE_URL/assets/$asset" -o "$work/live-asset"
+  cmp "$file" "$work/live-asset"
+done < <(find release-artifacts/website/assets -type f -print0)
+printf 'Verified ECS digests and website assets for %s\n' "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
