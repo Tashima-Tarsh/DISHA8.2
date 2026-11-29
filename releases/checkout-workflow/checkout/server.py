@@ -27,7 +27,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from checkout.storage import (
     creation_limits, debit_evidence, devices, events, make_engine, metadata,
-    merchants, receipts, sessions, vpa_routes,
+    receipts, sessions, vpa_routes,
 )
 from checkout.vpa_admin import router as admin_router, enforce_optional_session_allowlist
 from checkout.saas import router as saas_router
