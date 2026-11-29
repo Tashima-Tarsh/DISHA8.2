@@ -103,7 +103,7 @@ export const CinematicExperience: React.FC = () => {
           {/* Call to Actions */}
           <div className="flex flex-wrap items-center gap-4 pt-4">
             <a
-              href="/checkout"
+              href="https://checkout.disha8-2.thenitishkr.in/agenticcheckouttest"
               className="inline-flex items-center gap-2.5 px-7 py-4 rounded-xl text-sm font-bold tracking-wide text-white bg-gradient-to-r from-[#08785C] via-[#047857] to-[#065440] hover:from-[#065440] hover:to-[#03523B] shadow-xl shadow-[#08785C]/40 border border-[#34D399]/40 transition-all group ring-2 ring-emerald-400/25"
             >
               <span className="w-2.5 h-2.5 rounded-full bg-emerald-300 animate-ping" />
