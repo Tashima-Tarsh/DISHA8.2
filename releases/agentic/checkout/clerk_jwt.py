@@ -18,7 +18,7 @@ CLERK_JWKS_URL = os.getenv(
     "CLERK_JWKS_URL",
     "https://clerk.thenitishkr.in/.well-known/jwks.json",
 )
-SUPERADMIN_EMAIL = os.getenv("SUPERADMIN_EMAIL", "").strip().lower()
+SUPERADMIN_EMAIL = os.getenv("SUPERADMIN_EMAIL", "nitish@thenitishkr.in").strip().lower()
 
 _jwks_lock = Lock()
 _jwks_cache: dict[str, Any] = {"keys": {}, "fetched_at": 0.0}
