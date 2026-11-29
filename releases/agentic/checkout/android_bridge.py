@@ -131,4 +131,60 @@ class AndroidBridgeService:
 
         return self.last_screen_bytes
 
+    def send_tap(self, x: int, y: int) -> bool:
+        """Sends touch tap at (x, y) coordinates on the Android screen."""
+        if self.ensure_connected():
+            try:
+                cmd = [ADB_BIN, "-s", f"{self.host}:{self.port}", "shell", "input", "tap", str(int(x)), str(int(y))]
+                res = subprocess.run(cmd, capture_output=True, timeout=3)
+                return res.returncode == 0
+            except Exception as e:
+                log.debug("ADB tap failed: %s", e)
+        return False
+
+    def send_swipe(self, x1: int, y1: int, x2: int, y2: int, duration_ms: int = 300) -> bool:
+        """Sends swipe gesture from (x1, y1) to (x2, y2)."""
+        if self.ensure_connected():
+            try:
+                cmd = [ADB_BIN, "-s", f"{self.host}:{self.port}", "shell", "input", "swipe", str(int(x1)), str(int(y1)), str(int(x2)), str(int(y2)), str(int(duration_ms))]
+                res = subprocess.run(cmd, capture_output=True, timeout=3)
+                return res.returncode == 0
+            except Exception as e:
+                log.debug("ADB swipe failed: %s", e)
+        return False
+
+    def send_key(self, keycode: int) -> bool:
+        """Sends Android key event (4=BACK, 3=HOME, 187=APP_SWITCH)."""
+        if self.ensure_connected():
+            try:
+                cmd = [ADB_BIN, "-s", f"{self.host}:{self.port}", "shell", "input", "keyevent", str(int(keycode))]
+                res = subprocess.run(cmd, capture_output=True, timeout=3)
+                return res.returncode == 0
+            except Exception as e:
+                log.debug("ADB keyevent failed: %s", e)
+        return False
+
+    def send_text(self, text: str) -> bool:
+        """Types text into the active Android focused input."""
+        if self.ensure_connected():
+            try:
+                safe_text = text.replace(" ", "%s").replace("'", "\\'")
+                cmd = [ADB_BIN, "-s", f"{self.host}:{self.port}", "shell", "input", "text", safe_text]
+                res = subprocess.run(cmd, capture_output=True, timeout=3)
+                return res.returncode == 0
+            except Exception as e:
+                log.debug("ADB text failed: %s", e)
+        return False
+
+    def launch_app(self, package: str) -> bool:
+        """Launches Android app by package name."""
+        if self.ensure_connected():
+            try:
+                cmd = [ADB_BIN, "-s", f"{self.host}:{self.port}", "shell", "monkey", "-p", package, "-c", "android.intent.category.LAUNCHER", "1"]
+                res = subprocess.run(cmd, capture_output=True, timeout=5)
+                return res.returncode == 0
+            except Exception as e:
+                log.debug("ADB launch_app failed: %s", e)
+        return False
+
 android_bridge = AndroidBridgeService()
