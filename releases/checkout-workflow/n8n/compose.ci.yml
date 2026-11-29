@@ -1,5 +1,7 @@
 x-n8n: &n8n
-  image: docker.n8n.io/n8nio/n8n:2.48.7
+  image: ${N8N_CI_IMAGE:-docker.io/n8nio/n8n:2.48.7}
+  pull_policy: missing
+  entrypoint: ["tini", "--", "n8n"]
   environment:
     DB_TYPE: postgresdb
     DB_POSTGRESDB_HOST: postgres
@@ -8,6 +10,8 @@ x-n8n: &n8n
     DB_POSTGRESDB_PASSWORD: n8n-ci-fixture
     N8N_ENCRYPTION_KEY: agentic-pay-ephemeral-n8n-ci-fixture
     EXECUTIONS_MODE: queue
+    QUEUE_HEALTH_CHECK_ACTIVE: 'true'
+    QUEUE_HEALTH_CHECK_PORT: '5678'
     QUEUE_BULL_REDIS_HOST: redis
     N8N_DIAGNOSTICS_ENABLED: 'false'
     N8N_VERSION_NOTIFICATIONS_ENABLED: 'false'
@@ -40,6 +44,7 @@ services:
       retries: 30
   main:
     <<: *n8n
+    command: start
     ports: ["127.0.0.1:5678:5678"]
     volumes:
       - ./ci-import:/imports:ro

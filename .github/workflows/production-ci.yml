@@ -44,7 +44,7 @@ jobs:
             if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$MANUAL_RELEASE" == true ]]; then
               enabled=true
             elif [[ "$GITHUB_EVENT_NAME" == push && "$BEFORE" =~ ^[0-9a-f]{40}$ ]] && git cat-file -e "$BEFORE^{commit}"; then
-              if git diff --quiet "$BEFORE" "$GITHUB_SHA" -- releases/checkout-workflow/ releases/agentic/ releases/website/checkout/frontend/; then
+              if git diff --quiet "$BEFORE" "$GITHUB_SHA" -- releases/checkout-workflow/ releases/agentic/ releases/website/checkout/frontend/ ':(exclude)releases/checkout-workflow/n8n/test-dispatch.sh' ':(exclude)releases/checkout-workflow/n8n/compose.ci.yml' ':(exclude)releases/checkout-workflow/n8n/compose.regular-ci.yml'; then
                 :
               else
                 rc=$?
@@ -244,8 +244,8 @@ jobs:
           else
             echo "::notice::Docker Hub credentials not configured; public pull limits apply."
           fi
-      - run: bash n8n/test-dispatch.sh
       - run: docker build -f Dockerfile.n8n -t agentic-n8n:ci .
+      - run: N8N_CI_IMAGE=agentic-n8n:ci bash n8n/test-dispatch.sh
       - run: docker build -f Dockerfile.agentic-redis -t agentic-redis:ci .
       - name: Save tested image for production release
         if: needs.release-contract.outputs.should_release == 'true'
@@ -280,7 +280,8 @@ jobs:
           else
             echo "::notice::Docker Hub credentials not configured; public pull limits apply."
           fi
-      - run: bash n8n/test-dispatch.sh regular
+      - run: docker build -f Dockerfile.n8n -t agentic-n8n:ci .
+      - run: N8N_CI_IMAGE=agentic-n8n:ci bash n8n/test-dispatch.sh regular
 
   website:
     runs-on: ubuntu-24.04
