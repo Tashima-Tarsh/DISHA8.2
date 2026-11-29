@@ -1,0 +1,53 @@
+/* DISHA 8.2 Enterprise SaaS Design System — Warm Ivory, Pearl-White, Emerald & Graphite */
+
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Manrope:wght@500;600;700;800&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap');
+
+:root {
+  --disha-ivory: #FAF8F4;
+  --disha-pearl: #FFFFFF;
+  --disha-champagne: #F3EFE6;
+  --disha-border: #E5E0D5;
+  --disha-border-strong: #D2CBC0;
+  --disha-graphite: #1C2120;
+  --disha-muted: #525B58;
+  --disha-emerald: #065F46;
+  --disha-emerald-mid: #08785C;
+  --disha-emerald-soft: #ECFDF5;
+  --disha-amber: #B45309;
+  --disha-amber-soft: #FEF3C7;
+  --disha-rose: #BE123C;
+  --disha-rose-soft: #FFE4E6;
+}
+
+.disha-saas-root {
+  background-color: var(--disha-ivory);
+  background-image:
+    radial-gradient(ellipse 70% 45% at 100% 0%, rgba(243, 239, 230, 0.9), transparent),
+    radial-gradient(circle at 0% 100%, rgba(6, 95, 70, 0.04), transparent 45%);
+  color: var(--disha-graphite);
+  font-family: 'Inter', 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+  min-height: 100vh;
+}
+
+.disha-saas-heading {
+  font-family: 'Manrope', 'Plus Jakarta Sans', system-ui, sans-serif;
+  letter-spacing: -0.025em;
+}
+
+.disha-tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+.disha-card {
+  background: var(--disha-pearl);
+  border: 1px solid var(--disha-border);
+  border-radius: 14px;
+  box-shadow: 0 1px 3px rgba(28, 33, 32, 0.04), 0 8px 24px -12px rgba(28, 33, 32, 0.06);
+}
+
+.disha-card-champagne {
+  background: linear-gradient(135deg, #FFFFFF 0%, #F7F4EC 100%);
+  border: 1px solid var(--disha-border);
+  border-radius: 14px;
+  box-shadow: 0 1px 3px rgba(28, 33, 32, 0.04);
+}

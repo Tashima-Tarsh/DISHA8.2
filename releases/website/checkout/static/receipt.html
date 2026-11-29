@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="en-IN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#FAF8F4">
+  <title>Transaction Receipt | DISHA 8.2</title>
+  <meta name="description" content="Transaction receipt - Verify your payment with SHA-256 audit trail.">
+  <meta property="og:title" content="Transaction Receipt | DISHA 8.2">
+  <meta property="og:description" content="Transaction receipt - Verify your payment with SHA-256 audit trail.">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://disha8-2.thenitishkr.in/receipt/">
+  <link rel="canonical" href="https://disha8-2.thenitishkr.in/receipt/">
+  <link rel="stylesheet" href="/static/prism.css?v=1.1">
+  <link rel="stylesheet" href="/static/disha.css?v=1.0">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Manrope:wght@300;400;500;600;700;800&family=Inter:wght@400;500;600;700&display=swap">
+  <script src="/static/prism.js?v=1.0" defer></script>
+</head>
+<body class="prism-body receipt-page">
+  <div id="toast-container"></div>
+
+  <header class="prism-topbar" role="banner">
+    <div class="topbar-left">
+      <div class="prism-brand disha-brand" onclick="location.href='/'">
+        <span class="brandmark">D</span>
+        <span class="brand-name">DISHA 8.2</span>
+        <span class="brand-sub">Transaction Receipt</span>
+      </div>
+    </div>
+    <div class="topbar-right">
+      <a href="/" class="btn-secondary">Home</a>
+      <button class="btn-primary" onclick="location.href='/contact/'">Contact</a>
+    </div>
+  </header>
+
+  <main class="prism-main" role="main">
+    <section class="prism-glass-strong" style="max-width: 700px; margin: 3rem auto; padding: 2rem;">
+      <div class="receipt-header" style="text-align:center; margin-bottom: 2rem;">
+        <div class="receipt-brand" style="font-size:2rem; font-weight:700; color:var(--disha-ink); margin-bottom:0.5rem;">DISHA 8.2</div>
+        <div class="receipt-title" style="font-size:1.25rem; color:var(--disha-muted); margin-bottom:1rem;">Transaction Receipt</div>
+        <div id="receipt-id" style="font-size:0.875rem;color:var(--disha-muted);font-family:monospace;"></div>
+      </div>
+
+      <div class="receipt-details" style="display:grid; grid-template-columns:repeat(auto-fit,minmax(200px,1fr)); gap:1rem; margin-bottom:2rem;">
+        <div class="detail-card" style="background:var(--pdp-pearl-100);padding:1rem;border-radius:12px;">
+          <div style="font-size:0.8rem;color:var(--disha-muted);">Transaction ID</div>
+          <div class="detail-value" id="receipt-order-id" style="font-weight:700;color:var(--disha-ink);"></div>
+        </div>
+        <div class="detail-card" style="background:var(--pdp-pearl-100);padding:1rem;border-radius:12px;">
+          <div style="font-size:0.8rem;color:var(--disha-muted);">Transaction Amount</div>
+          <div class="detail-value" id="receipt-amount" style="font-weight:700;color:var(--disha-ink);">₹0.00</div>
+        </div>
+        <div class="detail-card" style="background:var(--pdp-pearl-100);padding:1rem;border-radius:12px;">
+          <div style="font-size:0.8rem;color:var(--disha-muted);">Transaction Reference (UTR)</div>
+          <div class="detail-value" id="receipt-utr" style="font-weight:700;color:var(--disha-ink);"></div>
+        </div>
+        <div class="detail-card" style="background:var(--pdp-pearl-100);padding:1rem;border-radius:12px;">
+          <div style="font-size:0.8rem;color:var(--disha-muted);">Transaction Status</div>
+          <div class="detail-value" id="receipt-status" style="font-weight:700;color:var(--disha-emerald);">Verified</div>
+        </div>
+      </div>
+
+      <div class="receipt-footer" style="margin-top:2rem;padding-top:2rem;border-top:1px solid var(--prism-border);">
+        <div style="font-size:0.875rem;color:var(--disha-muted);line-height:1.7;">
+          <p style="margin-bottom:0.5rem;"><strong>Payer:</strong> <span id="receipt-payer" style="color:var(--disha-ink);">—</span></div>
+          <div style="font-size:0.875rem;color:var(--disha-muted);">
+          <p style="margin-bottom:0.5rem;"><strong>Payee:</strong> <span id="receipt-payee" style="color:var(--disha-ink);">—</span></div>
+          <div style="font-size:0.875rem;color:var(--disha-muted);">
+          <p style="margin-bottom:0.5rem;"><strong>Transaction Date:</strong> <span id="receipt-date" style="font-weight:700;color:var(--disha-ink);">—</span></p>
+        </div>
+
+        <div class="receipt-actions" style="margin-top:2rem;display:flex;gap:1rem;">
+          <button class="btn-primary" onclick="copyUtr()">
+            <span class="copy-icon">📋</span>Copy UTR
+          </button>
+          <button class="btn-secondary" onclick="window.print()">
+            <span class="print-icon">🖨️</span>Print Receipt
+          </button>
+          <button class="btn-secondary" onclick="location.href='/contact/'">
+            Contact Support
+          </button>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="prism-topbar" style="margin-top: 4rem; border-top: 1px solid var(--prism-border); background: var(--disha-ivory);">
+    <div style="padding: 2rem 1rem; max-width: 1000px; margin: 0 auto; display:flex;flex-direction:column;gap:1rem;">
+      <div class="prism-brand" style="align-items:flex-start;">
+        <span class="brandmark">D</span>
+        <span class="brand-name">DISHA 8.2</span>
+      </div>
+      <p style="font-size:0.875rem;color:var(--prism-text-muted);">Payment software for Indian businesses. DISHA 8.2 is a non-custodial software service that does not take custody of merchant funds.</p>
+      <div style="display:flex;gap:2rem;">
+        <a href="/" style="color:var(--prism-text-secondary);text-decoration:none;font-size:0.875rem;">Home</a>
+        <a href="/about/" style="color:var(--prism-text-secondary);text-decoration:none;font-size:0.875rem;">Why DISHA</a>
+        <a href="/contact/" style="color:var(--prism-text-secondary);text-decoration:none;font-size:0.875rem;">Contact</a>
+      </div>
+      <div style="margin-top:1rem;font-size:0.75rem;color:var(--prism-text-muted);line-height:1.5;">
+        © 2026 DISHA 8.2. All rights reserved.<br>
+        <strong>Contact:</b> nitish@thenitishkr.in &nbsp;|&nbsp; WhatsApp: <a href="https://wa.me/919142197135" style="color:var(--disha-emerald);text-decoration:none;">+91-9142197135</a><br>
+        DishaNitish Technologies
+      </div>
+    </div>
+  </footer>
+
+  <script src="/static/prism.js?v=1.0"></script>
+  <script>
+    'use strict';
+    const $ = id => document.getElementById(id);
+    const params = new URLSearchParams(window.location.search);
+    const orderId = params.get('order');
+
+    document.addEventListener('DOMContentLoaded', () => {
+      if (orderId) {
+        loadReceipt(orderId);
+      }
+    });
+
+    async function loadReceipt(orderId) {
+      try {
+        const res = await fetch(`/api/sessions/${orderId}`);
+        if (res.ok) {
+          const data = await res.json();
+          $('#receipt-order-id').textContent = data.id || '—';
+          $('#receipt-amount').textContent = '₹' + ((data.amount_paise || 0) / 100).toFixed(2);
+          $('#receipt-utr').textContent = data.utr || ('UTR-' + (data.id || '').slice(-8));
+          $('#receipt-status').textContent = data.state === 'PAID' ? 'Verified' : 'Pending';
+          $('#receipt-payer').textContent = data.payer_name || '—';
+          $('#receipt-payee').textContent = data.payee_name || '—';
+          $('#receipt-date').textContent = data.created ? new Date(data.created).toLocaleDateString('en-IN') : '—';
+        }
+      } catch (e) {
+        console.error('Failed to load receipt:', e);
+      }
+    }
+
+    async function copyUtr() {
+      const utr = $('#receipt-utr').textContent;
+      if (utr && utr !== '—') {
+        try {
+          await navigator.clipboard.writeText(utr);
+          const btn = document.querySelector('button[onclick="copyUtr()"]');
+          const orig = btn.textContent;
+          btn.textContent = 'Copied!';
+          setTimeout(() => btn.textContent = orig, 2000);
+        } catch (e) {
+          console.error('Copy failed:', e);
+        }
+      }
+    }
+  </script>
+</body>
+</html>

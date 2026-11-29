@@ -1,0 +1,47 @@
+version: '3.8'
+
+# DISHA 8.2 - Cloud Android 15 (VanillaIceCream) Workspace Stack
+# Powered by ReDroid (remote-android) + Google Play Services + ARM Translation + DISHA Observer
+
+services:
+  redroid:
+    image: erstt/redroid:15.0.0_ndk # Android 15 with Google Play Services and ChromeOS NDK Native Bridge
+    container_name: disha-redroid-android15
+    privileged: true
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:5555:5555"
+    volumes:
+      - redroid-data:/data
+    command:
+      - androidboot.redroid_gpu_mode=auto
+      - androidboot.redroid_width=1080
+      - androidboot.redroid_height=2400
+      - androidboot.redroid_dpi=420
+      - ro.product.cpu.abilist0=x86_64,arm64-v8a,x86,armeabi-v7a
+      - ro.product.cpu.abilist64=x86_64,arm64-v8a
+      - ro.product.model=Pixel 7
+      - ro.product.brand=Google
+      - ro.product.name=panther
+      - ro.product.device=panther
+      - ro.build.version.release=15
+      - ro.build.version.sdk=35
+
+  cloud-agent:
+    build:
+      context: .
+      dockerfile: Dockerfile.cloud-agent
+    container_name: disha-cloud-agent
+    network_mode: host
+    restart: unless-stopped
+    environment:
+      - PORT=8081
+      - REMOTE_ADB_HOST=127.0.0.1:5555
+      - ANDROID_SERIAL=127.0.0.1:5555
+      - ANDROID_DEVICE_ID=AgenticMobile0001
+      - OBSERVER_APK_PATH=/opt/disha/ObserverApp.apk
+    depends_on:
+      - redroid
+
+volumes:
+  redroid-data:

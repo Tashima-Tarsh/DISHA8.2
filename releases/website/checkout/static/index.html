@@ -1,0 +1,486 @@
+<!DOCTYPE html>
+<html lang="en-IN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#FAF8F4">
+  <title>DISHA 8.2 | Payment Software for Indian Businesses</title>
+  <meta name="description" content="Discover DISHA 8.2, a non-custodial payment software product developed for Indian businesses. Compare payment costs, explore merchant services and request a commercial proposal.">
+  <meta property="og:title" content="DISHA 8.2 — A New Direction for Indian Commerce">
+  <meta property="og:description" content="A software-led approach to managing business payments without DISHA 8.2 taking custody of merchant funds.">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://disha8-2.thenitishkr.in/">
+  <link rel="canonical" href="https://disha8-2.thenitishkr.in/">
+  <link rel="stylesheet" href="/static/prism.css?v=1.1">
+  <link rel="stylesheet" href="/static/disha.css?v=1.0">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Manrope:wght@300;400;500;600;700;800&display=swap">
+<style>
+.prism-topbar[role=banner]{display:flex;align-items:center;justify-content:space-between;gap:24px;padding:20px clamp(20px,5vw,88px);background:#faf8f4;position:relative;z-index:10;border-bottom:1px solid #e8e3ec}
+.topbar-left,.topbar-right{display:flex;align-items:center;gap:16px}
+.prism-brand{display:grid;grid-template-columns:48px auto;column-gap:12px;align-items:center;cursor:pointer;white-space:nowrap}
+.brandmark{grid-row:span 2;display:inline-grid;place-items:center;width:48px;height:48px;border-radius:15px;background:linear-gradient(145deg,#7851d8,#b978e6,#73dde6);color:white;font-size:28px;font-weight:800;box-shadow:0 6px 16px #7851d833}
+.brand-name{font-size:20px;font-weight:800;line-height:1.15}
+.brand-sub{font-size:11px;color:#6d6476;line-height:1.4}
+.topbar-right{display:flex;align-items:center;gap:16px}
+.btn-primary{border-radius:12px;padding:10px 20px;font-weight:700;line-height:1.35;min-height:44px;text-decoration:none;background:#08785c;color:#fff}
+.btn-secondary{font-size:0.875rem;color:#6d6476;text-decoration:none}
+.btn-ghost{padding:10px 8px}
+.btn-icon{width:32px;height:32px;display:flex;align-items:center;justify-content:center;border-radius:8px;color:#6d6476;cursor:pointer;background:none;border:none}
+.hero-section{isolation:isolate;position:relative;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,.9fr);align-items:center;gap:clamp(24px,5vw,88px);min-height:min(720px,82vh);padding:clamp(48px,7vw,110px) clamp(24px,7vw,120px);overflow:hidden;background:var(--background-disha)}
+.hero-content{position:relative;z-index:2;max-width:660px;grid-column:1;grid-row:1;padding:0;margin:0;text-align:left}
+.hero-eyebrow{font-size:0.875rem;font-weight:800;letter-spacing:0.16em;color:var(--disha-violet);text-transform:uppercase;display:block;margin-bottom:1rem}
+.hero-h1{font-size:clamp(58px,7.2vw,118px);line-height:1;letter-spacing:-.07em;margin:22px 0}
+.hero-p{font-size:clamp(17px,1.5vw,22px);max-width:570px;line-height:1.7;margin:0 0 28px}
+.hero-actions{display:flex;gap:12px;flex-wrap:wrap}
+.rupee-badge{display:inline-flex;align-items:center;gap:8px;margin-top:25px;font-size:14px;color:#514665}
+.rupee-symbol{display:inline-grid;place-items:center;width:34px;height:34px;background:#fff9;border:1px solid white;border-radius:50%;font-weight:800;color:#08785c}
+.hero-canvas{position:relative;inset:auto;width:100%;height:auto;aspect-ratio:1.06;grid-column:2;grid-row:1;display:grid;place-items:center;pointer-events:none;perspective:1000px}
+.disha-orbit{width:85%;aspect-ratio:1;position:relative;display:grid;place-items:center}
+.disha-orbit:before,.disha-orbit:after{content:"";position:absolute;inset:9%;border:1px solid #fff;border-radius:50%;transform:rotateX(58deg) rotateZ(-30deg);box-shadow:0 0 35px #7851d82a}
+.disha-orbit:after{inset:0;transform:rotateX(64deg) rotateZ(25deg);border:2px solid #ffffffa0}
+.disha-coin{position:relative;z-index:1;width:58%;aspect-ratio:1;border-radius:50%;display:grid;place-items:center;background:linear-gradient(140deg,#fff 0%,#e6d6f9 28%,#b7a0eb 49%,#81d9d9 76%,#e8fff2 100%);border:2px solid #fff9;box-shadow:inset 0 0 0 12px #ffffff54,inset -14px -18px 30px #52408b30,14px 25px 30px #55428d40;transform:rotateY(-18deg) rotateX(12deg);animation:disha-float 6s ease-in-out infinite}
+.disha-coin span{font-size:clamp(90px,12vw,180px);font-weight:800;color:#fff;text-shadow:2px 4px 0 #7862b7,5px 8px 18px #49347755;line-height:1}
+.disha-float-card{position:absolute;z-index:2;display:flex;flex-direction:column;gap:4px;padding:16px 22px;background:#ffffffd9;border:1px solid white;border-radius:18px;box-shadow:0 18px 45px #3d256b19;font-size:13px;color:#6d6476;transform:rotate(-5deg)}
+.disha-float-card strong{font-size:19px;color:#20182c}
+.disha-float-card.first{left:-2%;top:12%}
+.disha-float-card.second{right:-2%;bottom:12%;transform:rotate(5deg)}
+@keyframes disha-float{50%{transform:translateY(-12px) rotateY(-11deg) rotateX(8deg)}}
+</style>
+</head>
+<body class="prism-body disha-body homepage public-site">
+  <div id="toast-container"></div>
+
+  <!-- Header -->
+  <header class="prism-topbar" role="banner">
+    <div class="topbar-left">
+      <div class="prism-brand disha-brand" onclick="location.href='/'">
+        <span class="brandmark">D</span>
+        <span class="brand-name">DISHA 8.2</span>
+        <span class="brand-sub">Payment Software</span>
+      </div>
+      <div class="topbar-search">
+        <input type="text" class="search-input" placeholder="Search payment solutions…">
+      </div>
+    </div>
+    <div class="topbar-right">
+      <a href="/" class="btn-secondary">Home</a>
+      <button class="btn-primary" onclick="showSection('inquiry')">Business Inquiry</button>
+      <button class="btn-icon" aria-label="Menu" onclick="toggleMenu()">☰</button>
+    </div>
+  </header>
+
+  <!-- Mobile menu -->
+  <nav id="mobile-menu" class="mobile-nav hidden">
+    <a href="/" class="nav-link">Home</a>
+    <a href="/about/" class="nav-link">About DISHA</a>
+    <a href="/why-disha/" class="nav-link">Why DISHA</a>
+    <a href="/how-it-works/" class="nav-link">How it works</a>
+    <a href="/payment-safety/" class="nav-link">Payment Safety</a>
+    <a href="/compare-and-save/" class="nav-link">Compare & Save</a>
+    <a href="/in/" class="nav-link">India</a>
+    <a href="/ae/" class="nav-link">Dubai & UAE</a>
+    <a href="/bh/" class="nav-link">Bahrain</a>
+    <a href="/contact/" class="nav-link">Contact</a>
+    <button class="btn-primary" style="width:100%;margin-top:1rem;" onclick="showSection('inquiry')">Business Inquiry</button>
+  </nav>
+
+  <main role="main">
+    <!-- ===== CINEMATIC HERO ===== -->
+    <section id="hero" class="hero-section">
+      <div class="hero-canvas" id="hero-canvas" aria-hidden="true"><div class="disha-orbit"><div class="disha-coin"><span>₹</span></div><div class="disha-float-card first">Payment software<strong>Built for business</strong></div><div class="disha-float-card second">Your payments<strong>Your control</strong></div></div></div>
+      <div class="hero-content">
+        <div class="hero-eyebrow">Introducing a new direction for Indian commerce</div>
+        <h1 class="hero-h1" id="hero-title">DISHA 8.2</h1>
+        <p class="hero-p" id="hero-sub">
+          DISHA 8.2 brings a software-led approach to payments, helping businesses manage their payment
+          operations without DISHA 8.2 holding their money.
+        </p>
+        <div class="hero-actions">
+          <button class="btn-primary" id="hero-cta-primary" onclick="location.href='/about/'">Discover DISHA 8.2</button>
+          <button class="btn-secondary" id="hero-cta-secondary" onclick="location.href='/payment-cost-calculator/'">Calculate your payment costs</button>
+        </div>
+        <div class="rupee-badge" id="rupee-badge">
+          <span class="rupee-symbol">₹</span>
+          <span class="rupee-label">Non-custodial payment software</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===== SECTION: A growing business ===== -->
+    <section class="prism-glass-soft" style="padding: 4rem 2rem; max-width: 1000px; margin: 2rem auto;">
+      <div class="section-eyebrow" style="font-size:0.875rem;font-weight:800;letter-spacing:0.16em;color:var(--disha-violet);text-transform:uppercase;display:block;margin-bottom:1rem;">A growing business deserves a better way to manage its payments.</div>
+      <h2 style="font-size:clamp(2rem,4vw,3.75rem);line-height:1.15;letter-spacing:-0.035em;color:var(--disha-ink);margin-bottom:1rem;">Behind every payment is a business working to serve customers.</h2>
+      <p style="font-size:clamp(1rem,1.2vw,1.125rem);line-height:1.75;color:var(--disha-muted);max-width:570px;">
+        India's digital payment journey has changed how businesses serve their customers, but the challenges of managing
+        those payments have not disappeared. Businesses still need to understand their payment expenses, manage settlement
+        arrangements, maintain transaction records and find solutions that fit their commercial requirements.
+      </p>
+      <p style="font-size:clamp(1rem,1.2vw,1.125rem);line-height:1.75;color:var(--disha-muted);max-width:570px;">
+        DISHA 8.2 was developed with these realities in mind. It brings together the software businesses need to manage
+        supported payment activities while keeping the actual movement of money within the applicable banking and payment
+        system.
+      </p>
+      <p style="font-size:clamp(1rem,1.2vw,1.125rem);line-height:1.75;color:var(--disha-muted);max-width:570px;">
+        Our purpose is to give businesses greater flexibility over their payment operations without DISHA 8.2 becoming
+        another custodian of their funds.
+      </p>
+    </section>
+
+    <!-- ===== SECTION: Why DISHA ===== -->
+    <section class="prism-glass" style="padding: 4rem 2rem; max-width: 1000px; margin: 2rem auto; background: linear-gradient(135deg,#7851D8 0%,#B978E6 35%,#73DDE6 75%,#32B891 100%); color:#fff;">
+      <div class="section-eyebrow" style="color:#DCCAF7;">Why DISHA 8.2 exists</div>
+      <h2 style="color:#fff;font-size:clamp(2rem,4vw,3.75rem);line-height:1.15;letter-spacing:-0.035em;">Because accepting payments should not become an unnecessary burden on business</h2>
+      <p style="color:rgba(255,255,255,0.9);font-size:clamp(1rem,1.2vw,1.125rem);line-height:1.75;max-width:570px;">
+        Every business works with its own margins, expenses and cash-flow requirements. A payment service charge that
+        appears small on an individual transaction can become a significant annual expense when the business processes
+        thousands of payments.
+      </p>
+      <p style="color:rgba(255,255,255,0.9);font-size:clamp(1rem,1.2vw,1.125rem);line-height:1.75;max-width:570px;">
+        Beyond charges, businesses also need to account for settlement schedules, payment records and the time spent
+        managing their commercial operations. These challenges become more noticeable as the business grows.
+      </p>
+      <p style="color:rgba(255,255,255,0.9);font-size:clamp(1rem,1.2vw,1.125rem);line-height:1.75;max-width:570px;">
+        DISHA 8.2 was created to offer a different approach, one that focuses on the software surrounding payments rather
+        than taking possession of the money being transferred.
+      </p>
+    </section>
+
+    <!-- ===== SECTION: What makes DISHA different ===== -->
+    <section style="padding: 4rem 2rem; max-width: 1000px; margin: 2rem auto;">
+      <div class="section-eyebrow" style="font-size:0.875rem;font-weight:800;letter-spacing:0.16em;color:var(--disha-violet);text-transform:uppercase;display:block;margin-bottom:1rem;">A commercial relationship built around software, not the custody of your money</div>
+      <h2 style="font-size:clamp(2rem,4vw,3.75rem);line-height:1.15;letter-spacing:-0.035em;color:var(--disha-ink);margin-bottom:1rem;">What makes DISHA 8.2 different</h2>
+      <p style="font-size:clamp(1rem,1.2vw,1.125rem);line-height:1.75;color:var(--disha-muted);max-width:570px;">
+        DISHA 8.2 provides a software service designed to help businesses manage their payment experience. The platform
+        does not operate by collecting merchant funds into a DISHA 8.2 settlement account or retaining those funds before
+        releasing them to the business.
+      </p>
+      <p style="font-size:clamp(1rem,1.2vw,1.125rem);line-height:1.75;color:var(--disha-muted);max-width:570px;">
+        This distinction allows us to focus on the needs of merchants, including payment management, transaction
+        visibility and a more organised customer experience.
+      </p>
+      <p style="font-size:clamp(1rem,1.2vw,1.125rem);line-height:1.75;color:var(--disha-muted);max-width:570px;">
+        Commercial terms are discussed directly with each business, taking into consideration its requirements,
+        operational scale and the services it needs.
+      </p>
+    </section>
+
+    <!-- ===== SECTION: Payment cost calculator preview ===== -->
+    <section class="prism-glass" style="padding: 4rem 2rem; max-width: 1000px; margin: 2rem auto;">
+      <div class="section-eyebrow" style="font-size:0.875rem;font-weight:800;letter-spacing:0.16em;color:var(--disha-violet);text-transform:uppercase;display:block;margin-bottom:1rem;">Understand the cost behind every transaction</div>
+      <h2 style="font-size:clamp(2rem,4vw,3.75rem);line-height:1.15;letter-spacing:-0.035em;color:var(--disha-ink);margin-bottom:1rem;">Payment expenses</h2>
+      <p style="font-size:clamp(1rem,1.2vw,1.125rem);line-height:1.75;color:var(--disha-muted);max-width:570px;">
+        Payment costs are not always limited to a single processing percentage. Depending on the payment arrangement,
+        businesses may encounter service charges, platform fees, applicable taxes and additional costs associated with
+        particular payment methods or settlement services.
+      </p>
+      <p style="font-size:clamp(1rem,1.2vw,1.125rem);line-height:1.75;color:var(--disha-muted);max-width:570px;">
+        Understanding these expenses is an important part of choosing the right payment arrangement. Our payment-cost
+        calculator helps businesses examine what they currently spend and evaluate a proposed DISHA 8.2 commercial
+        arrangement against their own numbers.
+      </p>
+      <div class="field-group two" style="margin-top: 1.5rem;">
+        <div class="field">
+          <label>Monthly payment volume (₹)</label>
+          <input type="number" id="calc-volume" placeholder="e.g. 1000000" min="0" step="100000" class="field input">
+        </div>
+        <div class="field">
+          <label>Current fee %</label>
+          <input type="number" id="calc-fee" placeholder="e.g. 2" min="0" step="0.1" class="field input">
+        </div>
+      </div>
+      <div class="stat-grid" style="margin-top: 1.5rem;">
+        <div class="stat-card">
+          <div class="stat-label">Current monthly cost</div>
+          <div class="stat-value" id="calc-current">₹0.00</div>
+        </div>
+        <div class="stat-card primary">
+          <div class="stat-label">Estimated annual cost</div>
+          <div class="stat-value" id="calc-annual">₹0.00</div>
+        </div>
+      </div>
+      <button class="btn-primary" style="margin-top:1rem;" onclick="showSection('calculator')">Open full calculator</button>
+    </section>
+
+    <!-- ===== SECTION: Merchant control ===== -->
+    <section style="padding: 4rem 2rem; max-width: 1000px; margin: 2rem auto;">
+      <div class="section-eyebrow" style="font-size:0.875rem;font-weight:800;letter-spacing:0.16em;color:var(--disha-violet);text-transform:uppercase;display:block;margin-bottom:1rem;">More flexibility for the business you have worked to build</div>
+      <h2 style="font-size:clamp(2rem,4vw,3.75rem);line-height:1.15;letter-spacing:-0.035em;color:var(--disha-ink);margin-bottom:1rem;">Merchant control</h2>
+      <p style="font-size:clamp(1rem,1.2vw,1.125rem);line-height:1.75;color:var(--disha-muted);max-width:570px;">
+        Businesses should be able to evaluate the services they use and make informed commercial decisions as their
+        requirements change.
+      </p>
+      <p style="font-size:clamp(1rem,1.2vw,1.125rem);line-height:1.75;color:var(--disha-muted);max-width:570px;">
+        DISHA 8.2 is intended for businesses that want a clearer understanding of their payment activities, greater
+        control over their supported workflows and a software arrangement suited to their operations.
+      </p>
+      <p style="font-size:clamp(1rem,1.2vw,1.125rem);line-height:1.75;color:var(--disha-muted);max-width:570px;">
+        Whether a business is just beginning its digital payment journey or reviewing an existing commercial
+        arrangement, the discussion starts with what that business actually needs.
+      </p>
+    </section>
+
+    <!-- ===== SECTION: Customer experience ===== -->
+    <section class="prism-glass-soft" style="padding: 4rem 2rem; max-width: 1000px; margin: 2rem auto;">
+      <div class="section-eyebrow" style="font-size:0.875rem;font-weight:800;letter-spacing:0.16em;color:var(--disha-violet);text-transform:uppercase;display:block;margin-bottom:1rem;">A payment experience that keeps customers focused on their purchase</div>
+      <h2 style="font-size:clamp(2rem,4vw,3.75rem);line-height:1.15;letter-spacing:-0.035em;color:var(--disha-ink);margin-bottom:1rem;">Customer experience</h2>
+      <p style="font-size:clamp(1rem,1.2vw,1.125rem);line-height:1.75;color:var(--disha-muted);max-width:570px;">
+        Customers expect a straightforward experience when they make a payment. They should be able to understand the
+        amount, follow the available payment instructions and receive clear information about the transaction.
+      </p>
+      <p style="font-size:clamp(1rem,1.2vw,1.125rem);line-height:1.75;color:var(--disha-muted);max-width:570px;">
+        DISHA 8.2 focuses on keeping this process simple while providing businesses with the relevant information needed
+        to manage their payment activities.
+      </p>
+    </section>
+
+    <!-- ===== SECTION: Transaction confidence / Zero Fraud ===== -->
+    <section style="padding: 4rem 2rem; max-width: 1000px; margin: 2rem auto;">
+      <div class="section-eyebrow" style="font-size:0.875rem;font-weight:800;letter-spacing:0.16em;color:var(--disha-violet);text-transform:uppercase;display:block;margin-bottom:1rem;">Zero fraud evidence protocol</div>
+      <h2 style="font-size:clamp(2rem,4vw,3.75rem);line-height:1.15;letter-spacing:-0.035em;color:var(--disha-ink);margin-bottom:1rem;">Transaction confidence</h2>
+      <p style="font-size:clamp(1rem,1.2vw,1.125rem);line-height:1.75;color:var(--disha-muted);max-width:570px;">
+        Businesses depend on accurate payment information. An unclear transaction status can create uncertainty for the
+        customer, delay fulfilment and increase the amount of work required to resolve a payment.
+      </p>
+      <p style="font-size:clamp(1rem,1.2vw,1.125rem);line-height:1.75;color:var(--disha-muted);max-width:570px;">
+        DISHA 8.2 is designed around a Zero Fraud objective, with an emphasis on responsible transaction checks and
+        clearly communicated payment outcomes.
+      </p>
+      <p style="font-size:clamp(1rem,1.2vw,1.125rem);line-height:1.75;color:var(--disha-muted);max-width:570px;">
+        We believe that an unconfirmed payment should never be presented as a confirmed financial event.
+      </p>
+    </section>
+
+    <!-- ===== SECTION: Transaction receipts ===== -->
+    <section style="padding: 4rem 2rem; max-width: 1000px; margin: 2rem auto;">
+      <div class="section-eyebrow" style="font-size:0.875rem;font-weight:800;letter-spacing:0.16em;color:var(--disha-violet);text-transform:uppercase;display:block;margin-bottom:1rem;">Clear transaction information</div>
+      <h2 style="font-size:clamp(2rem,4vw,3.75rem);line-height:1.15;letter-spacing:-0.035em;color:var(--disha-ink);margin-bottom:1rem;">Business receipts</h2>
+      <p style="font-size:clamp(1rem,1.2vw,1.125rem);line-height:1.75;color:var(--disha-muted);max-width:570px;">
+        A payment does not end when a customer completes the available payment steps. Businesses and customers also need
+        dependable information about the transaction.
+      </p>
+      <p style="font-size:clamp(1rem,1.2vw,1.125rem);line-height:1.75;color:var(--disha-muted);max-width:570px;">
+        DISHA 8.2 aims to provide a clear record of the available payment information, including transaction references
+        and receipts where the necessary confirmation has been established.
+      </p>
+      <p style="font-size:clamp(1rem,1.2vw,1.125rem);line-height:1.75;color:var(--disha-muted);max-width:570px;">
+        Use actual verified transaction fields. Never show a successful financial receipt solely because a browser
+        callback or customer claim has been received.
+      </p>
+    </section>
+
+    <!-- ===== SECTION: Commercial approach ===== -->
+    <section class="prism-glass" style="padding: 4rem 2rem; max-width: 1000px; margin: 2rem auto;">
+      <div class="section-eyebrow" style="color:#DCCAF7;">A commercial approach suited to your business</div>
+      <h2 style="color:#fff;font-size:clamp(2rem,4vw,3.75rem);line-height:1.15;letter-spacing:-0.035em;">No two businesses are the same</h2>
+      <p style="color:rgba(255,255,255,0.9);font-size:clamp(1rem,1.2vw,1.125rem);line-height:1.75;max-width:570px;">
+        No two businesses have exactly the same payment requirements. Transaction volumes, business models, operational
+        needs and the level of support required can differ considerably.
+      </p>
+      <p style="color:rgba(255,255,255,0.9);font-size:clamp(1rem,1.2vw,1.125rem);line-height:1.75;max-width:570px;">
+        Rather than publishing a standard price that may not reflect those differences, DISHA 8.2 follows a
+        consultation-based commercial approach.
+      </p>
+      <p style="color:rgba(255,255,255,0.9);font-size:clamp(1rem,1.2vw,1.125rem);line-height:1.75;max-width:570px;">
+        Our team will review your requirements and provide the relevant service details and commercial proposal,
+        allowing your business to make an informed decision.
+      </p>
+      <button class="btn-primary" style="margin-top:1.5rem;" onclick="showSection('inquiry')">Request a commercial proposal</button>
+    </section>
+
+    <!-- ===== SECTION: International outlook ===== -->
+    <section style="padding: 4rem 2rem; max-width: 1000px; margin: 2rem auto;">
+      <div class="section-eyebrow" style="font-size:0.875rem;font-weight:800;letter-spacing:0.16em;color:var(--disha-violet);text-transform:uppercase;display:block;margin-bottom:1rem;">International outlook</div>
+      <h2 style="font-size:clamp(2rem,4vw,3.75rem);line-height:1.15;letter-spacing:-0.035em;color:var(--disha-ink);margin-bottom:1rem;">Developed with an Indian perspective and an international outlook</h2>
+      <p style="font-size:clamp(1rem,1.2vw,1.125rem);line-height:1.75;color:var(--disha-muted);max-width:570px;">
+        DISHA 8.2 has been developed around the commercial realities of Indian businesses, with a broader vision for
+        markets where businesses are increasingly connected through digital commerce.
+      </p>
+      <p style="font-size:clamp(1rem,1.2vw,1.125rem);line-height:1.75;color:var(--disha-muted);max-width:570px;">
+        We welcome business inquiries from India, Dubai, the wider United Arab Emirates and Bahrain. Our discussions
+        focus on the specific requirements of each business and the payment arrangements available within its market.
+      </p>
+      <p style="font-size:clamp(1rem,1.2vw,1.125rem);line-height:1.75;color:var(--disha-muted);max-width:570px;">
+        Country-specific services depend on actual product availability, applicable requirements and supported financial
+        infrastructure.
+      </p>
+      <div class="field-group three" style="margin-top: 1.5rem;">
+        <div class="field">
+          <button class="btn-primary" style="width:100%;" onclick="location.href='/in/'">India</button>
+        </div>
+        <div class="field">
+          <button class="btn-secondary" style="width:100%;" onclick="location.href='/ae/'">Dubai & UAE</button>
+        </div>
+        <div class="field">
+          <button class="btn-secondary" style="width:100%;" onclick="location.href='/bh/'">Bahrain</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===== SECTION: Final inquiry ===== -->
+    <section id="inquiry" class="prism-glass-strong" style="padding: 4rem 2rem; max-width: 1000px; margin: 2rem auto;">
+      <div class="section-eyebrow" style="font-size:0.875rem;font-weight:800;letter-spacing:0.16em;color:var(--disha-violet);text-transform:uppercase;display:block;margin-bottom:1rem;">Let's discuss a better payment arrangement for your business</div>
+      <h2 style="font-size:clamp(2rem,4vw,3.75rem);line-height:1.15;letter-spacing:-0.035em;color:var(--disha-ink);margin-bottom:1rem;">Tell us about your business</h2>
+      <p style="font-size:clamp(1rem,1.2vw,1.125rem);line-height:1.75;color:var(--disha-muted);max-width:570px;">
+        If you are reviewing your payment expenses, considering alternatives to your current provider or looking for a
+        clearer way to manage your payment activities, we would welcome a conversation.
+      </p>
+      <form id="inquiry-form" class="field-group" style="margin-top: 1.5rem;">
+        <div class="field-group two">
+          <div class="field">
+            <label>Name</label>
+            <input type="text" id="inq-name" placeholder="Your name" required class="field input">
+          </div>
+          <div class="field">
+            <label>Company name</label>
+            <input type="text" id="inq-company" placeholder="Your company" required class="field input">
+          </div>
+        </div>
+        <div class="field-group two">
+          <div class="field">
+            <label>Business email</label>
+            <input type="email" id="inq-email" placeholder="you@company.com" required class="field input">
+          </div>
+          <div class="field">
+            <label>Country</label>
+            <select id="inq-country" class="field input">
+              <option value="IN">India</option>
+              <option value="AE">Dubai & UAE</option>
+              <option value="BH">Bahrain</option>
+              <option value="OTHER">Other</option>
+            </select>
+          </div>
+        </div>
+        <div class="field">
+          <label>Approximate monthly payment volume (₹)</label>
+          <input type="number" id="inq-volume" placeholder="e.g. 1000000" min="0" step="100000" class="field input">
+        </div>
+        <div class="field">
+          <label>Existing payment provider (optional)</label>
+          <input type="text" id="inq-provider" placeholder="e.g. Razorpay, PhonePe" class="field input">
+        </div>
+        <div class="field">
+          <label>Business requirements</label>
+          <textarea id="inq-message" rows="4" placeholder="Tell us about your payment needs…" class="field input"></textarea>
+        </div>
+        <div class="field" style="display:flex;align-items:flex-start;gap:0.5rem;">
+          <input type="checkbox" id="inq-consent" required class="field input" style="width:auto;">
+          <label style="font-size:0.875rem;color:var(--prism-text-secondary);">I consent to DISHA 8.2 contacting me about payment services.</label>
+        </div>
+        <button class="btn-primary" type="submit">Submit inquiry</button>
+      </form>
+      <div id="inq-success" style="display:none;margin-top:1rem;color:var(--prism-success);font-weight:600;">
+        Thank you! Our team will review your inquiry and get in touch soon.
+      </div>
+    </section>
+
+    <!-- Footer -->
+    <footer class="prism-topbar" style="margin-top: 4rem; border-top: 1px solid var(--prism-border); background: var(--disha-ivory);">
+      <div style="padding: 2rem 1rem; max-width: 1000px; margin: 0 auto;">
+        <div style="display:flex;flex-direction:column;gap:1.5rem;align-items:flex-start;">
+          <div class="prism-brand" style="flex-direction:row;align-items:center;">
+            <span class="brandmark">D</span>
+            <span class="brand-name">DISHA 8.2</span>
+          </div>
+          <p style="font-size:0.875rem;color:var(--prism-text-muted);max-width:400px;">
+            Payment software for Indian businesses. DISHA 8.2 is a non-custodial software service that does not take
+            custody of merchant funds.
+          </p>
+          <div style="display:flex;gap:2rem;">
+            <a href="/" style="color:var(--prism-text-secondary);text-decoration:none;font-size:0.875rem;">Home</a>
+            <a href="/about/" style="color:var(--prism-text-secondary);text-decoration:none;font-size:0.875rem;">Why DISHA</a>
+            <a href="/compare-and-save/" style="color:var(--prism-text-secondary);text-decoration:none;font-size:0.875rem;">Compare</a>
+            <a href="/contact/" style="color:var(--prism-text-secondary);text-decoration:none;font-size:0.875rem;">Contact</a>
+            <a href="/privacy/" style="color:var(--prism-text-secondary);text-decoration:none;font-size:0.875rem;">Privacy</a>
+            <a href="/terms/" style="color:var(--prism-text-secondary);text-decoration:none;font-size:0.875rem;">Terms</a>
+          </div>
+          <div style="margin-top:1.5rem;font-size:0.75rem;color:var(--prism-text-muted);line-height:1.5;">
+            © 2026 DISHA 8.2. All rights reserved.<br>
+            <strong>Contact:</b> nitish@thenitishkr.in &nbsp;|&nbsp; WhatsApp: <a href="https://wa.me/919142197135" style="color:var(--disha-emerald);text-decoration:none;">+91-9142197135</a><br>
+            DishaNitish Technologies
+          </div>
+        </div>
+      </div>
+    </footer>
+  </main>
+
+  <script>
+    'use strict';
+    const $ = id => document.getElementById(id);
+    const $$ = sel => document.querySelectorAll(sel);
+
+    function toggleMenu() {
+      const menu = $('#mobile-menu');
+      menu.classList.toggle('hidden');
+    }
+
+    function showSection(id) {
+      const el = document.getElementById(id);
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+      $('#mobile-menu').classList.add('hidden');
+    }
+
+    // Calculator quick math
+    const volumeInput = $('#calc-volume');
+    const feeInput = $('#calc-fee');
+    const currentEl = $('#calc-current');
+    const annualEl = $('#calc-annual');
+    function calc() {
+      const vol = parseFloat(volumeInput.value) || 0;
+      const fee = parseFloat(feeInput.value) || 0;
+      const monthly = (vol * fee / 100);
+      const annual = monthly * 12;
+      currentEl.textContent = '₹' + monthly.toLocaleString('en-IN', {minimumFractionDigits:2,maximumFractionDigits:2});
+      annualEl.textContent = '₹' + annual.toLocaleString('en-IN', {minimumFractionDigits:2,maximumFractionDigits:2});
+    }
+    if (volumeInput) volumeInput.addEventListener('input', calc);
+    if (feeInput) feeInput.addEventListener('input', calc);
+
+    // Inquiry form
+    const form = $('#inquiry-form');
+    const success = $('#inq-success');
+    if (form) {
+      form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const btn = form.querySelector('button[type="submit"]');
+        const orig = btn.textContent;
+        btn.textContent = 'Submitting…';
+        btn.disabled = true;
+        try {
+          const payload = {
+            name: $('#inq-name').value,
+            company: $('#inq-company').value,
+            email: $('#inq-email').value,
+            country: $('#inq-country').value,
+            volume: $('#inq-volume').value,
+            provider: $('#inq-provider').value,
+            message: $('#inq-message').value
+          };
+          const res = await fetch('/api/merchant/inquiry', {
+            method: 'POST',
+            headers: {'Content-Type':'application/json'},
+            body: JSON.stringify(payload)
+          });
+          if (res.ok) {
+            form.reset();
+            form.style.display = 'none';
+            success.style.display = 'block';
+          } else {
+            throw new Error('Submission failed');
+          }
+        } catch (err) {
+          const notice = document.createElement('p');
+          notice.setAttribute('role', 'alert');
+          notice.textContent = 'Online inquiry is unavailable. Please contact us using the email or WhatsApp link below.';
+          form.appendChild(notice);
+        } finally {
+          btn.textContent = orig;
+          btn.disabled = false;
+        }
+      });
+    }
+  </script>
+</body>
+</html>

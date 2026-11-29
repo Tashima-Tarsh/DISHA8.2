@@ -1,0 +1,13 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://disha8-2.thenitishkr.in/sitemap.xml
+
+# Disallow private authentication and administrative areas
+Disallow: /merchant-login
+Disallow: /superadmin-login
+Disallow: /merchant-portal/
+Disallow: /agent-portal/
+Disallow: /owner-dashboard/
+Disallow: /admin/
+Disallow: /api/

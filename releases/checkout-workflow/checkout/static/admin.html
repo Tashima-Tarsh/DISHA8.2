@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#FF5A2A">
+  <meta name="description" content="PDEP · SaaS control center — appearance and recipient routes">
+  <title>PDEP · SaaS Control Center</title>
+  <link rel="stylesheet" href="/static/style.css?v=pdep-admin-v02">
+</head>
+<body class="admin-page">
+<main class="shell">
+  <header class="topbar">
+    <a class="brand" href="/" aria-label="PDEP home">
+      <span class="brandmark">P</span>
+      <span>PDEP<small>CONTROL CENTER</small></span>
+    </a>
+    <span class="environment"><span class="dot"></span> RESTRICTED ACCESS</span>
+  </header>
+
+  <section class="panel" aria-label="Operational overview">
+    <div class="sectionheading">
+      <span class="step">00</span>
+      <div>
+        <h2>Checkout control center</h2>
+        <p>Configure payment appearance and recipient inventory. No metric confirms a financial debit.</p>
+      </div>
+    </div>
+
+    <div id="authBar" class="auth-bar">
+      <label class="field compact">
+        <span>Admin bearer token</span>
+        <input id="adminToken" type="password" autocomplete="off" placeholder="Bearer token">
+      </label>
+      <button id="loadDashboard" type="button" class="primary-btn" disabled>Load dashboard</button>
+    </div>
+
+    <div id="overview" class="overview-grid" hidden aria-live="polite"></div>
+    <span id="health-overview" class="health-pill"></span>
+  </section>
+
+  <section class="panel" aria-label="Appearance">
+    <div class="sectionheading">
+      <span class="step">01</span>
+      <div>
+        <h2>Appearance</h2>
+        <p>Checkout brand, headline, accent color, and theme.</p>
+      </div>
+    </div>
+    <span id="health-appearance" class="health-pill"></span>
+    <form id="appearanceForm" class="form-grid">
+      <div class="field">
+        <label for="brandName">Checkout brand</label>
+        <input id="brandName" minlength="2" maxlength="40" required placeholder="PDEP">
+      </div>
+      <div class="field">
+        <label for="headline">Checkout headline</label>
+        <input id="headline" minlength="3" maxlength="70" required placeholder="Copy UPI ID. Pay. Verify.">
+      </div>
+      <div class="twofields">
+        <div class="field">
+          <label for="accent">Theme accent</label>
+          <select id="accent">
+            <option value="#FF5A2A">Coral orange (default)</option>
+            <option value="#00D4AA">Mint teal</option>
+            <option value="#FFD60A">Safety amber</option>
+            <option value="#FF4757">Rose</option>
+            <option value="#2D3436">Charcoal</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="logoLetter">Brand icon letter</label>
+          <input id="logoLetter" maxlength="1" pattern="[A-Za-z0-9]" value="P" required>
+        </div>
+      </div>
+      <button type="submit" class="primary-btn">Save appearance</button>
+    </form>
+    <p id="appearanceResult" class="notice"></p>
+  </section>
+
+  <section class="panel" aria-label="Recipient route inventory">
+    <div class="sectionheading">
+      <span class="step">02</span>
+      <div>
+        <h2>Recipient route inventory</h2>
+        <p>Import VPA routes (CSV/XLSX, up to 500 rows / 1 MB). Inventory only — no debit verified.</p>
+      </div>
+    </div>
+    <span id="health-inventory" class="health-pill"></span>
+    <form id="inventory" class="form-grid">
+      <div class="field compact">
+        <label>Admin bearer credential</label>
+        <input id="adminTokenImport" type="password" autocomplete="off" placeholder="Bearer token">
+      </div>
+      <div class="field compact">
+        <label>File</label>
+        <input id="file" type="file" accept=".csv,.xlsx" required>
+      </div>
+      <p class="hint">Columns: route_key, mode, vpa, mcc, priority, enabled</p>
+      <p class="hint">Example: primary, P2M, merchant@upi, 5411, 10, true</p>
+      <button type="submit" class="primary-btn" disabled>Replace routing inventory</button>
+    </form>
+    <p id="importResult" class="notice"></p>
+  </section>
+
+  <section class="panel" aria-label="Android Workspace">
+    <div class="sectionheading">
+      <span class="step">03</span>
+      <div>
+        <h2>Android Workspace</h2>
+        <p>Live Android receiver device observation. View and interact with the assigned Android receiving device.</p>
+      </div>
+    </div>
+    <span id="health-android_workspace" class="health-pill"></span>
+    <div class="field compact">
+      <label>Android Workspace access</label>
+      <button id="openAndroidWorkspace" type="button" class="primary-btn" disabled>Open Android Workspace</button>
+      <span id="androidStatusText" class="notice" style="margin-left:10px;font-size:11px;"></span>
+    </div>
+    <p id="androidWorkspaceResult" class="notice"></p>
+  </section>
+
+  <footer class="footer">
+    <span>Backend checks source IP and bearer token independently. Real debits verified: 0</span>
+    <span><a href="/">Back to checkout →</a></span>
+  </footer>
+
+  <div class="sr-only" id="log" aria-live="polite">Ready.</div>
+</main>
+<script src="/static/admin.js?v=pdep-admin-v02"></script>
+</body>
+</html>

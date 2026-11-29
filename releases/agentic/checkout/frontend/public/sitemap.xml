@@ -1,0 +1,79 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="http://www.sitemaps.org/schemas/sitemap/0.9
+        http://www.sitemaps.org/schemas/sitemap/0.9/sitemap.xsd">
+
+  <!-- 01. Homepage & Flagship Brand Experience -->
+  <url>
+    <loc>https://disha8-2.thenitishkr.in/</loc>
+    <lastmod>2026-11-29</lastmod>
+    <changefreq>daily</changefreq>
+    <priority>1.00</priority>
+  </url>
+
+  <!-- 02. About & Architectural Sovereignty -->
+  <url>
+    <loc>https://disha8-2.thenitishkr.in/about/</loc>
+    <lastmod>2026-11-29</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.80</priority>
+  </url>
+
+  <!-- 03. How It Works - Non-Custodial Multi-Agent Telemetry -->
+  <url>
+    <loc>https://disha8-2.thenitishkr.in/how-it-works/</loc>
+    <lastmod>2026-11-29</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.80</priority>
+  </url>
+
+  <!-- 04. Payment Safety & RBI Compliance Standard -->
+  <url>
+    <loc>https://disha8-2.thenitishkr.in/payment-safety/</loc>
+    <lastmod>2026-11-29</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.80</priority>
+  </url>
+
+  <!-- 05. Enterprise Economics & Zero Toll Comparison -->
+  <url>
+    <loc>https://disha8-2.thenitishkr.in/compare-and-save/</loc>
+    <lastmod>2026-11-29</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.80</priority>
+  </url>
+
+  <!-- 06. Enterprise Consultation & Deployment Inquiry -->
+  <url>
+    <loc>https://disha8-2.thenitishkr.in/contact/</loc>
+    <lastmod>2026-11-29</lastmod>
+    <changefreq>monthly</changefreq>
+    <priority>0.70</priority>
+  </url>
+
+  <!-- 07. Privacy Policy -->
+  <url>
+    <loc>https://disha8-2.thenitishkr.in/privacy/</loc>
+    <lastmod>2026-11-29</lastmod>
+    <changefreq>monthly</changefreq>
+    <priority>0.50</priority>
+  </url>
+
+  <!-- 08. Terms of Service -->
+  <url>
+    <loc>https://disha8-2.thenitishkr.in/terms/</loc>
+    <lastmod>2026-11-29</lastmod>
+    <changefreq>monthly</changefreq>
+    <priority>0.50</priority>
+  </url>
+
+  <!-- 09. Cookie Preferences -->
+  <url>
+    <loc>https://disha8-2.thenitishkr.in/cookie-preferences/</loc>
+    <lastmod>2026-11-29</lastmod>
+    <changefreq>yearly</changefreq>
+    <priority>0.30</priority>
+  </url>
+
+</urlset>

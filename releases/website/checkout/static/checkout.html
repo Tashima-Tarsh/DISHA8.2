@@ -1,0 +1,261 @@
+<!DOCTYPE html>
+<html lang="en-IN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#FAF8F4">
+  <title>Copy UPI ID | DISHA 8.2</title>
+  <meta name="description" content="Customer checkout page - copy your UPI ID and complete your payment.">
+  <meta property="og:title" content="Copy UPI ID | DISHA 8.2">
+  <meta property="og:description" content="Customer checkout page - copy your UPI ID and complete your payment.">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://disha8-2.thenitishkr.in/checkout/">
+  <link rel="canonical" href="https://disha8-2.thenitishkr.in/checkout/">
+  <link rel="stylesheet" href="/static/prism.css?v=1.1">
+  <link rel="stylesheet" href="/static/disha.css?v=1.0">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Manrope:wght@300;400;500;600;700;800&family=Inter:wght@400;500;600;700&display=swap">
+  <script src="/static/prism.js?v=1.0" defer></script>
+</head>
+<body class="prism-body checkout-page">
+  <div id="toast-container"></div>
+
+  <header class="prism-topbar" role="banner">
+    <div class="topbar-left">
+      <div class="prism-brand disha-brand" onclick="location.href='/'">
+        <span class="brandmark">D</span>
+        <span class="brand-name">DISHA 8.2</span>
+        <span class="brand-sub">Customer Checkout</span>
+      </div>
+    </div>
+    <div class="topbar-right">
+      <a href="/" class="btn-secondary">Home</a>
+      <button class="btn-primary" onclick="location.href='/contact/'">Contact</a>
+    </div>
+  </header>
+
+  <main class="checkout-main" role="main">
+    <section id="checkout-page" class="checkout-container">
+      <div class="checkout-card prism-glass-strong">
+        <div class="checkout-brand">
+          <span class="brandmark">D</span>
+          <span class="brand-info">
+            <span class="brand-name">DISHA 8.2</span>
+            <span class="brand-tagline">Prism Rupee Checkout</span>
+          </span>
+        </div>
+        <div class="checkout-status" id="checkout-status">
+          <div class="status-chip checkout-status-pending">
+            <span class="dot"></span>
+            <span class="dot-text">Pending verification</span>
+          </div>
+        </div>
+        <div class="amount-section">
+          <div class="amount-label">Payable Amount</div>
+          <div class="amount-value">
+            <span class="currency">₹</span>
+            <span class="amount" id="checkout-amount">0.00</span>
+          </div>
+        </div>
+        <div class="copy-section">
+          <div class="copy-label">Copy UPI ID</div>
+          <div class="copy-input-container">
+            <input type="text" id="upi-id" class="copy-input" readonly value="checkout@upi">
+            <button class="copy-btn" id="copy-btn" onclick="copyUpiId()">
+              Copy UPI ID
+            </button>
+          </div>
+          <div class="copy-hint" id="copy-hint"></div>
+        </div>
+        <div class="checkout-actions">
+          <button class="btn-refresh" id="refresh-btn" onclick="refreshStatus()">
+            <span class="refresh-icon">↻</span>
+            <span class="refresh-text">Refresh Status</span>
+          </button>
+        </div>
+        <div class="timer-section" id="timer-section" style="display:none;">
+          <div class="timer-label">Time Remaining</div>
+          <div class="timer-value" id="timer-value">120s</div>
+        </div>
+        <div class="copy-success" id="copy-success" style="display:none;">
+          <span class="success-icon">✓</span>
+          <span class="success-text">UPI ID copied to clipboard</span>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="prism-topbar" style="margin-top: 4rem; border-top: 1px solid var(--prism-border); background: var(--disha-ivory);">
+    <div style="padding: 2rem 1rem; max-width: 1000px; margin: 0 auto; display:flex;flex-direction:column;gap:1rem;">
+      <div class="prism-brand" style="align-items:flex-start;">
+        <span class="brandmark">D</span>
+        <span class="brand-name">DISHA 8.2</span>
+      </div>
+      <p style="font-size:0.875rem;color:var(--prism-text-muted);">Customer checkout page. DISHA 8.2 is a non-custodial software service that does not take custody of merchant funds.</p>
+      <div style="display:flex;gap:2rem;">
+        <a href="/" style="color:var(--prism-text-secondary);text-decoration:none;font-size:0.875rem;">Home</a>
+        <a href="/about/" style="color:var(--prism-text-secondary);text-decoration:none;font-size:0.875rem;">Why DISHA</a>
+        <a href="/contact/" style="color:var(--prism-text-secondary);text-decoration:none;font-size:0.875rem;">Contact</a>
+      </div>
+      <div style="margin-top:1rem;font-size:0.75rem;color:var(--prism-text-muted);line-height:1.5;">
+        © 2026 DISHA 8.2. All rights reserved.<br>
+        <strong>Contact:</b> nitish@thenitishkr.in &nbsp;|&nbsp; WhatsApp: <a href="https://wa.me/919142197135" style="color:var(--disha-emerald);text-decoration:none;">+91-9142197135</a><br>
+        DishaNitish Technologies
+      </div>
+    </div>
+  </footer>
+
+  <script>
+    'use strict';
+    const $ = id => document.getElementById(id);
+    const $$ = sel => document.querySelectorAll(sel);
+
+    function showSection(id) {
+      const el = document.getElementById(id);
+      if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+
+    const checkoutStatus = $('#checkout-status');
+    const checkoutStatusText = $('#checkout-status-text');
+    const copyBtn = $('#copy-btn');
+    const upiIdInput = $('#upi-id');
+    const copyHint = $('#copy-hint');
+    const timerSection = $('#timer-section');
+    const timerValue = $('#timer-value');
+    const copySuccess = $('#copy-success');
+
+    let checkoutData = null;
+    let timerInterval = null;
+    let remainingSeconds = 0;
+
+    function updateCheckoutUI() {
+      if (!checkoutData) return;
+
+      const state = checkoutData.state || 'pending';
+      const amount = (checkoutData.amount_paise || 0) / 100;
+      const upiId = checkoutData.vpa || '';
+
+      $('#checkout-amount').textContent = amount.toFixed(2);
+      upiIdInput.value = upiId;
+
+      // Update status badge
+      const statusChip = checkoutStatus.querySelector('.checkout-status-pending');
+      const dot = statusChip.querySelector('.dot');
+      const dotText = statusChip.querySelector('.dot-text');
+
+      if (state === 'PAID' || session?.settlement?.satisfied) {
+        checkoutStatus.innerHTML = '<div class="status-chip checkout-status-verified"><span class="dot verified"></span><span class="dot-text">Payment Verified</span></div>';
+      } else if (state === 'FAILED' || state === 'REJECTED' || state === 'EXPIRED') {
+        checkoutStatus.innerHTML = '<div class="status-chip checkout-status-failed"><span class="dot failed"></span><span class="dot-text">Payment Failed</span></div>';
+      } else {
+        checkoutStatus.innerHTML = '<div class="status-chip checkout-status-pending"><span class="dot pending"></span><span class="dot-text">Waiting for payment</span></div>';
+      }
+
+      // Timer logic
+      if (checkoutData.expires_at) {
+        const expiryTime = new Date(checkoutData.expires_at).getTime();
+        const currentTime = Date.now();
+        remainingSeconds = Math.max(0, Math.floor((expiryTime - currentTime) / 1000));
+        
+        if (remainingSeconds > 0) {
+          timerSection.style.display = 'block';
+          updateTimerDisplay();
+          if (!timerInterval) {
+            timerInterval = setInterval(() => {
+              remainingSeconds--;
+              updateTimerDisplay();
+              if (remainingSeconds <= 0) {
+                clearInterval(timerInterval);
+                timerInterval = null;
+                timerValue.textContent = '00s';
+                checkoutStatus.innerHTML = '<div class="status-chip checkout-status-failed"><span class="dot failed"></span><span class="dot-text">Payment Expired</span></div>';
+              }
+            }, 1000);
+          }
+        } else {
+          timerSection.style.display = 'none';
+        }
+      }
+    }
+
+    function updateTimerDisplay() {
+      const minutes = Math.floor(remainingSeconds / 60);
+      const seconds = remainingSeconds % 60;
+      timerValue.textContent = `${minutes.toString().padStart(2, '0')}:${seconds.toString().padStart(2, '0')}`;
+    }
+
+    async function copyUpiId() {
+      const upiId = upiIdInput.value;
+      if (!upiId) return;
+
+      try {
+        await navigator.clipboard.writeText(upiId);
+        copyBtn.textContent = 'Copied!';
+        copyBtn.classList.add('copied');
+        copyHint.textContent = 'UPI ID copied to clipboard';
+        copyHint.style.display = 'block';
+        
+        setTimeout(() => {
+          copyBtn.textContent = 'Copy UPI ID';
+          copyBtn.classList.remove('copied');
+          copyHint.style.display = 'none';
+        }, 2000);
+      } catch (err) {
+        // Fallback for older browsers
+        upiIdInput.select();
+        document.execCommand('copy');
+        copyBtn.textContent = 'Copied!';
+        copyBtn.classList.add('copied');
+        copyHint.textContent = 'UPI ID copied to clipboard';
+        copyHint.style.display = 'block';
+        
+        setTimeout(() => {
+          copyBtn.textContent = 'Copy UPI ID';
+          copyBtn.classList.remove('copied');
+          copyHint.style.display = 'none';
+        }, 2000);
+      }
+    }
+
+    async function refreshStatus() {
+      if (!checkoutData) return;
+      
+      const btn = $('#refresh-btn');
+      const btnText = btn.querySelector('.refresh-text');
+      const btnIcon = btn.querySelector('.refresh-icon');
+      
+      btn.disabled = true;
+      btnIcon.textContent = '⟳';
+      btnIcon.style.animation = 'spin 1s linear infinite';
+      btnText.textContent = 'Refreshing...';
+
+      try {
+        const res = await fetch(`/api/sessions/${checkoutData.id}`);
+        if (res.ok) {
+          const data = await res.json();
+          checkoutData = data;
+          updateCheckoutUI();
+        }
+      } catch (e) {
+        console.error('Failed to refresh:', e);
+      } finally {
+        btn.disabled = false;
+        btnIcon.style.animation = 'none';
+        btnText.textContent = 'Refresh Status';
+      }
+    }
+
+    // Initialize
+    document.addEventListener('DOMContentLoaded', () => {
+      // Initialize with demo data for demonstration
+      checkoutData = {
+        id: 'demo-checkout-001',
+        amount_paise: 150000,
+        vpa: 'merchant@upi',
+        state: 'pending',
+        expires_at: new Date(Date.now() + 120000).toISOString()
+      };
+      updateCheckoutUI();
+    });
+  </script>
+</body>
+</html>
