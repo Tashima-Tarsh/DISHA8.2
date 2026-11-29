@@ -1,3 +1,4 @@
+import { useEffect } from 'react'
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
 import { Navbar } from './components/navigation/Navbar'
 import { Footer } from './components/layout/Footer'
@@ -11,6 +12,14 @@ import { Privacy } from './pages/Privacy'
 import { Terms } from './pages/Terms'
 import { CookiePreferences } from './pages/CookiePreferences'
 
+function OpenTestCheckout() {
+  const checkoutUrl = 'https://checkout.disha8-2.thenitishkr.in/agenticcheckouttest'
+  useEffect(() => {
+    window.location.replace(checkoutUrl)
+  }, [])
+  return <a href={checkoutUrl}>Open the ₹1 checkout</a>
+}
+
 export default function PublicSite() {
   return (
     <BrowserRouter>
@@ -20,6 +29,7 @@ export default function PublicSite() {
           <Routes>
             <Route path="/" element={<Home />} />
             <Route path="/public-landing" element={<Navigate to="/" replace />} />
+            <Route path="/checkout" element={<OpenTestCheckout />} />
             <Route path="/about" element={<About />} />
             <Route path="/why-disha" element={<About />} />
             <Route path="/how-it-works" element={<HowItWorks />} />
