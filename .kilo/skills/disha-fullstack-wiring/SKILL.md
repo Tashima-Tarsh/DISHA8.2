@@ -1,5 +1,7 @@
 # disha-fullstack-wiring
 
+> Architecture correction: AWS HTTPS checkout, merchant and Super Admin hosts already route to the dedicated Agentic Pay service. Do not mount its router on the separate legacy checkout database. This registry is a pre-fix source audit, not a live acceptance result. Legacy authenticated session diagnostic endpoints are implemented in this PR; actual frontend integration remains to be verified.
+
 Project-specific Agent Skill for DISHA 8.2 full-stack wiring verification and repair.
 
 ## Purpose
@@ -91,7 +93,7 @@ Scan a portal's HTML/JS files and enumerate every API call, then cross-reference
 Generate `docs/audit/fullstack-wiring-matrix.json` and `docs/audit/fullstack-wiring-matrix.md` from actual source code (not speculation).
 
 ### `repair`
-Mount missing routers, add missing endpoints, remove duplicate endpoints, replace hardcoded demo data with real backend fetches. Preserve financial safeguards (fail-closed `financially_verified`).
+Validate service boundaries and ingress, add missing endpoints, remove duplicate endpoints within the same service, replace hardcoded demo data with real backend fetches. Preserve financial safeguards (fail-closed `financially_verified`).
 
 ## Constraints (Ponytail)
 

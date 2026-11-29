@@ -265,3 +265,28 @@ def test_qr_encoder_receives_exact_payment_uri(client, monkeypatch, mode, mcc):
     assert session["token"] not in payloads[0]
     params = parse_qs(urlsplit(payloads[0]).query)
     assert params.get("mc") == (["5411"] if mode == "P2P" or mcc else [mcc])
+
+
+def test_legacy_verification_request_is_authenticated_and_unverified(client):
+    session, path, headers = create(client, amount_paise=100)
+    assert client.post(path + "/verify").status_code == 401
+    assert client.post(path + "/txn-event", json={"event": "verdict"}).status_code == 401
+    _, _, other_headers = create(client)
+    assert client.post(path + "/verify", headers=other_headers).status_code == 404
+    for _ in range(2):
+        result = client.post(path + "/verify", headers=headers)
+        assert result.status_code == 202
+        assert result.json()["financially_verified"] is False
+        assert result.json()["state"] == session["state"]
+        result = client.post(path + "/txn-event", headers=headers, json={"event": "verdict"})
+        assert result.status_code == 202
+    assert client.post(path + "/txn-event", headers=headers, json={"event": "PAID"}).status_code == 422
+    history = client.get(path + "/events", headers=headers).json()
+    assert sum(e["kind"] == "VERIFICATION_REQUESTED" for e in history) == 1
+    assert sum(e["kind"] == "TXN_EVENT:verdict" for e in history) == 1
+
+
+def test_agentic_router_is_not_mounted_on_legacy_checkout(client):
+    paths = {route.path for route in client.app.routes}
+    assert "/api/checkout/{order_id}/verify" not in paths
+    assert "/api/checkout/{order_id}/txn-event" not in paths

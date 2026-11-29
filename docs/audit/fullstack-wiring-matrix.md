@@ -1,5 +1,7 @@
 # DISHA 8.2 Full-Stack Wiring Registry
 
+> Architecture correction: AWS HTTPS checkout, merchant and Super Admin hosts already route to the dedicated Agentic Pay service. Do not mount its router on the separate legacy checkout database. This registry is a pre-fix source audit, not a live acceptance result. Legacy authenticated session diagnostic endpoints are implemented in this PR; actual frontend integration remains to be verified.
+
 **Repository:** https://github.com/Tashima-Tarsh/DISHA8.2/
 **Environment:** PRODUCTION only
 **Generated:** 2026-11-29
@@ -58,7 +60,7 @@ No feature is complete until every link is verified against actual source code.
 - `GET /superadmin/incidents|security|aws/resources|aws/billing|aws/credits` — admin dashboards
 
 **Files:** `releases/checkout-workflow/checkout/server.py`
-**Fix:** Mount `agentic_api.router` in `server.py` after resolving the `/api/callback/dispatch` duplicate (GAP-007).
+**Fix:** Preserve the dedicated Agentic Pay service and validate ingress routing; do not mount its router on legacy checkout.
 
 ### GAP-002 (High) — POST /api/sessions/{sid}/txn-event not implemented
 

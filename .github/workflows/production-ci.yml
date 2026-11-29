@@ -26,6 +26,8 @@ jobs:
         run: |
           bash -n ops/release-production.sh
           bash -n ops/verify-production.sh
+          bash -n vcloud/build/build-disha.sh
+          bash vcloud/build/build-disha.sh test
           test -f releases/checkout-workflow/Dockerfile
           test -f releases/checkout-workflow/Dockerfile.n8n
           test -f releases/agentic/Dockerfile.agentic
@@ -101,13 +103,18 @@ jobs:
           finally:
               engine.dispose()
           PY
+      - name: Generate isolated checkout test signing key
+        run: |
+          key="$(python -c 'import secrets; print(secrets.token_hex(32))')"
+          echo "::add-mask::$key"
+          printf 'PDEP_TR_KEY=%s\n' "$key" >> "$GITHUB_ENV"
       - run: python -m pytest -q
       - run: python research/run_experiments.py
       - run: node --test research/*.spec.mjs
       - run: docker build -t pdep-checkout:test .
       - name: Verify production RDS CA bundle as runtime user
         run: docker run --rm --entrypoint python pdep-checkout:test -c "import ssl; ctx = ssl.create_default_context(cafile='/opt/disha/rds-ca.pem'); assert ctx.cert_store_stats()['x509_ca'] > 0"
-      - run: docker run --detach --network host --env DATABASE_URL --name pdep pdep-checkout:test
+      - run: docker run --detach --network host --env DATABASE_URL --env PDEP_TR_KEY --name pdep pdep-checkout:test
       - run: curl --fail --retry 20 --retry-all-errors --retry-delay 2 http://127.0.0.1:8080/healthz
       - name: Run browser smoke and research checks
         timeout-minutes: 8

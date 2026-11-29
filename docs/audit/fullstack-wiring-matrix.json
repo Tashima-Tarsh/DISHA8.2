@@ -40,15 +40,21 @@
       "severity": "critical",
       "description": "agentic_api.router not mounted in server.py",
       "evidence": "server.py:80-82 mounts admin_router, saas_router, recovery_router but omits agentic_api.router. All /api/checkout/*, /api/android/credit-event, /api/android/observations, /api/android/heartbeat, /api/android/devices/* endpoints unreachable through checkout service.",
-      "files": ["releases/checkout-workflow/checkout/server.py"],
-      "fix": "Mount agentic_api.router in server.py after resolving /api/callback/dispatch duplicate."
+      "files": [
+        "releases/checkout-workflow/checkout/server.py"
+      ],
+      "fix": "Keep the isolated Agentic Pay router and database in their own service. Validate existing production ingress and route contracts; do not mount or remove handlers across service boundaries.",
+      "status": "architecture_correction"
     },
     {
       "gap_id": "GAP-002",
       "severity": "high",
       "description": "POST /api/sessions/{sid}/txn-event called by frontend, not implemented",
       "evidence": "agentic_assets/checkout.js:22 calls fetch(endpoint + '/txn-event'); server.py has no /txn-event route. agentic_api.py has /checkout/{order_id}/txn-event (different path).",
-      "files": ["releases/checkout-workflow/checkout/agentic_assets/checkout.js", "releases/checkout-workflow/checkout/server.py"],
+      "files": [
+        "releases/checkout-workflow/checkout/agentic_assets/checkout.js",
+        "releases/checkout-workflow/checkout/server.py"
+      ],
       "fix": "Add POST /api/sessions/{sid}/txn-event route or correct frontend path to /checkout/{order_id}/txn-event."
     },
     {
@@ -56,7 +62,10 @@
       "severity": "high",
       "description": "POST /api/sessions/{sid}/verify called by frontend, not implemented",
       "evidence": "agentic_assets/checkout.js:329 calls fetch(endpoint + '/verify'); server.py has no /verify route. agentic_api.py has /checkout/{order_id}/verify (different path).",
-      "files": ["releases/checkout-workflow/checkout/agentic_assets/checkout.js", "releases/checkout-workflow/checkout/server.py"],
+      "files": [
+        "releases/checkout-workflow/checkout/agentic_assets/checkout.js",
+        "releases/checkout-workflow/checkout/server.py"
+      ],
       "fix": "Add POST /api/sessions/{sid}/verify route or correct frontend path to /checkout/{order_id}/verify."
     },
     {
@@ -64,7 +73,9 @@
       "severity": "high",
       "description": "static/checkout.html uses hardcoded demo data",
       "evidence": "static/checkout.html:250-256 initializes checkoutData with demo-checkout-001 / merchant@upi / 150000 paise; no real backend fetch on load.",
-      "files": ["releases/checkout-workflow/checkout/static/checkout.html"],
+      "files": [
+        "releases/checkout-workflow/checkout/static/checkout.html"
+      ],
       "fix": "Replace demo data initialization with GET /api/sessions/{id} fetch using URL-derived session id."
     },
     {
@@ -72,7 +83,10 @@
       "severity": "high",
       "description": "No SSE/WebSocket automatic browser callback",
       "evidence": "checkout relies on manual GET /api/sessions/{sid} polling (checkout.js:74). No /stream or SSE endpoint exists. agentic_assets/checkout.js defines diagnosticPage but no SSE connection.",
-      "files": ["releases/checkout-workflow/checkout/server.py", "releases/checkout-workflow/checkout/agentic_assets/checkout.js"],
+      "files": [
+        "releases/checkout-workflow/checkout/server.py",
+        "releases/checkout-workflow/checkout/agentic_assets/checkout.js"
+      ],
       "fix": "Add SSE /api/sessions/{sid}/stream endpoint and connect frontend."
     },
     {
@@ -80,7 +94,9 @@
       "severity": "medium",
       "description": "Android workspace endpoints return 503",
       "evidence": "server.py:497-529 all /api/android/workspace/* raise HTTPException(503, \"Android Workspace authentication not configured\").",
-      "files": ["releases/checkout-workflow/checkout/server.py"],
+      "files": [
+        "releases/checkout-workflow/checkout/server.py"
+      ],
       "fix": "Configure Android Workspace auth (ANDROID_DEVICE_ID, ANDROID_TENANT_ID) or mark externally_blocked."
     },
     {
@@ -88,8 +104,12 @@
       "severity": "medium",
       "description": "Duplicate /api/callback/dispatch",
       "evidence": "server.py:740 and agentic_api.py:1264 both define /api/callback/dispatch. Mounting agentic_api.router would create route conflict.",
-      "files": ["releases/checkout-workflow/checkout/server.py", "releases/checkout-workflow/checkout/agentic_api.py"],
-      "fix": "Remove duplicate from one service before mounting agentic_api.router."
+      "files": [
+        "releases/checkout-workflow/checkout/server.py",
+        "releases/checkout-workflow/checkout/agentic_api.py"
+      ],
+      "fix": "Keep the isolated Agentic Pay router and database in their own service. Validate existing production ingress and route contracts; do not mount or remove handlers across service boundaries.",
+      "status": "architecture_correction"
     }
   ],
   "features": [
@@ -1036,5 +1056,6 @@
       "wiring_status": "missing_backend",
       "notes": "Public API (api.disha8-2.thenitishkr.in) referenced in directive but no public API code exists in repository."
     }
-  ]
+  ],
+  "architecture_correction": "Architecture correction: AWS HTTPS checkout, merchant and Super Admin hosts already route to the dedicated Agentic Pay service. Do not mount its router on the separate legacy checkout database. This registry is a pre-fix source audit, not a live acceptance result. Legacy authenticated session diagnostic endpoints are implemented in this PR; actual frontend integration remains to be verified."
 }
