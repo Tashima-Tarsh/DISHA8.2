@@ -1,0 +1,22 @@
+name: Verify new repository AWS identity
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/aws-identity.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  id-token: write
+jobs:
+  identity:
+    if: github.repository == 'Tashima-Tarsh/DISHA8.2' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/github-script@v7
+        with:
+          script: |
+            const token = await core.getIDToken('sts.amazonaws.com');
+            const claims = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString('utf8'));
+            if (claims.repository !== 'Tashima-Tarsh/DISHA8.2' || claims.ref !== 'refs/heads/main') throw Error('Unexpected repository or ref');
+            core.info('OIDC subject: ' + claims.sub);
+            core.info('Repository identity verified; no token disclosed.');
