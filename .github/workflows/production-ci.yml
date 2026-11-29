@@ -437,3 +437,41 @@ jobs:
       - name: Verify current production services without redeployment
         if: needs.release-contract.outputs.should_release != 'true'
         run: bash ops/verify-production.sh
+
+      - name: Retain verified production release record
+        if: needs.release-contract.outputs.should_release == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: verified-production-release
+          path: ${{ runner.temp }}/production-release.md
+          if-no-files-found: error
+          retention-days: 90
+
+  publish-production-release:
+    name: Publish verified AWS deployment in GitHub Releases
+    needs: [release-contract, release]
+    if: github.ref == 'refs/heads/main' && github.repository == 'Tashima-Tarsh/DISHA8.2' && needs.release-contract.outputs.should_release == 'true' && needs.release.result == 'success'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: verified-production-release
+          path: release-record
+      - name: Publish immutable commit-linked production release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+          record=release-record/production-release.md
+          test -s "$record"
+          grep -Fx "Commit: \`$GITHUB_SHA\`" "$record"
+          tag="prod-$GITHUB_SHA"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq '.object.sha')" == "$GITHUB_SHA" ]]
+            echo "Verified release already exists: $tag"
+          else
+            gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "AWS PROD — ${GITHUB_SHA:0:12}" --notes-file "$record"
+          fi
