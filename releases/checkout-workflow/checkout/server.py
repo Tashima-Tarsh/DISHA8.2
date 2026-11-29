@@ -25,8 +25,8 @@ from sqlalchemy.dialects.postgresql import insert as postgres_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import SQLAlchemyError
 
-from checkout.storage import creation_limits, debit_evidence, devices, events, make_engine, metadata, receipts, sessions, vpa_routes
-from checkout.agentic_storage import merchants, devices
+from checkout.storage import creation_limits, debit_evidence, events, make_engine, metadata, sessions, vpa_routes
+from checkout.agentic_storage import merchants
 from checkout.vpa_admin import router as admin_router, enforce_optional_session_allowlist
 from checkout.saas import router as saas_router
 from checkout.recovery_integration import recovery_router
@@ -42,16 +42,6 @@ def make_tr(sid: str, amount: int, vpa: str) -> str:
 
 
 Authorization = Annotated[str | None, Header(max_length=256)]
-
-
-def require_session(request: Request):
-    authorization = request.headers.get("authorization")
-    if not authorization:
-        raise HTTPException(401, "Authentication required")
-    scheme, _, token = authorization.partition(" ")
-    if scheme.lower() != "bearer":
-        raise HTTPException(401, "Bearer authorization required")
-    return type("SessionIdentity", (), {"merchant_id": "checkout"})()
 
 
 EVENT_STATES = {
