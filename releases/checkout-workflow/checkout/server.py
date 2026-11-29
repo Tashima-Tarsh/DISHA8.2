@@ -562,8 +562,6 @@ def android_workspace_config(request: Request):
 
 @app.get("/android/workspace", response_class=HTMLResponse)
 def android_workspace_page():
-    if not RESEARCH_UI:
-        return RedirectResponse(REACT_SITE + "/owner-dashboard")
     raise HTTPException(503, "Android Workspace authentication not configured")
 
 

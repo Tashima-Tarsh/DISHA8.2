@@ -83,7 +83,9 @@ def test_customer_checkout_is_idempotent_and_only_pending(api):
     payload = {"account_id": account_id, "amount_minor": 500}
     assert client.post("/api/orders", headers=second, json=payload).status_code == 404
     path = client.post("/api/orders", headers=first, json=payload).json()["checkout_path"]
-    assert client.get(path).status_code == 200
+    response = client.get(path, follow_redirects=False)
+    assert response.status_code == 307
+    assert response.headers["location"] == "https://disha8-2.thenitishkr.in" + path
     assert client.get("/api" + path).json()["upi_id"] == "first@example"
     for _ in range(2):
         result = client.post("/api" + path + "/verify", )

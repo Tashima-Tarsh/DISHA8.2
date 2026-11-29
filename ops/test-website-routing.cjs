@@ -8,9 +8,9 @@ for (const [path, expected] of Object.entries({
   '/superadmin-login':'/index.html', '/merchant-login':'/index.html',
   '/merchant-portal':'/index.html', '/agent-portal':'/index.html',
   '/checkout/abc':'/index.html', '/receipt/abc':'/index.html',
-  '/agenticcheckouttest':'/index.html', '/receipt/abc':'/index.html',
+  '/agenticcheckouttest':'/index.html',
   '/':'/index.html','/about':'/about/index.html','/assets/app.js':'/assets/app.js'
 })) {
   assert.equal(ctx.handler({request:{uri:path}}).uri, expected, path);
 }
-console.log('11 original React route checks passed');
+console.log('12 original React route checks passed');
