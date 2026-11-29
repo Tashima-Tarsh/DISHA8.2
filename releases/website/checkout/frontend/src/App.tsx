@@ -61,6 +61,7 @@ function App() {
               <Route path="/merchant-login" element={<MerchantLogin />} />
               <Route path="/superadmin-login" element={<SuperAdminLogin />} />
               <Route path="/admin/login" element={<SuperAdminLogin />} />
+              <Route path="/agenticcheckouttest" element={<Checkout />} />
               <Route path="/checkout" element={<Checkout />} />
               <Route path="/checkout/:orderId" element={<Checkout />} />
 

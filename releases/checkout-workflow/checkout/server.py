@@ -17,7 +17,7 @@ from urllib.parse import quote, urlencode
 
 import qrcode
 from fastapi import FastAPI, Header, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
-from fastapi.responses import HTMLResponse, JSONResponse, FileResponse
+from fastapi.responses import HTMLResponse, JSONResponse, FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import select, text
@@ -70,13 +70,15 @@ async def lifespan(app):
 
 
 app = FastAPI(title="PDEP research checkout", lifespan=lifespan)
+RESEARCH_UI = os.getenv("DISHA_ENABLE_RESEARCH_UI") == "1"
+REACT_SITE = "https://disha8-2.thenitishkr.in"
 REACT_DIST = ROOT / "frontend" / "dist"
-if REACT_DIST.is_dir():
+if RESEARCH_UI and REACT_DIST.is_dir():
     app.mount("/react-ui/assets", StaticFiles(directory=REACT_DIST / "assets"), name="react_assets")
 
-app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")
-# Isolated opt-in research lab. Existing checkout routes are unchanged.
-app.mount("/pdep-lab", StaticFiles(directory=ROOT / "static" / "pdep-lab", html=True), name="pdep-lab")
+if RESEARCH_UI:
+    app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")
+    app.mount("/pdep-lab", StaticFiles(directory=ROOT / "static" / "pdep-lab", html=True), name="pdep-lab")
 app.include_router(admin_router)
 app.include_router(saas_router)
 app.include_router(recovery_router)
@@ -199,6 +201,8 @@ PUBLIC_SITE_PATHS = ("/about", "/why-disha", "/how-it-works", "/payment-safety",
 
 
 def public_site(request: Request):
+    if not RESEARCH_UI:
+        return RedirectResponse(REACT_SITE + request.url.path)
     if request.url.hostname != PUBLIC_SITE_HOST or not (REACT_DIST / "index.html").is_file():
         raise HTTPException(404, "Public website unavailable")
     return FileResponse(REACT_DIST / "index.html", headers={"Cache-Control": "no-cache"})
@@ -211,12 +215,16 @@ for public_path in PUBLIC_SITE_PATHS:
 
 @app.get("/", response_class=HTMLResponse)
 def home(request: Request):
+    if not RESEARCH_UI:
+        return RedirectResponse(REACT_SITE + '/agenticcheckouttest')
     if request.url.hostname == PUBLIC_SITE_HOST and (REACT_DIST / "index.html").is_file():
         return public_site(request)
     return (ROOT / "static" / "payment.html").read_text(encoding="utf-8")
 
 @app.get("/admin", response_class=HTMLResponse)
 def admin_page():
+    if not RESEARCH_UI:
+        return RedirectResponse(REACT_SITE + '/superadmin-login')
     return (ROOT / "static" / "admin.html").read_text(encoding="utf-8")
 
 
@@ -896,5 +904,7 @@ def outgoing_payment(
 @app.get("/agentic/dashboard", response_class=HTMLResponse)
 def agentic_dashboard_page():
     """Agent monitoring dashboard - worker fleet overview."""
+    if not RESEARCH_UI:
+        return RedirectResponse(REACT_SITE + "/agent-portal")
     return (ROOT / "static" / "agentic" / "dashboard.html").read_text(encoding="utf-8")
 

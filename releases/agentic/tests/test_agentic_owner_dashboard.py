@@ -25,7 +25,7 @@ def test_owner_dashboard_authorization_and_queries(tmp_path, monkeypatch):
             assert isinstance(response.json()["rows"], list)
         assert client.get("/api/owner/dashboard/unknown", headers={"Authorization": "Bearer "+token}).status_code == 404
         assert "QUERY_OK" in client.get("/api/owner/dashboard/infrastructure", headers={"Authorization": "Bearer "+token}).text
-        for tab in TABS[1:]:
-            assert 'id="owner-data-'+tab+'"' in client.get("/owner").text
+        redirect = client.get("/owner", follow_redirects=False)
+        assert redirect.headers["location"] == "https://disha8-2.thenitishkr.in/superadmin-login"
     finally:
         engine.dispose()

@@ -8,7 +8,7 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request as AWSRequest, urlopen
 
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import FileResponse
+from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -99,7 +99,7 @@ def cognito_identity(request):
 @router.get("/signup")
 def signup_page(request: Request):
     require_signup_host(request)
-    return FileResponse(os.path.join(os.path.dirname(__file__), "agentic_assets", "signup.html"))
+    return RedirectResponse("https://disha8-2.thenitishkr.in/merchant-login")
 
 
 @router.post("/signup/quote")

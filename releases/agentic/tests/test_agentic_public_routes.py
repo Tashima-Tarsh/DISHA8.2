@@ -3,64 +3,22 @@ from fastapi.testclient import TestClient
 from checkout.agentic_app import app
 
 
-def test_public_entry_points_use_existing_workspace():
+SITE = "https://disha8-2.thenitishkr.in"
+
+def test_public_entry_points_redirect_to_react_only():
     client = TestClient(app, follow_redirects=False)
-
-    for path, target in (("/", "/merchant"), ("/admin", "/owner"), ("/admin/", "/owner")):
-        response = client.get(path)
-        assert response.status_code == 307
-        assert response.headers["location"] == target
-        assert response.headers["cache-control"] == "no-store"
-        assert client.get(target).status_code == 200
-
-
-def test_checkout_uses_existing_customer_assets_and_valid_identifier_shape():
-    client = TestClient(app)
-    assert client.get("/checkout/invalid").status_code == 404
-    page = client.get("/checkout/" + "a" * 48)
-    assert page.status_code == 200
-    asset = "/assets/checkout.js?v=verification-checkbox-9"
-    assert asset in page.text
-    assert client.get(asset).status_code == 200
-    assert client.get('/assets/return-callback.mjs?v=1').status_code == 200
-    assert "Agentic Pay" in page.text
-
-
-def test_live_verification_asset_and_display_only_permissions():
-    client = TestClient(app)
-    page = client.get("/checkout/" + "a" * 48)
-    assert page.headers["permissions-policy"] == "display-capture=(self), camera=(), microphone=()"
-    script = client.get("/assets/checkout.js?v=verification-checkbox-9")
-    assert script.status_code == 200
-    # Production must use the server-backed flow; experimental clients must
-    # not be loaded or allowed to turn local observations into payment success.
-    assert "/assets/live-verification.mjs?v=2" in script.text
-    assert "mountLiveVerification" in script.text
-    assert "/assets/unified-verification-protocol.js" not in script.text
-    assert "UnifiedVerificationProtocol" not in script.text
-    assert "/assets/webrtc-verification.js" not in script.text
-    assert "MerchantWebRTCClient" not in script.text
-    assert "PayerWebRTCClient" not in script.text
-    live = client.get("/assets/live-verification.mjs?v=2")
-    assert live.status_code == 200
-    assert "export function mountLiveVerification" in live.text
-    assert "audio:false" in live.text
-    assert "getUserMedia" not in live.text
-    assert "✓ Copied — Verification ready" in script.text
-    capture = client.get("/assets/unified-verification-protocol.js?v=1")
-    assert capture.status_code == 200
-    assert "PassiveDwellDetector" in capture.text
-    assert "CameraOcrVerifier" in capture.text
-    assert "SoundDetector" in capture.text
-    assert "ColorPatternDetector" in capture.text
-    assert "UnifiedVerificationProtocol" in capture.text
-
-
-def test_diagnostics_have_separate_path():
-    client = TestClient(app)
-    assert client.get("/checkout/invalid/diagnostics").status_code == 404
-    assert client.get("/checkout/" + "a" * 48 + "/diagnostics").status_code == 200
-
+    for path,target in (("/", "/"),("/admin","/superadmin-login"),("/owner","/superadmin-login"),("/merchant","/merchant-login"),("/agents","/agent-portal"),("/android/workspace","/owner-dashboard")):
+        response=client.get(path)
+        assert response.status_code==307
+        assert response.headers["location"]==SITE+target
+        assert response.headers["cache-control"]=="no-store"
+    oid="a"*48
+    assert client.get("/checkout/invalid").status_code==404
+    for path in ("/checkout/"+oid,"/checkout/"+oid+"/diagnostics"):
+        assert client.get(path).headers["location"]==SITE+"/checkout/"+oid
+    for path in ("/assets/checkout.html","/assets/portal.html","/assets/signup.html","/research/vision-uat","/research/split-screen"):
+        assert client.get(path).status_code==404
+    assert client.get("/api/android/workspace/status").status_code==401
 
 def test_public_test_checkout_is_opt_in_read_only_and_exact_amount(monkeypatch, tmp_path):
     from sqlalchemy import create_engine, select, func
@@ -102,7 +60,7 @@ def test_public_test_checkout_is_opt_in_read_only_and_exact_amount(monkeypatch, 
         for _ in range(3):
             response = client.get("/agenticcheckouttest")
             assert response.status_code == 303
-            assert response.headers["location"] == "/checkout/" + order_id
+            assert response.headers["location"] == SITE + "/checkout/" + order_id
             assert response.headers["cache-control"] == "no-store"
         with engine.begin() as conn:
             assert conn.scalar(select(func.count()).select_from(orders)) == 1
@@ -144,8 +102,8 @@ def test_automatic_test_checkout_allocates_distinct_amounts_and_reuses_session(m
         for client in clients:
             assert client.post("/api/agenticcheckouttest", headers={"origin":origin}).status_code == 403
             page = client.get("/agenticcheckouttest")
-            assert page.status_code == 200
-            assert "/assets/test-checkout-entry.js" in page.text
+            assert page.headers["location"] == SITE + "/agenticcheckouttest"
+            assert client.get("/api/agenticcheckouttest").json()["ready"] is True
             assert client.post("/api/agenticcheckouttest", headers={"origin":"https://example.invalid"}).status_code == 403
             with engine.connect() as conn:
                 assert conn.scalar(select(func.count()).select_from(amount_reservations)) == len(paths)
@@ -153,7 +111,7 @@ def test_automatic_test_checkout_allocates_distinct_amounts_and_reuses_session(m
             assert result.status_code == 200
             path = result.json()["checkout_path"]
             assert client.post("/api/agenticcheckouttest", headers={"origin":origin}).json()["checkout_path"] == path
-            assert client.get("/agenticcheckouttest").headers["location"] == path
+            assert client.get("/api/agenticcheckouttest").json()["checkout_path"] == path
             paths.append(path)
         assert paths[0] != paths[1]
         with engine.connect() as conn:
@@ -161,7 +119,7 @@ def test_automatic_test_checkout_allocates_distinct_amounts_and_reuses_session(m
             assert conn.scalar(select(func.count()).select_from(orders)) == 3
         with engine.begin() as conn:
             conn.execute(orders.update().where(orders.c.id == paths[0].split("/")[-1]).values(status="PENDING"))
-        assert clients[0].get("/agenticcheckouttest").status_code == 200
+        assert clients[0].get("/api/agenticcheckouttest").status_code == 200
         fresh = clients[0].post("/api/agenticcheckouttest", headers={"origin":origin}).json()["checkout_path"]
         assert fresh not in paths
         assert clients[0].get("/api"+fresh).json()["amount_minor"] == 103
@@ -202,7 +160,7 @@ def test_shared_uat_amount_has_no_pool_exhaustion_and_cannot_consume_evidence(mo
         # Do not enter app lifespan: use isolated fixture engine as above.
         for _ in range(2):
             client = TestClient(app,base_url=origin,follow_redirects=False)
-            assert client.get("/agenticcheckouttest").status_code == 200
+            assert client.get("/api/agenticcheckouttest").status_code == 200
             result = client.post("/api/agenticcheckouttest",headers={"origin":origin})
             assert result.status_code == 200
             path = result.json()["checkout_path"]
@@ -227,47 +185,3 @@ def test_shared_uat_amount_has_no_pool_exhaustion_and_cannot_consume_evidence(mo
         engine.dispose()
 
 
-def test_split_screen_research_isolated_from_payment_checkout():
-    client = TestClient(app)
-    page = client.get("/research/split-screen")
-    assert page.status_code == 200
-    assert "synthetic pixel test" in page.text
-    assert "/assets/split-screen-pixel-ui.mjs" in page.text
-    assert "display-capture=(self)" in page.headers["permissions-policy"]
-    assert "default-src 'self'" in page.headers["content-security-policy"]
-    assert client.get("/assets/split-screen-pixel-ui.mjs").status_code == 200
-    assert client.get("/assets/split-screen-pixel-probe.mjs").status_code == 200
-    assert client.post("/research/split-screen").status_code == 405
-    assert "/research/split-screen" not in client.get("/checkout/" + "a"*48).text
-
-
-def test_vision_permission_uat_isolated():
-    client = TestClient(app)
-    page = client.get("/research/vision-uat")
-    assert page.status_code == 200
-    assert "Synthetic test only" in page.text
-    assert "/assets/vision-uat.js" in page.text
-    assert "connect-src 'none'" in page.headers["content-security-policy"]
-    assert "display-capture=(self)" in page.headers["permissions-policy"]
-    assert client.get("/assets/vision-uat.js").status_code == 200
-    assert client.post("/research/vision-uat").status_code == 405
-    assert "/research/vision-uat" not in client.get("/checkout/" + "a"*48).text
-
-
-def test_android_workspace_uses_existing_owner_portal_and_requires_session():
-    client = TestClient(app, follow_redirects=False)
-    response = client.get("/android/workspace")
-    assert response.status_code == 307
-    assert response.headers["location"] == "/owner#androidworkspace"
-    assert 'id="view-androidworkspace"' in client.get("/owner").text
-    assert client.get("/api/android/workspace/status").status_code == 401
-
-
-def test_production_checkout_redirects_to_original_react_route():
-    client = TestClient(app, base_url="https://checkout.disha8-2.thenitishkr.in", follow_redirects=False)
-    oid = "a" * 48
-    response = client.get("/checkout/" + oid)
-    assert response.status_code == 307
-    assert response.headers["location"] == "https://disha8-2.thenitishkr.in/checkout/" + oid
-    assert client.get("/checkout/invalid").status_code == 404
-    assert client.get("/checkout/" + oid + "/diagnostics").status_code == 200
