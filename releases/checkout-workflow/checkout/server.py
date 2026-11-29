@@ -590,7 +590,7 @@ def android_workspace_config(request: Request):
 
 @app.get("/android/workspace", response_class=HTMLResponse)
 def android_workspace_page():
-    return (ROOT / "static" / "android" / "workspace.html").read_text(encoding="utf-8") if (ROOT / "static" / "android" / "workspace.html").is_file() else "<html><body>Android workspace not configured</body></html>"
+    raise HTTPException(503, "Android Workspace not configured")
 
 
 @app.websocket("/android/ws/host")
