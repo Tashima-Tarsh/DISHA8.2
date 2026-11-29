@@ -26,6 +26,7 @@ from checkout.agentic_owner_dashboard import router as owner_dashboard_router
 from checkout.agentic_onboarding import router as onboarding_router
 from checkout.merchant_auth import router as merchant_auth_router
 from checkout.saas_intel_api import router as saas_intel_router
+from checkout.email_test_pilot import router as email_test_router, poll_loop
 
 ASSETS = Path(__file__).parent / "agentic_assets"
 log = logging.getLogger(__name__)
@@ -95,10 +96,12 @@ async def lifespan(app):
             task = asyncio.create_task(
                 dispatch_pending(engine, N8nProvider(webhook, dispatch_token), stopped)
             )
+        email_task = asyncio.create_task(poll_loop(app, stopped))
         try:
             yield
         finally:
             stopped.set()
+            await email_task
             if task is not None:
                 await task
     finally:
@@ -130,6 +133,7 @@ app.include_router(owner_dashboard_router)
 app.include_router(onboarding_router)
 app.include_router(merchant_auth_router)
 app.include_router(saas_intel_router)
+app.include_router(email_test_router)
 app.mount("/assets", StaticFiles(directory=ASSETS), name="assets")
 
 

@@ -11,3 +11,6 @@ alembic==1.15.2
 openpyxl==3.1.5
 python-multipart==0.0.20
 python-dotenv==1.1.0
+
+dkimpy==1.1.8
+dnspython==2.7.0

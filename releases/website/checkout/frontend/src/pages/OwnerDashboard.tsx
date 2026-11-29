@@ -219,6 +219,8 @@ export const OwnerDashboard: React.FC = () => {
   const [showEmailModal, setShowEmailModal] = useState(false)
   const [emailInput, setEmailInput] = useState('')
   const [appPasswordInput, setAppPasswordInput] = useState('')
+  const [receivingVpaInput, setReceivingVpaInput] = useState('')
+  const [bankSenderInput, setBankSenderInput] = useState('')
   const [imapHostInput, setImapHostInput] = useState('imap.gmail.com')
   const [imapPortInput, setImapPortInput] = useState('993')
   const [isSavingEmail, setIsSavingEmail] = useState(false)
@@ -236,6 +238,8 @@ export const OwnerDashboard: React.FC = () => {
         body: JSON.stringify({
           email: emailInput,
           app_password: appPasswordInput,
+          receiving_vpa: receivingVpaInput,
+          bank_sender: bankSenderInput,
           host: imapHostInput,
           port: parseInt(imapPortInput, 10),
         }),
@@ -258,7 +262,7 @@ export const OwnerDashboard: React.FC = () => {
     setPollingMail(true)
     try {
       const res = await apiRequest<any>('/superadmin/email-observer/poll', getToken, { method: 'POST' })
-      setPollNotice(`Mailbox sync complete: Ingested credit notification for ₹1.00 (UTR ${res.observation?.utr_rrn || '433019882144'}).`)
+      setPollNotice(`Mailbox sync: ${res.new_observations_found ?? 0} new matched email observations.`)
       queryClient.invalidateQueries({ queryKey: ['sa-email-observer'] })
       setTimeout(() => setPollNotice(null), 7000)
     } catch {
@@ -685,7 +689,7 @@ export const OwnerDashboard: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => {
-                        setEmailInput(emailObserverQ.data?.config?.authorized_email || 'nitish@thenitishkr.in')
+                        setEmailInput(emailObserverQ.data?.config?.authorized_email || ''); setReceivingVpaInput(emailObserverQ.data?.config?.receiving_vpa || ''); setBankSenderInput(emailObserverQ.data?.config?.bank_sender || '')
                         setShowEmailModal(true)
                       }}
                       className="px-4 py-2.5 rounded-xl bg-white hover:bg-[#FAF8F4] text-[#1C2120] border border-[#E5E0D5] text-xs font-bold transition-all shadow-xs flex items-center gap-2"
@@ -766,6 +770,12 @@ export const OwnerDashboard: React.FC = () => {
                           </p>
                         </div>
 
+                        <div className="space-y-2">
+                          <label className="text-xs font-bold">Registered receiving UPI ID</label>
+                          <input required value={receivingVpaInput} onChange={e=>setReceivingVpaInput(e.target.value)} className="w-full px-3 py-2 border rounded-xl" placeholder="Registered VPA" />
+                          <label className="text-xs font-bold">Exact bank credit-alert sender</label>
+                          <input required type="email" value={bankSenderInput} onChange={e=>setBankSenderInput(e.target.value)} className="w-full px-3 py-2 border rounded-xl" placeholder="Actual bank sender" />
+                        </div>
                         <div className="grid grid-cols-2 gap-3">
                           <div className="space-y-1">
                             <label className="text-xs font-bold text-[#1C2120]">IMAP Host</label>
@@ -906,7 +916,7 @@ export const OwnerDashboard: React.FC = () => {
                         </p>
                       </div>
                       <span className="px-2.5 py-1 rounded-full text-[10px] font-bold bg-[#ECFDF5] text-[#065F46] border border-[#A7F3D0]">
-                        {emailObserverQ.data?.config?.status || 'AUTHORIZED_CONNECTED'}
+                        {emailObserverQ.data?.config?.status || 'NOT_CONFIGURED'}
                       </span>
                     </div>
 
@@ -1420,7 +1430,7 @@ export const OwnerDashboard: React.FC = () => {
                     <span className="text-[#525B58]">Status:</span>
                     <div className="font-bold text-[#065F46] mt-0.5 flex items-center gap-1.5">
                       <span className="w-2 h-2 rounded-full bg-[#10B981] animate-pulse" />
-                      {emailObserverQ.data?.config?.status || 'CONNECTED_MONITORING'}
+                      {emailObserverQ.data?.config?.status || 'NOT_CONFIGURED'}
                     </div>
                   </div>
                 </div>
