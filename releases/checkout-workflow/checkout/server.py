@@ -25,10 +25,8 @@ from sqlalchemy.dialects.postgresql import insert as postgres_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import SQLAlchemyError
 
-from checkout.storage import (
-    creation_limits, debit_evidence, devices, events, make_engine, metadata,
-    receipts, sessions, vpa_routes,
-)
+from checkout.storage import creation_limits, debit_evidence, events, make_engine, metadata, sessions, vpa_routes
+from checkout.agentic_storage import merchants
 from checkout.vpa_admin import router as admin_router, enforce_optional_session_allowlist
 from checkout.saas import router as saas_router
 from checkout.recovery_integration import recovery_router
@@ -44,16 +42,6 @@ def make_tr(sid: str, amount: int, vpa: str) -> str:
 
 
 Authorization = Annotated[str | None, Header(max_length=256)]
-
-
-def require_session(request: Request):
-    authorization = request.headers.get("authorization")
-    if not authorization:
-        raise HTTPException(401, "Authentication required")
-    scheme, _, token = authorization.partition(" ")
-    if scheme.lower() != "bearer":
-        raise HTTPException(401, "Bearer authorization required")
-    return type("SessionIdentity", (), {"merchant_id": "checkout"})()
 
 
 EVENT_STATES = {
@@ -506,93 +494,37 @@ async def _auth_websocket(websocket: WebSocket) -> str | None:
 
 @app.get("/api/android/workspace/status")
 def android_workspace_status(request: Request):
-    now_ts = now()
-    with request.app.state.engine.connect() as conn:
-        row = conn.execute(
-            select(devices).order_by(devices.c.created.desc())
-        ).mappings().first()
-        if row is None:
-            raise HTTPException(503, "Android Workspace not configured")
-        state = row["state"]
-        if state == "ONLINE":
-            hb = row["last_heartbeat"]
-            if hb is None or now_ts - hb > 90:
-                state = "OFFLINE"
-        return {"connected": state == "ONLINE", "state": state, "device_id": row["device_id"],
-                "financially_verified": False, "last_heartbeat": row["last_heartbeat"],
-                "app_version": row["app_version"]}
+    raise HTTPException(503, "Android Workspace authentication not configured")
 
 
 @app.post("/api/android/workspace/start")
 def android_workspace_start(request: Request):
-    with request.app.state.engine.connect() as conn:
-        row = conn.execute(
-            select(devices).order_by(devices.c.created.desc())
-        ).mappings().first()
-        if row is None:
-            raise HTTPException(503, "Android Workspace not configured")
-        return {"started": True, "device_id": row["device_id"], "state": row["state"]}
+    raise HTTPException(503, "Android Workspace authentication not configured")
 
 
 @app.post("/api/android/workspace/stop")
 def android_workspace_stop(request: Request):
-    with request.app.state.engine.begin() as conn:
-        row = conn.execute(
-            select(devices).order_by(devices.c.created.desc())
-        ).mappings().first()
-        if row is None:
-            raise HTTPException(503, "Android Workspace not configured")
-        conn.execute(
-            devices.update().where(devices.c.device_id == row["device_id"])
-            .values(state="OFFLINE")
-        )
-        return {"stopped": True, "device_id": row["device_id"]}
+    raise HTTPException(503, "Android Workspace authentication not configured")
 
 
 @app.post("/api/android/workspace/restart")
 def android_workspace_restart(request: Request):
-    with request.app.state.engine.begin() as conn:
-        row = conn.execute(
-            select(devices).order_by(devices.c.created.desc())
-        ).mappings().first()
-        if row is None:
-            raise HTTPException(503, "Android Workspace not configured")
-        conn.execute(
-            devices.update().where(devices.c.device_id == row["device_id"])
-            .values(state="ONLINE", last_heartbeat=now())
-        )
-        return {"restarted": True, "device_id": row["device_id"]}
+    raise HTTPException(503, "Android Workspace authentication not configured")
 
 
 @app.post("/api/android/workspace/input")
 def android_workspace_input(request: Request, body: dict):
-    with request.app.state.engine.connect() as conn:
-        row = conn.execute(
-            select(devices).order_by(devices.c.created.desc())
-        ).mappings().first()
-        if row is None:
-            raise HTTPException(503, "Android Workspace not configured")
-    action = body.get("action") if isinstance(body, dict) else None
-    if action not in {"get_status", "inject_input", "ping"}:
-        raise HTTPException(422, "Invalid action")
-    return {"action": action, "acknowledged": True}
+    raise HTTPException(503, "Android Workspace authentication not configured")
 
 
 @app.get("/api/android/workspace/config")
 def android_workspace_config(request: Request):
-    with request.app.state.engine.connect() as conn:
-        row = conn.execute(
-            select(devices).order_by(devices.c.created.desc())
-        ).mappings().first()
-        if row is None:
-            raise HTTPException(503, "Android Workspace not configured")
-        return {"enrolled": True, "device_id": row["device_id"], "state": row["state"],
-                "app_version": row["app_version"], "backend_url": str(request.base_url).rstrip("/")}
+    raise HTTPException(503, "Android Workspace authentication not configured")
 
 
 @app.get("/android/workspace", response_class=HTMLResponse)
 def android_workspace_page():
-    raise HTTPException(503, "Android Workspace not configured")
+    raise HTTPException(503, "Android Workspace authentication not configured")
 
 
 @app.websocket("/android/ws/host")
