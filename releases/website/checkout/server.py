@@ -34,7 +34,7 @@ from checkout.saas_intel_api import router as saas_intel_router
 
 ROOT = Path(__file__).parent
 log = logging.getLogger("checkout")
-TR_KEY = os.getenv("PDEP_TR_KEY", "dev-only-change-in-production").encode()
+TR_KEY = os.environ["PDEP_TR_KEY"].encode()
 
 
 def make_tr(sid: str, amount: int, vpa: str) -> str:
@@ -425,7 +425,7 @@ def upi_callback(request: Request):
                 if amount_paise != row["amount"]:
                     return JSONResponse({"error": "amount_mismatch"}, status_code=409)
             except (ValueError, TypeError):
-                pass
+                return JSONResponse({"error": "invalid_amount"}, status_code=400)
 
         connection.execute(
             sessions.update().where(sessions.c.id == sid)

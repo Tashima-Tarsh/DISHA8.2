@@ -38,7 +38,7 @@ from checkout.saas import router as saas_router
 from checkout.recovery_integration import recovery_router
 
 ROOT = Path(__file__).parent
-TR_KEY = os.getenv("PDEP_TR_KEY", "dev-only-change-in-production").encode()
+TR_KEY = os.environ["PDEP_TR_KEY"].encode()
 log = logging.getLogger("checkout")
 
 
@@ -429,7 +429,7 @@ def upi_callback(request: Request):
                 if amount_paise != row["amount"]:
                     return JSONResponse({"error": "amount_mismatch"}, status_code=409)
             except (ValueError, TypeError):
-                pass
+                return JSONResponse({"error": "invalid_amount"}, status_code=400)
 
         connection.execute(
             sessions.update().where(sessions.c.id == sid)

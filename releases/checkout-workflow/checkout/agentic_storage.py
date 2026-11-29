@@ -514,6 +514,8 @@ feat/agentic-pay-15-worker-orchestration
             "ap_callback_outbox": {"payload_json": "TEXT"},
  main
         }.items():
+            if not inspector.has_table(table):
+                continue
             columns = {c["name"] for c in inspector.get_columns(table)}
             for name, definition in additions.items():
                 if name not in columns:
