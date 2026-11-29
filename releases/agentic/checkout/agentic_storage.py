@@ -360,6 +360,26 @@ auto_checkout = Table(
     Column("error", Text),
 )
 
+# Durable merchant callback outbox — transactional callback delivery with
+# bounded retries and dead-letter handling. Every settlement/terminal state
+# change enqueues exactly one callback; dispatch is idempotent.
+callback_outbox = Table(
+    "ap_callback_outbox", metadata,
+    Column("id", String(48), primary_key=True),
+    Column("order_id", String(48), ForeignKey("ap_orders.id"), nullable=False, index=True),
+    Column("merchant_id", String(32), ForeignKey("ap_merchants.id"), nullable=False, index=True),
+    Column("callback_url", String(1024), nullable=False),
+    Column("event_type", String(32), nullable=False),
+    Column("payload_hash", String(64), nullable=False),
+    Column("attempts", Integer, nullable=False, server_default="0"),
+    Column("max_attempts", Integer, nullable=False, server_default="10"),
+    Column("next_retry_at", BigInteger, nullable=False),
+    Column("delivered_at", BigInteger, nullable=True),
+    Column("last_error", Text, nullable=True),
+    Column("created_at", BigInteger, nullable=False),
+    Column("dead_lettered_at", BigInteger, nullable=True),
+)
+
 def isolated_database_url():
     configured = os.environ.get("AGENTIC_DATABASE_URL")
     if not configured:
@@ -414,7 +434,7 @@ def ensure_schema(engine):
         inspector = inspect(connection)
         for table, additions in {
             "ap_audit": {"order_id": "VARCHAR(48)", "detail": "TEXT"},
-            "ap_merchants": {"email": "VARCHAR(254)"},
+            "ap_merchants": {"email": "VARCHAR(254)", "callback_url": "VARCHAR(1024)"},
             "ap_orders": {"mode": "VARCHAR(4) DEFAULT 'P2P'", "upi_id": "VARCHAR(321)"},
         }.items():
             columns = {c["name"] for c in inspector.get_columns(table)}
