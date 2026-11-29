@@ -1261,29 +1261,6 @@ def dispatch_callback(conn, row, now):
     return result
 
 
-@router.post("/callback/dispatch", status_code=202)
-def dispatch_callbacks(request: Request, authorization: Token = None):
-    """Attempt the next due callback for the authenticated device's merchant."""
-    identity = device_bearer(request, authorization, allow_offline=True)
-    now_ts = now()
-    with request.app.state.engine.begin() as conn:
-        row = conn.execute(
-            select(callback_outbox).where(
-                callback_outbox.c.merchant_id == identity["merchant_id"],
-                callback_outbox.c.delivered_at.is_(None),
-                callback_outbox.c.dead_lettered_at.is_(None),
-                callback_outbox.c.next_retry_at <= now_ts,
-            ).order_by(callback_outbox.c.next_retry_at, callback_outbox.c.id)
-            .limit(1).with_for_update(skip_locked=True)
-        ).mappings().first()
-        if row is None:
-            return {"processed": 0, "results": []}
-        result = dispatch_callback(conn, row, now_ts)
-        return {"processed": 1, "results": [
-            {"id": row["id"], "order_id": row["order_id"], "result": result},
-        ]}
-
-
 # ============================================================================
 # Merchant agent daily collection limit and UPI registration
 # ============================================================================

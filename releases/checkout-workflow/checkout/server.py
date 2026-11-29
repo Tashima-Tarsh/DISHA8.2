@@ -32,6 +32,7 @@ from checkout.agentic_callback_service import get_callback_service
 from checkout.vpa_admin import router as admin_router, enforce_optional_session_allowlist
 from checkout.saas import router as saas_router
 from checkout.recovery_integration import recovery_router
+from checkout.agentic_api import router as agentic_api_router
 
 ROOT = Path(__file__).parent
 TR_KEY = os.environ["PDEP_TR_KEY"].encode()
@@ -80,6 +81,7 @@ app.mount("/pdep-lab", StaticFiles(directory=ROOT / "static" / "pdep-lab", html=
 app.include_router(admin_router)
 app.include_router(saas_router)
 app.include_router(recovery_router)
+app.include_router(agentic_api_router)
 
 
 @app.middleware("http")
@@ -453,6 +455,37 @@ def event_history(sid: str, request: Request, authorization: Authorization = Non
         auth(connection, sid, authorization)
         query = select(events.c.kind, events.c.created).where(events.c.sid == sid)
         return [dict(row) for row in connection.execute(query.order_by(events.c.created, events.c.kind)).mappings()]
+
+
+class TxnEvent(BaseModel):
+    event: str
+    detail: str | None = None
+
+
+@app.post("/api/sessions/{sid}/txn-event", status_code=202)
+def txn_event(sid: str, b: TxnEvent, request: Request, authorization: Authorization = None):
+    """Record a transaction event (best-effort; never blocks checkout flow)."""
+    with request.app.state.engine.begin() as connection:
+        row = auth(connection, sid, authorization)
+        require_active(row)
+        insert_once(
+            connection, events,
+            sid=sid, kind=f"TXN_EVENT:{b.event}", created=int(time.time()),
+        )
+        return {"ok": True, "event": b.event, "session_id": sid}
+
+
+@app.post("/api/sessions/{sid}/verify", status_code=202)
+def verify_payment(sid: str, request: Request, authorization: Authorization = None):
+    """Mark a session as pending payment verification."""
+    with request.app.state.engine.begin() as connection:
+        row = auth(connection, sid, authorization)
+        require_active(row)
+        connection.execute(
+            sessions.update().where(sessions.c.id == sid)
+            .values(state="PENDING")
+        )
+        return view(auth(connection, sid, authorization))
 
 
 @app.get("/healthz")
