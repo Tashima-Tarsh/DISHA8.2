@@ -115,7 +115,7 @@ jobs:
       - run: docker build -t pdep-checkout:test .
       - name: Verify production RDS CA bundle as runtime user
         run: docker run --rm --entrypoint python pdep-checkout:test -c "import ssl; ctx = ssl.create_default_context(cafile='/opt/disha/rds-ca.pem'); assert ctx.cert_store_stats()['x509_ca'] > 0"
-      - run: docker run --detach --network host --env DATABASE_URL --env PDEP_TR_KEY --name pdep pdep-checkout:test
+      - run: docker run --detach --network host --env DATABASE_URL --env PDEP_TR_KEY --env DISHA_ENABLE_RESEARCH_UI=1 --name pdep pdep-checkout:test
       - run: curl --fail --retry 20 --retry-all-errors --retry-delay 2 http://127.0.0.1:8080/healthz
       - name: Run browser smoke and research checks
         timeout-minutes: 8
@@ -211,6 +211,9 @@ jobs:
           curl -fsS --retry 15 --retry-delay 2 --retry-all-errors http://127.0.0.1:8080/healthz
           for path in / /merchant /owner /agents /api; do
             curl -fsS "http://127.0.0.1:8080$path" >/dev/null
+          done
+          for path in /merchant /owner /agents; do
+            curl -sSI "http://127.0.0.1:8080$path" >/dev/null
           done
           python - <<'PY'
           from sqlalchemy import func, select

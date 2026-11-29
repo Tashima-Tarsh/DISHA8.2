@@ -59,15 +59,44 @@ export const Checkout: React.FC = () => {
   const [verifyingDevice, setVerifyingDevice] = useState(false)
   const [qrDataUrl, setQrDataUrl] = useState('')
   const [copied, setCopied] = useState(false)
+  const [startingTest, setStartingTest] = useState(false)
   const chimePlayedRef = useRef(false)
 
   // Use the existing authorized test entry, never manufacture an order in React.
   useEffect(() => {
     if (!orderId) {
       setStage('unavailable')
-      setVerifyError('Open an existing payment link or start the configured test checkout.')
+      setVerifyError('Start the configured test checkout.')
     }
   }, [orderId])
+
+  const startTest = async () => {
+    if (startingTest) return
+    setStartingTest(true)
+    setVerifyError('')
+    try {
+      const url = API_ORIGIN + '/api/agenticcheckouttest'
+      const bootstrap = await fetch(url, { credentials: 'include', cache: 'no-store' })
+      if (!bootstrap.ok) {
+        const error = await bootstrap.json().catch(() => ({}))
+        throw new Error(error.detail || 'Test checkout is not configured.')
+      }
+      let data = await bootstrap.json()
+      if (!data.checkout_path) {
+        const allocated = await fetch(url, { method: 'POST', credentials: 'include', cache: 'no-store' })
+        data = await allocated.json()
+        if (!allocated.ok) throw new Error(data.detail || 'Could not allocate test checkout.')
+      }
+      if (!/^\/checkout\/[0-9a-f]{48}$/.test(data.checkout_path)) throw new Error('Invalid checkout link.')
+      setStage('verify')
+      setOrder(null)
+      navigate(data.checkout_path, { replace: true })
+    } catch (error) {
+      setVerifyError(error instanceof Error ? error.message : 'Test checkout unavailable.')
+    } finally {
+      setStartingTest(false)
+    }
+  }
 
   const fetchOrder = useCallback(async () => {
     if (!orderId) return null
@@ -404,17 +433,18 @@ export const Checkout: React.FC = () => {
                 <ShieldAlert className="w-6 h-6" />
               </div>
               <h2 className="text-lg font-bold text-[#1C2120]">
-                {stage === 'expired' ? 'Session Expired' : 'Checkout Unavailable'}
+                {stage === 'expired' ? 'Session Expired' : !orderId ? 'Live Test Checkout' : 'Checkout Unavailable'}
               </h2>
               <p className="text-xs text-[#525B58] leading-relaxed">
                 {verifyError || 'This payment session is no longer active.'}
               </p>
               <button
                 type="button"
-                onClick={() => window.location.assign(`${API_ORIGIN}/agenticcheckouttest`)}
+                onClick={startTest}
+                disabled={startingTest}
                 className="w-full py-3 rounded-xl bg-[#065F46] text-white text-xs font-bold hover:bg-[#08785C] transition-all"
               >
-                Start Fresh ₹1 Demonstration
+                {startingTest ? 'Opening checkout…' : 'Start Test Checkout'}
               </button>
             </motion.div>
           )}

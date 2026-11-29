@@ -21,7 +21,7 @@ local_image[workflow]=agentic-n8n:ci
 container[checkout]=checkout
 container[agentic]=agentic
 container[workflow]=workflow
-keys=(index.html about/index.html how-it-works/index.html payment-safety/index.html compare-and-save/index.html contact/index.html privacy/index.html terms/index.html cookie-preferences/index.html checkout/index.html public-landing/index.html)
+keys=(index.html about/index.html how-it-works/index.html payment-safety/index.html compare-and-save/index.html contact/index.html privacy/index.html terms/index.html cookie-preferences/index.html checkout/index.html agenticcheckouttest/index.html public-landing/index.html)
 changed=()
 published=()
 refresh_website() {
@@ -199,6 +199,10 @@ done
 refresh_website
 curl -fsS --retry 3 --max-time 30 "$PROD_WEBSITE_URL/" -o "$work/live-index.html"
 cmp release-artifacts/website/index.html "$work/live-index.html"
+for path in /merchant-login /superadmin-login /owner-dashboard /merchant-portal /agent-portal /checkout /agenticcheckouttest; do
+  curl -fsS --retry 3 --max-time 30 "$PROD_WEBSITE_URL$path" -o "$work/live-route.html"
+  cmp release-artifacts/website/index.html "$work/live-route.html"
+done
 while IFS= read -r -d '' file; do
   asset="${file#release-artifacts/website/assets/}"
   curl -fsS --retry 3 --max-time 30 "$PROD_WEBSITE_URL/assets/$asset" -o "$work/live-asset"

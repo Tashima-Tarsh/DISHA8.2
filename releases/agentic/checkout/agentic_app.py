@@ -4,14 +4,12 @@ import logging
 import os
 import re
 from contextlib import asynccontextmanager
-from pathlib import Path
 
 from cryptography.fernet import Fernet
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
-from fastapi.staticfiles import StaticFiles
+from fastapi.responses import JSONResponse, RedirectResponse
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -21,14 +19,14 @@ from checkout.agentic_live_vision_api import router as live_vision_router
 from checkout.agentic_storage import accounts, amount_reservations, initialize, make_engine, merchants, orders, expire_previous_uat_links, ensure_schema, devices, device_heartbeats
 from checkout.agentic_worker import N8nProvider, dispatch_next
 from checkout.agentic_vision_api import router as vision_router
-from checkout.agentic_test_checkout import router as test_checkout_router, auto_enabled, open_test_checkout
+from checkout.agentic_test_checkout import router as test_checkout_router, auto_enabled
 from checkout.agentic_owner_dashboard import router as owner_dashboard_router
 from checkout.agentic_onboarding import router as onboarding_router
 from checkout.merchant_auth import router as merchant_auth_router
 from checkout.saas_intel_api import router as saas_intel_router
 from checkout.email_test_pilot import router as email_test_router, poll_loop
 
-ASSETS = Path(__file__).parent / "agentic_assets"
+SITE = "https://disha8-2.thenitishkr.in"
 log = logging.getLogger(__name__)
 
 
@@ -134,7 +132,6 @@ app.include_router(onboarding_router)
 app.include_router(merchant_auth_router)
 app.include_router(saas_intel_router)
 app.include_router(email_test_router)
-app.mount("/assets", StaticFiles(directory=ASSETS), name="assets")
 
 
 @app.exception_handler(RequestValidationError)
@@ -164,11 +161,6 @@ async def security_headers(request, call_next):
     return response
 
 
-@app.get("/research/vision-uat")
-def vision_permission_uat():
-    return FileResponse(ASSETS / "vision-uat.html")
-
-
 @app.get("/healthz")
 def health(request: Request):
     with request.app.state.engine.connect() as conn:
@@ -176,43 +168,56 @@ def health(request: Request):
     return {"ok": True, "verification": "PENDING"}
 
 
+# Only the original React website serves user-facing pages.
 @app.get("/")
-def home():
-    return RedirectResponse("/merchant")
-
+def home(request: Request):
+    paths = {
+        "superadmin.disha8-2.thenitishkr.in": "/superadmin-login",
+        "merchant.disha8-2.thenitishkr.in": "/merchant-login",
+    }
+    return RedirectResponse(SITE + paths.get(request.url.hostname, "/"))
 
 @app.get("/admin")
 @app.get("/admin/")
+@app.get("/owner")
+@app.get("/owner-dashboard")
+@app.get("/superadmin-login")
 def legacy_admin():
-    return RedirectResponse("/owner")
-
+    return RedirectResponse(SITE + "/superadmin-login")
 
 @app.get("/merchant")
-@app.get("/owner")
-@app.get("/agents")
-def portal():
-    return FileResponse(ASSETS / "portal.html")
+@app.get("/merchant-portal")
+@app.get("/merchant-login")
+@app.get("/login")
+def legacy_merchant():
+    return RedirectResponse(SITE + "/merchant-login")
 
+@app.get("/agents")
+@app.get("/agent-portal")
+def legacy_agents():
+    return RedirectResponse(SITE + "/agent-portal")
+
+@app.get("/checkout")
+def checkout_entry():
+    return RedirectResponse(SITE + "/agenticcheckouttest")
 
 @app.get("/checkout/{order_id}/diagnostics")
 @app.get("/checkout/{order_id}")
-def checkout(order_id: str, request: Request):
+def checkout(order_id: str):
     if not ORDER_ID.fullmatch(order_id):
         raise HTTPException(404, "Order not found")
-    if request.url.hostname == "checkout.disha8-2.thenitishkr.in" and not request.url.path.endswith("/diagnostics"):
-        return RedirectResponse(f"https://disha8-2.thenitishkr.in/checkout/{order_id}", status_code=307)
-    return FileResponse(ASSETS / "checkout.html")
+    return RedirectResponse(SITE + "/checkout/" + order_id)
 
-
-@app.get("/research/split-screen")
-def split_screen_research():
-    return FileResponse(ASSETS / "split-screen-pixel.html", headers={"Permissions-Policy": "display-capture=(self), camera=(), microphone=()"})
-
+@app.get("/receipt/{order_id}")
+def receipt(order_id: str):
+    if not ORDER_ID.fullmatch(order_id):
+        raise HTTPException(404, "Order not found")
+    return RedirectResponse(SITE + "/receipt/" + order_id)
 
 @app.get("/agenticcheckouttest")
 def public_test_checkout(request: Request):
     if auto_enabled():
-        return open_test_checkout(request, ASSETS)
+        return RedirectResponse(SITE + "/agenticcheckouttest", status_code=303)
     # Operator opts in by selecting an already allocated, authorized test order.
     # Public GET never creates an order, consumes an amount, or changes payment state.
     order_id = os.environ.get("AGENTIC_TEST_ORDER_ID", "")
@@ -230,12 +235,12 @@ def public_test_checkout(request: Request):
         raise HTTPException(404, "Test checkout unavailable")
     if order["status"] != "AWAITING_PAYMENT" or order["expires"] <= now():
         raise HTTPException(410, "Test checkout expired or already submitted")
-    return RedirectResponse(f"/checkout/{order_id}", status_code=303)
+    return RedirectResponse(SITE + f"/checkout/{order_id}", status_code=303)
 
 
 @app.get("/android/workspace")
 def android_workspace():
-    return RedirectResponse("/owner#androidworkspace")
+    return RedirectResponse(SITE + "/owner-dashboard")
 
 
 @app.get("/api/android/workspace/status")

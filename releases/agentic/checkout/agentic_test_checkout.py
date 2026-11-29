@@ -5,7 +5,7 @@ import re
 import secrets
 
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import FileResponse, RedirectResponse
+from fastapi.responses import JSONResponse
 from sqlalchemy import func, select
 
 from checkout.agentic_api import CHECKOUT_TTL_SECONDS, event, now, unused_payable
@@ -56,7 +56,10 @@ def existing(conn, identity, account, oid):
         orders.c.merchant_id == identity, orders.c.account_id == account)).mappings().first()
 
 
-def open_test_checkout(request, assets):
+@router.get("/api/agenticcheckouttest")
+def open_test_checkout(request: Request):
+    if not auto_enabled():
+        raise HTTPException(404, "Test checkout disabled")
     token = request.cookies.get(COOKIE, "")
     with request.app.state.engine.connect() as conn:
         identity, account = scope(conn)
@@ -64,11 +67,11 @@ def open_test_checkout(request, assets):
             oid = order_id(request, token, identity, account)
             row = existing(conn, identity, account, oid)
             if active(row, now()):
-                return RedirectResponse("/checkout/" + oid, status_code=303)
+                return JSONResponse({"checkout_path": "/checkout/" + oid})
             # Preserve the session through retries before allocation.
             if row is not None:
                 token = ""
-    response = FileResponse(assets / "test-checkout-entry.html")
+    response = JSONResponse({"ready": True})
     if not TOKEN.fullmatch(token):
         response.set_cookie(COOKIE, secrets.token_urlsafe(32), max_age=1800,
             secure=True, httponly=True, samesite="lax", path="/")
@@ -79,7 +82,8 @@ def open_test_checkout(request, assets):
 def allocate_test(request: Request):
     if not auto_enabled():
         raise HTTPException(404, "Test checkout disabled")
-    if request.headers.get('origin') != 'https://checkout.disha8-2.thenitishkr.in' or request.url.hostname != 'checkout.disha8-2.thenitishkr.in':
+    origin = request.headers.get("origin")
+    if origin != "https://disha8-2.thenitishkr.in":
         require_same_origin(request)
     token = request.cookies.get(COOKIE, "")
     if not TOKEN.fullmatch(token):
