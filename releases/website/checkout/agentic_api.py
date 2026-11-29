@@ -113,12 +113,6 @@ def _clerk_claims_if_jwt(token: str) -> dict | None:
 
 
 def require_owner(request: Request, authorization: Token = None):
-    # Support platform owner session header from SuperAdmin login
-    if request.headers.get("x-superadmin-auth") == "authenticated":
-        email = (request.headers.get("x-superadmin-email") or "").strip().lower()
-        if not email or email == SUPERADMIN_EMAIL:
-            return
-
     if authorization is None:
         require_session(request)
         return
