@@ -178,7 +178,7 @@ jobs:
         with:
           python-version: '3.12'
       - run: pip install -r requirements-dev.txt
-      - run: python -m pytest -q tests/test_agentic_registration_privacy.py tests/test_agentic_myupi.py tests/test_agentic_public_routes.py tests/test_agentic_receipt_observation.py tests/test_agentic_settle.py tests/test_agentic_live_ledger.py tests/test_agentic_live_vision_api.py tests/test_agentic_vision.py tests/test_agentic_device_enrollment.py tests/test_email_test_pilot.py
+      - run: python -m pytest -q tests/test_agentic_registration_privacy.py tests/test_agentic_myupi.py tests/test_agentic_public_routes.py tests/test_agentic_receipt_observation.py tests/test_agentic_settle.py tests/test_agentic_live_ledger.py tests/test_agentic_live_vision_api.py tests/test_agentic_vision.py tests/test_agentic_device_enrollment.py tests/test_email_test_pilot.py tests/test_production_entrypoint.py
       - name: Prove legacy connection rejected before any Agentic Pay DDL
         run: |
           python - <<'PY'
@@ -207,7 +207,7 @@ jobs:
         run: |
           export AGENTIC_OWNER_TOKEN="$(python -c 'import secrets;print(secrets.token_urlsafe(32))')"
           export AGENTIC_ACCOUNT_KEY="$(python -c 'from cryptography.fernet import Fernet;print(Fernet.generate_key().decode())')"
-          docker run -d --network host -e AGENTIC_DATABASE_URL -e AGENTIC_OWNER_TOKEN -e AGENTIC_ACCOUNT_KEY --name agentic-pay agentic-pay:ci
+          docker run -d --network host -e AGENTIC_DATABASE_URL -e AGENTIC_OWNER_TOKEN -e AGENTIC_ACCOUNT_KEY --entrypoint python --name agentic-pay agentic-pay:ci -m checkout.production_entrypoint
           curl -fsS --retry 15 --retry-delay 2 --retry-all-errors http://127.0.0.1:8080/healthz
           for path in / /merchant /owner /agents /api; do
             curl -fsS "http://127.0.0.1:8080$path" >/dev/null

@@ -174,6 +174,7 @@ def home(request: Request):
     paths = {
         "superadmin.disha8-2.thenitishkr.in": "/superadmin-login",
         "merchant.disha8-2.thenitishkr.in": "/merchant-login",
+        "checkout.disha8-2.thenitishkr.in": "/agenticcheckouttest",
     }
     return RedirectResponse(SITE + paths.get(request.url.hostname, "/"))
 
