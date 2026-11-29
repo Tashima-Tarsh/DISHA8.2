@@ -8,6 +8,25 @@
     },
     "CertificateArn": {
       "Type": "String"
+    },
+    "CheckoutIngress": {
+      "Type": "String",
+      "Default": "Disabled",
+      "AllowedValues": [
+        "Disabled",
+        "Enabled"
+      ],
+      "Description": "Enable only after the production Checkout target is healthy and has passed smoke tests."
+    }
+  },
+  "Conditions": {
+    "CheckoutIngressEnabled": {
+      "Fn::Equals": [
+        {
+          "Ref": "CheckoutIngress"
+        },
+        "Enabled"
+      ]
     }
   },
   "Resources": {
@@ -205,11 +224,9 @@
         ],
         "Actions": [
           {
-            "Type": "fixed-response",
-            "FixedResponseConfig": {
-              "StatusCode": "503",
-              "ContentType": "text/plain",
-              "MessageBody": "DISHA 8.2 Super Admin: application release not available."
+            "Type": "forward",
+            "TargetGroupArn": {
+              "Ref": "AgenticTarget"
             }
           }
         ]
@@ -234,69 +251,27 @@
         ],
         "Actions": [
           {
-            "Type": "fixed-response",
-            "FixedResponseConfig": {
-              "StatusCode": "503",
-              "ContentType": "text/plain",
-              "MessageBody": "DISHA 8.2 Merchant Portal: application release not available."
+            "Type": "forward",
+            "TargetGroupArn": {
+              "Ref": "AgenticTarget"
             }
           }
         ]
       }
     },
-    "AgentRoute": {
-      "Type": "AWS::ElasticLoadBalancingV2::ListenerRule",
+    "CheckoutRegistrationListener": {
+      "Type": "AWS::ElasticLoadBalancingV2::Listener",
       "Properties": {
-        "ListenerArn": {
-          "Ref": "HttpsListener"
+        "LoadBalancerArn": {
+          "Ref": "Edge"
         },
-        "Priority": 12,
-        "Conditions": [
+        "Port": 8081,
+        "Protocol": "HTTP",
+        "DefaultActions": [
           {
-            "Field": "host-header",
-            "HostHeaderConfig": {
-              "Values": [
-                "agenticpay.disha8-2.thenitishkr.in"
-              ]
-            }
-          }
-        ],
-        "Actions": [
-          {
-            "Type": "fixed-response",
-            "FixedResponseConfig": {
-              "StatusCode": "503",
-              "ContentType": "text/plain",
-              "MessageBody": "DISHA 8.2 Agent Portal: application release not available."
-            }
-          }
-        ]
-      }
-    },
-    "SupportRoute": {
-      "Type": "AWS::ElasticLoadBalancingV2::ListenerRule",
-      "Properties": {
-        "ListenerArn": {
-          "Ref": "HttpsListener"
-        },
-        "Priority": 13,
-        "Conditions": [
-          {
-            "Field": "host-header",
-            "HostHeaderConfig": {
-              "Values": [
-                "support.disha8-2.thenitishkr.in"
-              ]
-            }
-          }
-        ],
-        "Actions": [
-          {
-            "Type": "fixed-response",
-            "FixedResponseConfig": {
-              "StatusCode": "503",
-              "ContentType": "text/plain",
-              "MessageBody": "DISHA 8.2 Support Portal: application release not available."
+            "Type": "forward",
+            "TargetGroupArn": {
+              "Ref": "CheckoutTarget"
             }
           }
         ]
@@ -329,64 +304,6 @@
         ]
       }
     },
-    "ReceiptRoute": {
-      "Type": "AWS::ElasticLoadBalancingV2::ListenerRule",
-      "Properties": {
-        "ListenerArn": {
-          "Ref": "HttpsListener"
-        },
-        "Priority": 15,
-        "Conditions": [
-          {
-            "Field": "host-header",
-            "HostHeaderConfig": {
-              "Values": [
-                "receipt.disha8-2.thenitishkr.in"
-              ]
-            }
-          }
-        ],
-        "Actions": [
-          {
-            "Type": "fixed-response",
-            "FixedResponseConfig": {
-              "StatusCode": "503",
-              "ContentType": "text/plain",
-              "MessageBody": "DISHA 8.2 Transaction Receipt: application release not available."
-            }
-          }
-        ]
-      }
-    },
-    "PublicApiRoute": {
-      "Type": "AWS::ElasticLoadBalancingV2::ListenerRule",
-      "Properties": {
-        "ListenerArn": {
-          "Ref": "HttpsListener"
-        },
-        "Priority": 16,
-        "Conditions": [
-          {
-            "Field": "host-header",
-            "HostHeaderConfig": {
-              "Values": [
-                "api.disha8-2.thenitishkr.in"
-              ]
-            }
-          }
-        ],
-        "Actions": [
-          {
-            "Type": "fixed-response",
-            "FixedResponseConfig": {
-              "StatusCode": "503",
-              "ContentType": "text/plain",
-              "MessageBody": "DISHA 8.2 Public API: application release not available."
-            }
-          }
-        ]
-      }
-    },
     "StatusRoute": {
       "Type": "AWS::ElasticLoadBalancingV2::ListenerRule",
       "Properties": {
@@ -402,15 +319,43 @@
                 "status.disha8-2.thenitishkr.in"
               ]
             }
+          },
+          {
+            "Field": "path-pattern",
+            "PathPatternConfig": {
+              "Values": [
+                "/",
+                "/healthz"
+              ]
+            }
+          },
+          {
+            "Field": "http-request-method",
+            "HttpRequestMethodConfig": {
+              "Values": [
+                "GET"
+              ]
+            }
           }
         ],
         "Actions": [
           {
-            "Type": "fixed-response",
-            "FixedResponseConfig": {
-              "StatusCode": "503",
-              "ContentType": "text/plain",
-              "MessageBody": "DISHA 8.2 System Status: application release not available."
+            "Type": "forward",
+            "TargetGroupArn": {
+              "Ref": "AgenticTarget"
+            }
+          }
+        ],
+        "Transforms": [
+          {
+            "Type": "url-rewrite",
+            "UrlRewriteConfig": {
+              "Rewrites": [
+                {
+                  "Regex": "^/$",
+                  "Replace": "/healthz"
+                }
+              ]
             }
           }
         ]
