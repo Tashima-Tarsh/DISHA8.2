@@ -592,3 +592,91 @@ def test_device_status_recovery_and_rotation(api):
     replacement = pair()
     assert client.get("/api/android/device/status", headers=headers).status_code == 401
     assert client.get("/api/android/device/status", headers=replacement).status_code == 200
+
+def test_callback_dispatch_is_tenant_scoped_and_retries_the_same_payload(api, monkeypatch):
+    from checkout import agentic_api
+    from checkout.agentic_storage import audit, callback_outbox
+
+    client, engine, merchant, account = api
+    other = "d" * 32
+    order_id = "e" * 48
+    url = "https://merchant.example/payments"
+    payload = {"order_id": order_id, "amount_paise": 100, "observation_timestamp": 1000}
+    clock = [1000]
+    monkeypatch.setattr(agentic_api, "now", lambda: clock[0])
+    monkeypatch.setenv("AGENTIC_CALLBACK_ALLOWED_URLS", url)
+    with engine.begin() as conn:
+        conn.execute(merchants.insert().values(id=other, name="Other", token_hash="y" * 64))
+        conn.execute(orders.insert().values(
+            id=order_id, merchant_id=merchant, account_id=account,
+            amount_minor=100, created=1000, expires=1120, status="PENDING",
+        ))
+        for identity, token in ((merchant, "a" * 48), (other, "d" * 48)):
+            conn.execute(devices.insert().values(
+                device_id=identity, merchant_id=identity, agent_id=identity,
+                state="ONLINE", public_key_pem="fixture", created=1000,
+            ))
+            conn.execute(device_credentials.insert().values(
+                device_id=identity, credential_hash=agentic_api.digest(token), created=1000,
+            ))
+        callback_id = agentic_api.enqueue_callback(
+            conn, order_id, merchant, url, "PAYMENT_MATCHED", payload, 1000,
+        )
+        assert len(callback_id) <= 48
+        assert agentic_api.enqueue_callback(
+            conn, order_id, merchant, url, "PAYMENT_MATCHED", payload, 1001,
+        ) == callback_id
+
+    sent = []
+
+    def send(row, endpoint):
+        assert endpoint.geturl() == url
+        sent.append((row["id"], row["payload_json"]))
+        if len(sent) == 1:
+            raise OSError("fixture timeout")
+
+    monkeypatch.setattr(agentic_api, "send_callback", send)
+    route = "/api/callback/dispatch"
+    assert client.post(route).status_code == 401
+    other_headers = {"Authorization": "Bearer " + "d" * 48}
+    assert client.post(route, headers=other_headers).json() == {"processed": 0, "results": []}
+    assert sent == []
+    headers = {"Authorization": "Bearer " + "a" * 48}
+    assert client.post(route, headers=headers).json()["results"][0]["result"] is False
+    assert client.post(route, headers=headers).json()["processed"] == 0
+    clock[0] += 5
+    assert client.post(route, headers=headers).json()["results"][0]["result"] is True
+    assert sent[0] == sent[1]
+    assert '"amount_paise": 100' in sent[1][1]
+    with engine.connect() as conn:
+        row = conn.execute(select(callback_outbox)).mappings().one()
+        assert row["attempts"] == 2
+        assert row["delivered_at"] == 1005
+        assert conn.scalars(select(audit.c.event).where(audit.c.order_id == order_id)).all() == [
+            "CALLBACK_RETRY", "CALLBACK_DELIVERED",
+        ]
+
+
+def test_callback_rejects_private_dns_answers_before_connecting(monkeypatch):
+    from checkout import agentic_api
+
+    url = "https://merchant.example/payments"
+    monkeypatch.setenv("AGENTIC_CALLBACK_ALLOWED_URLS", url)
+    endpoint = agentic_api.callback_endpoint(url)
+    monkeypatch.setattr(agentic_api.socket, "getaddrinfo",
+                        lambda *args, **kwargs: [(None, None, None, None, ("127.0.0.1", 443))])
+    monkeypatch.setattr(agentic_api.socket, "create_connection",
+                        lambda *args, **kwargs: pytest.fail("Unexpected outbound connection"))
+    with pytest.raises(ValueError, match="public addresses"):
+        agentic_api.send_callback({}, endpoint)
+
+
+def test_android_workspace_without_enrollment_has_no_device_identity(api):
+    client, _, _, _ = api
+    result = client.get("/api/android/workspace/status", headers=owner_headers())
+    assert result.status_code == 200
+    assert result.json() == {
+        "connected": False, "state": "ENROLLMENT_PENDING",
+        "device_id": None, "financially_verified": False,
+    }
+

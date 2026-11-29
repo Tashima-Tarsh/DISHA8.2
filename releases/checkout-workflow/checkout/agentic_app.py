@@ -215,7 +215,7 @@ def android_workspace_status(request: Request, authorization: Token = None):
             ).mappings().first()
         if row is None:
             return {"connected": False, "state": "ENROLLMENT_PENDING",
-                    "device_id": "AgenticMobile0001", "financially_verified": False}
+                    "device_id": None, "financially_verified": False}
         state = row["state"]
         if state == DEVICE_STATE_ONLINE:
             hb = row["last_heartbeat"]
