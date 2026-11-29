@@ -77,7 +77,11 @@ def dispatch_next(engine, provider: EvidenceProvider):
 
 
 def main():
-    provider = N8nProvider(os.environ["AGENTIC_N8N_WEBHOOK"], os.environ["AGENTIC_N8N_TOKEN"])
+    webhook = os.environ.get("AGENTIC_N8N_WEBHOOK")
+    token = os.environ.get("AGENTIC_N8N_TOKEN")
+    if not webhook or not token:
+        raise RuntimeError("Set AGENTIC_N8N_WEBHOOK and AGENTIC_N8N_TOKEN")
+    provider = N8nProvider(webhook, token)
     engine = make_engine()
     try:
         while True:

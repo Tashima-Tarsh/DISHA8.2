@@ -25,14 +25,16 @@ from sqlalchemy.dialects.postgresql import insert as postgres_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import SQLAlchemyError
 
-from checkout.storage import creation_limits, debit_evidence, events, make_engine, metadata, sessions, vpa_routes
-from checkout.agentic_storage import merchants
+from checkout.storage import creation_limits, debit_evidence, events, make_engine, metadata, receipts, sessions, vpa_routes
+from checkout.agentic_storage import merchants, devices
+from checkout.agentic_worker_orchestrator import WorkerOrchestrator
+from checkout.agentic_callback_service import get_callback_service
 from checkout.vpa_admin import router as admin_router, enforce_optional_session_allowlist
 from checkout.saas import router as saas_router
 from checkout.recovery_integration import recovery_router
 
 ROOT = Path(__file__).parent
-TR_KEY = os.getenv("PDEP_TR_KEY", "dev-only-change-in-production").encode()
+TR_KEY = os.environ["PDEP_TR_KEY"].encode()
 log = logging.getLogger("checkout")
 
 
@@ -423,7 +425,7 @@ def upi_callback(request: Request):
                 if amount_paise != row["amount"]:
                     return JSONResponse({"error": "amount_mismatch"}, status_code=409)
             except (ValueError, TypeError):
-                pass
+                return JSONResponse({"error": "invalid_amount"}, status_code=400)
 
         connection.execute(
             sessions.update().where(sessions.c.id == sid)
@@ -643,3 +645,228 @@ async def android_ws_viewer(websocket: WebSocket):
 # Mount Android observer static files
 if (ROOT / "static" / "android").is_dir():
     app.mount("/android/assets", StaticFiles(directory=ROOT / "static" / "android"), name="android_assets")
+
+
+# ============================================================================
+# Agentic Pay - 15-Worker Orchestration API
+# ============================================================================
+
+from pydantic import BaseModel, Field
+
+
+class WorkerRouteRequest(BaseModel):
+    order_id: str = Field(min_length=1, max_length=48)
+    amount_paise: int = Field(ge=100, le=100000000)
+    receiver_vpa: str = Field(pattern=r"^[A-Za-z0-9_.-]{2,256}@[A-Za-z0-9_.-]{2,64}$")
+    receiver_account_id: str = Field(min_length=1, max_length=32)
+
+
+class WorkerHealthUpdate(BaseModel):
+    worker_id: str = Field(min_length=1, max_length=48)
+    is_online: bool
+    observer_connected: bool
+    upi_availability: str = Field(default="unknown")
+    active_checkouts: int = Field(default=0, ge=0)
+    pending_verifications: int = Field(default=0, ge=0)
+    verified_today: int = Field(default=0, ge=0)
+    avg_latency_ms: int = Field(default=0, ge=0)
+
+
+def _merchant_auth(request: Request, authorization: Authorization | None) -> str:
+    """Merchant-level bearer token auth for worker/callback endpoints."""
+    if not authorization or not authorization.lower().startswith("bearer "):
+        raise HTTPException(401, "Bearer authorization required")
+    token = authorization.split(" ", 1)[1]
+
+    with request.app.state.engine.connect() as conn:
+        identity = conn.scalar(
+            select(merchants.c.id).where(merchants.c.token_hash == digest(token))
+        )
+    if identity is None:
+        raise HTTPException(401, "Invalid merchant token")
+    return identity
+
+
+@app.get("/api/workers")
+def list_workers(request: Request, authorization: Authorization = None):
+    """List all workers for the authenticated merchant with health stats."""
+    merchant_id = _merchant_auth(request, authorization)
+
+    orchestrator = WorkerOrchestrator(request.app.state.engine, merchant_id)
+    stats = orchestrator.get_worker_stats()
+    return {"workers": stats, "count": len(stats)}
+
+
+@app.post("/api/workers/route")
+def route_order_to_worker(
+    req: WorkerRouteRequest,
+    request: Request,
+    authorization: Authorization = None,
+):
+    """Route an order to the best available worker using health-aware scoring."""
+    merchant_id = _merchant_auth(request, authorization)
+
+    orchestrator = WorkerOrchestrator(request.app.state.engine, merchant_id)
+    assignment = orchestrator.route_order(
+        req.order_id, req.amount_paise, req.receiver_vpa, req.receiver_account_id
+    )
+    return assignment
+
+
+@app.post("/api/workers/{worker_id}/health")
+def update_worker_health(
+    worker_id: str,
+    health: WorkerHealthUpdate,
+    request: Request,
+    authorization: Authorization = None,
+):
+    """Update worker health metrics."""
+    merchant_id = _merchant_auth(request, authorization)
+
+    orchestrator = WorkerOrchestrator(request.app.state.engine, merchant_id)
+    orchestrator.update_worker_health(
+        worker_id=worker_id,
+        is_online=health.is_online,
+        observer_connected=health.observer_connected,
+        upi_availability=health.upi_availability,
+        active_checkouts=health.active_checkouts,
+        pending_verifications=health.pending_verifications,
+        verified_today=health.verified_today,
+        avg_latency_ms=health.avg_latency_ms,
+    )
+    return {"ok": True, "worker_id": worker_id}
+
+
+@app.post("/api/callback/dispatch")
+def dispatch_callbacks(
+    request: Request,
+    authorization: Authorization = None,
+):
+    """Process pending merchant callbacks from the durable outbox."""
+    merchant_id = _merchant_auth(request, authorization)
+
+    callback_service = get_callback_service(request.app.state.engine, merchant_id)
+    results = callback_service.process_outbox()
+    return {"processed": len(results), "results": results}
+
+
+@app.get("/api/callback/stats")
+def callback_stats(
+    request: Request,
+    authorization: Authorization = None,
+):
+    """Get callback outbox statistics for monitoring dashboard."""
+    merchant_id = _merchant_auth(request, authorization)
+
+    callback_service = get_callback_service(request.app.state.engine, merchant_id)
+    return callback_service.get_outbox_stats()
+
+
+@app.get("/api/workers/dashboard")
+def worker_dashboard(request: Request, authorization: Authorization = None):
+    """Agent monitoring dashboard - all workers with health stats for one merchant."""
+    merchant_id = _merchant_auth(request, authorization)
+
+    orchestrator = WorkerOrchestrator(request.app.state.engine, merchant_id)
+    stats = orchestrator.get_worker_stats()
+
+    # Enrich with payment stats from settlement_states and orders
+    with request.app.state.engine.connect() as conn:
+        for w in stats:
+            w_id = w["worker_id"]
+            # Count orders assigned to this worker
+            order_count = conn.execute(
+                select(orders).where(workers.c.current_order_id == orders.c.id)
+                .where(workers.c.id == w_id)
+            ).scalar() or 0
+            w["current_order_count"] = order_count
+
+    return {"workers": stats, "count": len(stats), "merchant_id": merchant_id}
+
+
+# ============================================================================
+# Agentic Pay - Benchmark & Research Endpoints
+# ============================================================================
+
+from checkout.agentic_benchmark import run_benchmark
+
+
+class BenchmarkRequest(BaseModel):
+    upi_ids: list[str] = Field(min_items=15, max_items=15)
+    amount_paise: int = Field(default=4500, ge=100, le=100000000)
+
+
+@app.post("/api/benchmark/run")
+def run_benchmark_endpoint(
+    req: BenchmarkRequest,
+    request: Request,
+    authorization: Authorization = None,
+):
+    """Run the Agentic Pay benchmark suite for concurrent identical-amount payments."""
+    merchant_id = _merchant_auth(request, authorization)
+
+    import asyncio
+
+    runner = BenchmarkRunner(request.app.state.engine, merchant_id, request.headers.get("x-device-id", "bench_device"))
+    import asyncio as _asyncio
+    result = _asyncio.run(runner.run_all_benchmarks(req.upi_ids))
+    return result
+
+
+class OutgoingPaymentRequest(BaseModel):
+    beneficiary_vpa: str = Field(pattern=r"^[A-Za-z0-9_.-]{2,256}@[A-Za-z0-9_.-]{2,64}$")
+    amount_paise: int = Field(ge=100, le=100000000)
+    note: str | None = Field(default=None, max_length=100)
+
+
+@app.post("/api/payment/outgoing")
+def outgoing_payment(
+    req: OutgoingPaymentRequest,
+    request: Request,
+    authorization: Authorization = None,
+):
+    """Initiate an outgoing UPI payment from an authorized worker account."""
+    merchant_id = _merchant_auth(request, authorization)
+
+    with request.app.state.engine.begin() as conn:
+        # Verify the merchant has an account
+        account = conn.execute(
+            select(accounts).where(accounts.c.merchant_id == merchant_id)
+        ).mappings().first()
+        if not account:
+            raise HTTPException(404, "No authorized account for this merchant")
+
+        order_id = f"out_{secrets.token_hex(24)}"
+        now = int(time.time())
+
+        # Record outgoing payment intent
+        conn.execute(
+            upi_ledger.insert().values(
+                id=order_id,
+                upi_id=req.beneficiary_vpa,
+                merchant_id=merchant_id,
+                order_id=order_id,
+                amount_minor=req.amount_paise,
+                currency="INR",
+                direction="outgoing",
+                created=now,
+                status="PENDING",
+            )
+        )
+
+        return {
+            "payment_id": order_id,
+            "beneficiary_vpa": req.beneficiary_vpa,
+            "amount_paise": req.amount_paise,
+            "currency": "INR",
+            "status": "PENDING",
+            "created_at": now,
+            "note": req.note,
+        }
+
+
+@app.get("/agentic/dashboard", response_class=HTMLResponse)
+def agentic_dashboard_page():
+    """Agent monitoring dashboard - worker fleet overview."""
+    return (ROOT / "static" / "agentic" / "dashboard.html").read_text(encoding="utf-8")
+

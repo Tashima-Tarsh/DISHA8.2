@@ -2148,7 +2148,7 @@ def super_admin_device_fleet(request: Request, authorization: Token = None):
     if not token or not token.startswith("Bearer "):
         raise HTTPException(401, "Super Admin token required")
     token_val = token.split(" ", 1)[1]
-    if token_val != admin_token:
+    if not token_val or not secrets.compare_digest(token_val, admin_token):
         raise HTTPException(403, "Invalid Super Admin token")
 
     now_ts = _now_ts()
@@ -2190,7 +2190,7 @@ def super_admin_provision_device(request: Request, item: ProvisionDeviceInput, a
     if not token or not token.startswith("Bearer "):
         raise HTTPException(401, "Super Admin token required")
     token_val = token.split(" ", 1)[1]
-    if token_val != admin_token:
+    if not token_val or not secrets.compare_digest(token_val, admin_token):
         raise HTTPException(403, "Invalid Super Admin token")
 
     now_ts = _now_ts()

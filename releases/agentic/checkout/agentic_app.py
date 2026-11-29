@@ -50,7 +50,10 @@ async def lifespan(app):
     if re.fullmatch(r"[A-Za-z0-9_-]{43,128}", token) is None:
         raise RuntimeError("Set AGENTIC_OWNER_TOKEN to a randomly generated secret")
     app.state.owner_token_hash = digest(token)
-    app.state.account_cipher = Fernet(os.environ["AGENTIC_ACCOUNT_KEY"].encode())
+    account_key = os.environ.get("AGENTIC_ACCOUNT_KEY", "")
+    if not account_key:
+        raise RuntimeError("Set AGENTIC_ACCOUNT_KEY to a Fernet secret key")
+    app.state.account_cipher = Fernet(account_key.encode())
     engine = make_engine()
     try:
         initialize(engine)
