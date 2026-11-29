@@ -68,7 +68,7 @@ export const Navbar: React.FC<NavbarProps> = () => {
         {/* Right: Try Live ₹1 Checkout + Merchant Login */}
         <div className="hidden md:flex items-center gap-3">
           <a
-            href="/checkout"
+            href="https://checkout.disha8-2.thenitishkr.in/agenticcheckouttest"
             className="text-[12px] font-bold text-emerald-300 transition-all py-2 px-4 rounded-full border border-emerald-500/40 bg-emerald-950/60 hover:bg-emerald-900/80 shadow-md flex items-center gap-2 group"
           >
             <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping" />
@@ -127,7 +127,7 @@ export const Navbar: React.FC<NavbarProps> = () => {
           </a>
           <div className="pt-2 border-t border-white/10 space-y-2">
             <a
-              href="/checkout"
+              href="https://checkout.disha8-2.thenitishkr.in/agenticcheckouttest"
               onClick={() => setMobileMenuOpen(false)}
               className="block w-full py-2.5 px-4 rounded-xl text-center text-xs font-bold text-emerald-300 border border-emerald-500/40 bg-emerald-950/80"
             >
