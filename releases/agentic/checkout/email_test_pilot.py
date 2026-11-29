@@ -1,0 +1,249 @@
+"""Genuine email-only pilot, with durable observations and no settlement authority."""
+import asyncio
+import hashlib
+import imaplib
+import logging
+import re
+import secrets
+import ssl
+import time
+from decimal import Decimal
+from email import policy
+from email.parser import BytesParser
+from email.utils import parseaddr, parsedate_to_datetime
+from threading import Lock
+import dkim
+from fastapi import APIRouter, HTTPException, Request
+from pydantic import BaseModel, Field, SecretStr
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+from checkout.agentic_api import ORDER_ID, Token, require_owner, enqueue_callback, callback_endpoint, dispatch_callback
+from checkout.agentic_storage import accounts, merchants, orders, amount_reservations, email_test_config, email_test_orders, email_test_observations, callback_outbox, audit
+
+router = APIRouter(prefix="/api")
+log = logging.getLogger(__name__)
+HOST = "imap.gmail.com"
+EVENT = "EMAIL_CREDIT_OBSERVED"
+POLL_LOCK = Lock()
+
+class MailboxInput(BaseModel):
+    email: str = Field(max_length=254)
+    app_password: SecretStr
+    receiving_vpa: str = Field(max_length=321)
+    bank_sender: str = Field(max_length=254)
+    host: str = HOST
+    port: int = 993
+
+def owner(request, authorization):
+    if not authorization:
+        raise HTTPException(401, "Owner bearer authorization required")
+    require_owner(request, authorization)
+
+def parse_verified_message(raw, mailbox, sender, vpa, last4):
+    """Require aligned DKIM, explicit credit, exact RRN, account and signed date."""
+    if len(raw) > 256000:
+        return None
+    try:
+        msg = BytesParser(policy=policy.default).parsebytes(raw)
+        if any(len(msg.get_all(h, [])) != 1 for h in ("From","To","Date","Subject","DKIM-Signature")):
+            return None
+        if parseaddr(msg["From"])[1].lower()!=sender or parseaddr(msg["To"])[1].lower()!=mailbox:
+            return None
+        tags = dict((p.split("=",1)[0].strip().lower(),p.split("=",1)[1].strip()) for p in str(msg["DKIM-Signature"]).split(";") if "=" in p)
+        if tags.get("d","").lower()!=sender.rsplit("@",1)[1] or "l" in tags:
+            return None
+        if not {"from","to","date","subject"}.issubset({x.strip().lower() for x in tags.get("h","").split(":")}):
+            return None
+        if not dkim.verify(raw, timeout=5):
+            return None
+        date=parsedate_to_datetime(str(msg["Date"]))
+        if date.tzinfo is None:
+            return None
+        part=msg.get_body(preferencelist=("plain",)) if msg.is_multipart() else msg
+        if part is None or part.get_content_type()!="text/plain":
+            return None
+        body=part.get_content()
+        if not isinstance(body,str) or len(body)>32000:
+            return None
+        text=str(msg["Subject"])+"\n"+body
+        if not re.search(r"\bUPI\b",text,re.I) or re.search(r"\b(debited|debit|failed|reversed|refund|declined)\b",text,re.I):
+            return None
+        pairs=re.findall(r"(?:\bcredited\b|\breceived\b)\s*(?:with|by|of|:|-)?\s*(?:INR|Rs\.?|₹)\s*([0-9]+(?:\.[0-9]{1,2})?)|(?:INR|Rs\.?|₹)\s*([0-9]+(?:\.[0-9]{1,2})?)\s*(?:has been |was )?(?:credited|received)\b",text,re.I)
+        amounts={int(Decimal(a or b)*100) for a,b in pairs}
+        refs=set(re.findall(r"\b(?:UTR|RRN|UPI Ref(?:erence)?)(?:\s*(?:No\.?|ID|#|\(UTR\)|is|:|-))*\s*([0-9]{12})\b",text,re.I))
+        if len(amounts)!=1 or len(refs)!=1:
+            return None
+        recipient=re.search(r"(?:credited\s+to|credit\s+to|receiving\s+VPA|payee\s+VPA|recipient\s+VPA)\s*[:=]?\s*"+re.escape(vpa)+r"(?![A-Za-z0-9@._-])",text,re.I)
+        masked=re.search(r"\b(?:a/c|account)(?:\s+(?:no\.?|number|ending(?:\s+in)?))?\s*[:=]?\s*[xX*]{2,}"+re.escape(last4)+r"\b",text,re.I) if re.fullmatch(r"[0-9]{4}",last4 or "") else None
+        if not recipient and not masked:
+            return None
+        return dict(reference=next(iter(refs)),amount_minor=next(iter(amounts)),sent_at=int(date.timestamp()),message_digest=hashlib.sha256(raw).hexdigest())
+    except Exception:
+        return None
+
+def connect(mailbox,password):
+    c=imaplib.IMAP4_SSL(HOST,993,ssl_context=ssl.create_default_context(),timeout=12)
+    try:
+        c.login(mailbox,password)
+        if c.select("INBOX",readonly=True)[0]!="OK":
+            raise OSError("Inbox unavailable")
+        return c
+    except Exception:
+        try:
+            c.logout()
+        except Exception:
+            pass
+        raise
+
+def messages(mailbox,password):
+    with connect(mailbox,password) as c:
+        status,data=c.uid("search",None,'(OR (SUBJECT "credit") (OR (SUBJECT "received") (SUBJECT "UPI")))')
+        if status!="OK":
+            raise OSError("Mailbox search failed")
+        for uid in reversed(data[0].split()[-20:]):
+            status,sizes=c.uid("fetch",uid,"(RFC822.SIZE)")
+            if status!="OK":
+                continue
+            size=re.search(rb"RFC822.SIZE (\d+)",b" ".join(x for x in sizes if isinstance(x,bytes)))
+            if not size or int(size.group(1))>256000:
+                continue
+            status,parts=c.uid("fetch",uid,"(BODY.PEEK[])")
+            if status=="OK":
+                for item in parts:
+                    if isinstance(item,tuple) and isinstance(item[1],bytes):
+                        yield item[1]
+
+def match_observation(conn,cfg,parsed,now):
+    account=conn.execute(select(accounts).where(accounts.c.id==cfg["account_id"]).with_for_update()).mappings().first()
+    live=conn.execute(select(email_test_config).where(email_test_config.c.id==1).with_for_update()).mappings().first()
+    if not account or not live or live["version"]!=cfg["version"] or not 100<=parsed["amount_minor"]<=199 or parsed["sent_at"]>now:
+        return False
+    rows=conn.execute(select(orders).join(email_test_orders,email_test_orders.c.order_id==orders.c.id).join(amount_reservations,amount_reservations.c.order_id==orders.c.id).where(
+        orders.c.account_id==account["id"],orders.c.merchant_id==account["merchant_id"],
+        email_test_orders.c.config_version==cfg["version"],amount_reservations.c.account_id==account["id"],
+        amount_reservations.c.payable_minor==parsed["amount_minor"],orders.c.created<=parsed["sent_at"],
+        orders.c.expires>now,orders.c.status.in_(["AWAITING_PAYMENT","PENDING"])).limit(2).with_for_update()).mappings().all()
+    if len(rows)!=1:
+        return False
+    order=rows[0]
+    try:
+        with conn.begin_nested():
+            conn.execute(email_test_observations.insert().values(order_id=order["id"],account_id=account["id"],observed_at=now,**parsed))
+    except IntegrityError:
+        return False
+    conn.execute(audit.insert().values(merchant_id=order["merchant_id"],order_id=order["id"],event=EVENT,created=now))
+    url=conn.scalar(select(merchants.c.callback_url).where(merchants.c.id==order["merchant_id"]))
+    if url:
+        try:
+            callback_endpoint(url)
+        except ValueError:
+            pass
+        else:
+            enqueue_callback(conn,order["id"],order["merchant_id"],url,EVENT,{"order_id":order["id"],"amount_minor":parsed["amount_minor"],"rrn":parsed["reference"],"reference":parsed["reference"],"financially_verified":False,"status":"PENDING"},now)
+    return True
+
+def poll_once(app):
+    if not POLL_LOCK.acquire(blocking=False):
+        return 0
+    try:
+        engine=app.state.engine
+        with engine.connect() as conn:
+            cfg=conn.execute(select(email_test_config).where(email_test_config.c.id==1)).mappings().first()
+            if not cfg:
+                return 0
+            acc=conn.execute(select(accounts).where(accounts.c.id==cfg["account_id"])).mappings().first()
+            if not acc:
+                return 0
+            active=conn.scalar(select(orders.c.id).join(email_test_orders,email_test_orders.c.order_id==orders.c.id).where(email_test_orders.c.config_version==cfg["version"],orders.c.expires>int(time.time()),orders.c.status.in_(["AWAITING_PAYMENT","PENDING"]),~select(email_test_observations.c.order_id).where(email_test_observations.c.order_id==orders.c.id).exists()).limit(1))
+        count=0
+        if active:
+            status="CONNECTED_MONITORING"
+            try:
+                pwd=app.state.account_cipher.decrypt(cfg["credential_cipher"].encode()).decode()
+                for raw in messages(cfg["mailbox"],pwd):
+                    p=parse_verified_message(raw,cfg["mailbox"],cfg["sender"],acc["vpa"],acc["last4"])
+                    if p:
+                        with engine.begin() as conn:
+                            count+=int(match_observation(conn,cfg,p,int(time.time())))
+            except Exception:
+                status="POLL_FAILED"
+                log.warning("Email observation polling failed")
+            with engine.begin() as conn:
+                conn.execute(email_test_config.update().where(email_test_config.c.id==1,email_test_config.c.version==cfg["version"]).values(status=status,last_poll=int(time.time())))
+        with engine.begin() as conn:
+            row=conn.execute(select(callback_outbox).where(callback_outbox.c.event_type==EVENT,callback_outbox.c.delivered_at.is_(None),callback_outbox.c.dead_lettered_at.is_(None),callback_outbox.c.next_retry_at<=int(time.time())).limit(1).with_for_update(skip_locked=True)).mappings().first()
+            if row:
+                dispatch_callback(conn,row,int(time.time()))
+        return count
+    finally:
+        POLL_LOCK.release()
+
+async def poll_loop(app,stopped):
+    while not stopped.is_set():
+        try:
+            await asyncio.to_thread(poll_once,app)
+        except Exception:
+            log.warning("Email observation worker failed")
+        try:
+            await asyncio.wait_for(stopped.wait(),timeout=5)
+        except TimeoutError:
+            pass
+
+@router.post("/superadmin/email-observer/configure")
+def configure_mailbox(request:Request,body:MailboxInput,authorization:Token=None):
+    owner(request,authorization)
+    mailbox=body.email.strip().lower()
+    sender=body.bank_sender.strip().lower()
+    vpa=body.receiving_vpa.strip().lower()
+    password=body.app_password.get_secret_value().replace(" ","")
+    if body.host!=HOST or body.port!=993 or not re.fullmatch(r"[a-z0-9._+%-]+@gmail\.com",mailbox) or not re.fullmatch(r"[a-z0-9._+%-]+@[a-z0-9.-]+\.[a-z]{2,}",sender) or sender.endswith("@gmail.com") or not re.fullmatch(r"[A-Za-z0-9]{16}",password):
+        raise HTTPException(422,"Use Gmail, exact bank alert sender and a Google App Password")
+    with request.app.state.engine.connect() as conn:
+        acc=conn.execute(select(accounts).where(accounts.c.vpa==vpa)).mappings().first()
+    if not acc:
+        raise HTTPException(404,"Registered receiving account not found")
+    try:
+        with connect(mailbox,password):
+            pass
+    except Exception:
+        raise HTTPException(400,"Gmail authorization failed")
+    with request.app.state.engine.begin() as conn:
+        conn.execute(select(accounts.c.id).where(accounts.c.id==acc["id"]).with_for_update())
+        old=conn.execute(select(email_test_config).where(email_test_config.c.id==1).with_for_update()).mappings().first()
+        if conn.scalar(select(orders.c.id).join(email_test_orders,email_test_orders.c.order_id==orders.c.id).where(orders.c.expires>int(time.time()),orders.c.status.in_(["AWAITING_PAYMENT","PENDING"])).limit(1)):
+            raise HTTPException(409,"Wait for active email test to expire")
+        values=dict(account_id=acc["id"],mailbox=mailbox,sender=sender,credential_cipher=request.app.state.account_cipher.encrypt(password.encode()).decode(),version=secrets.token_hex(32),status="CONNECTED_MONITORING",last_poll=None)
+        if old:
+            conn.execute(email_test_config.update().where(email_test_config.c.id==1).values(**values))
+        else:
+            conn.execute(email_test_config.insert().values(id=1,**values))
+    return {"success":True,"status":"CONNECTED_MONITORING","financially_verified":False}
+
+@router.get("/superadmin/email-observer/status")
+def mailbox_status(request:Request,authorization:Token=None):
+    owner(request,authorization)
+    with request.app.state.engine.connect() as conn:
+        cfg=conn.execute(select(email_test_config).where(email_test_config.c.id==1)).mappings().first()
+        recent=[]
+        vpa=None
+        if cfg:
+            vpa=conn.scalar(select(accounts.c.vpa).where(accounts.c.id==cfg["account_id"]))
+            recent=[dict(utr_rrn=x["reference"],rrn=x["reference"],amount_minor=x["amount_minor"],timestamp=x["observed_at"],sender=cfg["sender"],recipient_vpa=vpa,evidence_classification="SUPPORTING_EVIDENCE_ONLY") for x in conn.execute(select(email_test_observations).where(email_test_observations.c.account_id==cfg["account_id"]).order_by(email_test_observations.c.observed_at.desc()).limit(20)).mappings()]
+        return {"config":{"status":cfg["status"] if cfg else "NOT_CONFIGURED","is_configured":bool(cfg),"authorized_email":cfg["mailbox"] if cfg else None,"bank_sender":cfg["sender"] if cfg else None,"receiving_vpa":vpa,"last_sync_timestamp":cfg["last_poll"] if cfg else None,"observed_messages_count":len(recent),"provider":"Gmail IMAP read-only access","can_declare_settlement":False},"recent_observations":recent,"active_1inr_sessions":[]}
+
+@router.post("/superadmin/email-observer/poll")
+def manual_poll(request:Request,authorization:Token=None):
+    owner(request,authorization)
+    count=poll_once(request.app)
+    return {"new_observations_found":count,**mailbox_status(request,authorization)}
+
+@router.get("/checkout/{order_id}/email-observation")
+def browser_observation(request:Request,order_id:str):
+    if not ORDER_ID.fullmatch(order_id):
+        raise HTTPException(404,"Order not found")
+    with request.app.state.engine.connect() as conn:
+        test=conn.execute(select(orders.c.expires).join(email_test_orders,email_test_orders.c.order_id==orders.c.id).where(orders.c.id==order_id)).first()
+        if not test:
+            raise HTTPException(404,"Email test not found")
+        obs=conn.execute(select(email_test_observations).where(email_test_observations.c.order_id==order_id)).mappings().first()
+    return {"order_id":order_id,"event":EVENT if obs else "PENDING","observed":bool(obs),"financially_verified":False,"expired":not obs and test.expires<=int(time.time()),"rrn":obs["reference"] if obs else None,"reference":obs["reference"] if obs else None,"amount_minor":obs["amount_minor"] if obs else None}

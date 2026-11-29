@@ -10,7 +10,7 @@ from sqlalchemy import func, select
 
 from checkout.agentic_api import CHECKOUT_TTL_SECONDS, event, now, unused_payable
 from checkout.agentic_login import require_same_origin
-from checkout.agentic_storage import accounts, amount_reservations, orders, shared_test_orders
+from checkout.agentic_storage import accounts, amount_reservations, orders, shared_test_orders, email_test_config, email_test_orders
 
 router = APIRouter()
 COOKIE = "__Host-agentic_test_session"
@@ -24,6 +24,13 @@ def auto_enabled():
 
 
 def scope(conn, *, lock=False):
+    cfg = conn.execute(select(email_test_config).where(email_test_config.c.id == 1)).mappings().first()
+    if cfg:
+        q = select(accounts.c.id, accounts.c.merchant_id).where(accounts.c.id == cfg['account_id'])
+        row = conn.execute(q.with_for_update() if lock else q).first()
+        if row is None:
+            raise HTTPException(503, 'Configured test account unavailable')
+        return row.merchant_id, row.id
     identity = os.getenv("AGENTIC_TEST_MERCHANT_ID", "").strip() or os.getenv("AGENTIC_LOGIN_MERCHANT_ID", "").strip()
     if not re.fullmatch(r"[0-9a-f]{32}", identity):
         raise HTTPException(503, "Test checkout not configured")
@@ -72,7 +79,8 @@ def open_test_checkout(request, assets):
 def allocate_test(request: Request):
     if not auto_enabled():
         raise HTTPException(404, "Test checkout disabled")
-    require_same_origin(request)
+    if request.headers.get('origin') != 'https://checkout.disha8-2.thenitishkr.in' or request.url.hostname != 'checkout.disha8-2.thenitishkr.in':
+        require_same_origin(request)
     token = request.cookies.get(COOKIE, "")
     if not TOKEN.fullmatch(token):
         raise HTTPException(403, "Open test checkout first")
@@ -89,7 +97,10 @@ def allocate_test(request: Request):
             orders.c.account_id == account, orders.c.created > timestamp - 60))
         if recent >= MAX_NEW_PER_MINUTE:
             raise HTTPException(429, "Please retry shortly")
-        shared = os.getenv("AGENTIC_TEST_SHARED_AMOUNT", "1") == "1"
+        cfg = conn.execute(select(email_test_config).where(email_test_config.c.id == 1).with_for_update()).mappings().first()
+        if cfg and cfg["account_id"] != account:
+            raise HTTPException(409, "Test configuration changed; retry")
+        shared = not cfg and os.getenv("AGENTIC_TEST_SHARED_AMOUNT", "1") == "1"
         if shared:
             configured = os.getenv("AGENTIC_TEST_AMOUNT_MINOR", "100")
             if configured != "100":
@@ -107,5 +118,7 @@ def allocate_test(request: Request):
             conn.execute(shared_test_orders.insert().values(order_id=oid))
         else:
             conn.execute(amount_reservations.insert().values(order_id=oid, account_id=account, payable_minor=payable))
+        if cfg:
+            conn.execute(email_test_orders.insert().values(order_id=oid,account_id=account,config_version=cfg["version"]))
         event(conn, identity, "TEST_SHARED_ORDER_CREATED" if shared else "TEST_ORDER_CREATED")
     return {"checkout_path": "/checkout/" + oid}

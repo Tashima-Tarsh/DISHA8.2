@@ -20,7 +20,7 @@ interface CheckoutPayload {
   settlement?: { satisfied?: boolean; state?: string; reason?: string }
 }
 
-type CheckoutStage = 'verify' | 'pay' | 'celebrate' | 'unavailable' | 'expired'
+type CheckoutStage = 'verify' | 'pay' | 'celebrate' | 'unavailable' | 'expired' | 'email-observed' | 'email-pending'
 
 function playSuccessChime() {
   try {
@@ -52,6 +52,7 @@ export const Checkout: React.FC = () => {
   const orderId = routeOrderId || queryOrderId || ''
 
   const [order, setOrder] = useState<CheckoutPayload | null>(null)
+  const [emailResult, setEmailResult] = useState<{rrn: string; amount_minor: number} | null>(null)
   const [stage, setStage] = useState<CheckoutStage>('verify')
   const emblemVerified = false
   const [verifyError, setVerifyError] = useState('')
@@ -71,6 +72,19 @@ export const Checkout: React.FC = () => {
   const fetchOrder = useCallback(async () => {
     if (!orderId) return null
     try {
+      const emailResponse = await fetch(`${API_ORIGIN}/api/checkout/${encodeURIComponent(orderId)}/email-observation`).catch(() => null)
+      if (emailResponse?.ok) {
+        const observation = await emailResponse.json()
+        if (observation.event === 'EMAIL_CREDIT_OBSERVED' && observation.observed === true && observation.financially_verified === false && observation.order_id === orderId && typeof observation.rrn === 'string' && /^[0-9]{12}$/.test(observation.rrn)) {
+          setEmailResult(observation)
+          setStage('email-observed')
+          return null
+        }
+        if (observation.expired === true) {
+          setStage('email-pending')
+          return null
+        }
+      }
       const res = await fetch(`${API_ORIGIN}/api/checkout/${encodeURIComponent(orderId)}`)
       if (res.status === 410) {
         setStage('expired')
@@ -367,6 +381,14 @@ export const Checkout: React.FC = () => {
               >
                 Return to DISHA 8.2 Home
               </button>
+            </motion.div>
+          )}
+
+          {(stage === 'email-observed' || stage === 'email-pending') && (
+            <motion.div key="email-result" className="rounded-3xl bg-[#FAF8F4] p-7 text-center shadow-xl space-y-4">
+              <h2 className="text-xl font-bold text-[#1C2120]">{stage === 'email-observed' ? 'Payment received' : 'Awaiting payment'}</h2>
+              {stage === 'email-observed' && emailResult && <p className="text-lg font-semibold tabular-nums text-[#1C2120]">RRN: {emailResult.rrn}</p>}
+              <button onClick={() => navigate('/')} className="w-full py-3 rounded-xl bg-[#065F46] text-white">Return to DISHA 8.2</button>
             </motion.div>
           )}
 

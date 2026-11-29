@@ -89,6 +89,34 @@ shared_test_orders = Table(
     "ap_shared_test_orders", metadata,
     Column("order_id", ForeignKey("ap_orders.id"), primary_key=True),
 )
+# Email-only pilot: separate from financial evidence consumption.
+email_test_config = Table(
+    "ap_email_test_config", metadata,
+    Column("id", Integer, primary_key=True),
+    Column("account_id", ForeignKey("ap_accounts.id"), nullable=False),
+    Column("mailbox", String(254), nullable=False),
+    Column("sender", String(254), nullable=False),
+    Column("credential_cipher", Text, nullable=False),
+    Column("version", String(64), nullable=False),
+    Column("last_poll", BigInteger),
+    Column("status", String(32), nullable=False),
+)
+email_test_orders = Table(
+    "ap_email_test_orders", metadata,
+    Column("order_id", ForeignKey("ap_orders.id"), primary_key=True),
+    Column("account_id", ForeignKey("ap_accounts.id"), nullable=False),
+    Column("config_version", String(64), nullable=False),
+)
+email_test_observations = Table(
+    "ap_email_test_observations", metadata,
+    Column("order_id", ForeignKey("ap_orders.id"), primary_key=True),
+    Column("account_id", ForeignKey("ap_accounts.id"), nullable=False),
+    Column("reference", String(12), nullable=False, unique=True),
+    Column("amount_minor", Integer, nullable=False),
+    Column("message_digest", String(64), nullable=False, unique=True),
+    Column("sent_at", BigInteger, nullable=False),
+    Column("observed_at", BigInteger, nullable=False),
+)
 # Only an independently authenticated source may eventually consume this ledger.
 # No public or worker ingestion endpoint is enabled by this schema.
 evidence_consumption = Table(
