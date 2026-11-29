@@ -136,6 +136,11 @@ class MainActivity : Activity() {
         pairButton = Button(this).apply { text = "Enroll Device (Pairing Code)" }
         layout.addView(pairButton)
 
+        layout.addView(Button(this).apply {
+            text = "Receiver / eSIM Setup"
+            setOnClickListener { startActivity(Intent(this@MainActivity, SetupActivity::class.java)) }
+        })
+
         upiButton = Button(this).apply {
             text = "Register My UPI"
             isEnabled = false

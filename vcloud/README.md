@@ -1,22 +1,24 @@
-DISHA vCloud Mobile OS — GrapheneOS-based Android Receiver OS
-==============================================================
+# DISHA vCloud Android receiver
 
-vcloud/
-  os/              # Customized GrapheneOS source patches and device configs
-  kernel/          # Kernel modifications (generic 6.18 + cuttlefish)
-  patches/         # Patch set against upstream GrapheneOS revisions
-  manifests/       # Pinned source manifests (repo sync reproducibility)
-  build/           # Build scripts, device targets, image artifacts
-  infrastructure/  # AWS EC2 provisioning, VPC, EBS, KMS, CloudWatch
-  device-manager/  # Agent device allocation, enrollment, heartbeat, revocation
-  euicc-integration/ # eUICC/LPA integration interface and research results
-  observer/        # Five-channel payment observer (GPay, PhonePe, Gmail, SMS, bank API)
-  matching/        # Transaction matching engine (UTR, amount, account, direction)
-  security/        # Security policy, SELinux, verified boot, attestation
-  tests/           # Automated tests (boot, storage, network, payment observer)
-  docs/            # Documentation, research log, operational runbook
-  research/        # Research findings, hypotheses, experimental results
+Status: research and candidate build; no production GrapheneOS image or carrier-connected Android runtime has been validated.
 
-License: Proprietary Commercial License (PCL-1.0) — DishaNitish Technologies Pvt Ltd.
-Authoritative repo: https://github.com/Tashima-Tarsh/DISHA8.2
-Primary AWS region: ap-southeast-2
+## Source and build
+
+Use the complete upstream GrapheneOS manifest, not a hand-written partial Android manifest.
+See https://grapheneos.org/build for the required Linux host dependencies, disk and memory.
+From the repository root:
+
+```bash
+GRAPHENEOS_REF=17 bash vcloud/build/build-disha.sh full
+```
+
+The selected target is the upstream x86_64 SDK emulator development target. It does not establish production device security, eSIM service or payment-app compatibility.
+The resolved source revisions are recorded in `$ANDROID_HOME/.repo/disha-source-lock.xml`. Select and verify an appropriate signed upstream release tag for repeatable builds; the default development branch may change. No proprietary Google packages are bundled.
+
+The `test` command verifies only shell syntax and argument handling. The `aws` command checks AWS API reachability; it does not create infrastructure.
+
+## Production readiness (issue #2)
+
+The production runtime requires a verified bootable image, compatible isolated AWS compute, encrypted persistence, authorized carrier connectivity and genuine observer enrollment/heartbeat. No public ADB or payment-app integrity bypass. Do not deploy a candidate emulator as a real payment receiver or treat simulated observations as real evidence.
+
+The production release pipeline presently publishes the web and backend services; Android candidate tests are distinct from an AWS runtime deployment. Keep the existing production environment and report unavailable capabilities accurately.
