@@ -314,6 +314,23 @@ workers = Table(
     Column("updated_at", BigInteger, nullable=False),
 )
 
+worker_health = Table(
+    "ap_worker_health", metadata,
+    Column("id", String(48), primary_key=True),
+    Column("worker_id", String(48), ForeignKey("ap_workers.id"), nullable=False, index=True),
+    Column("merchant_id", String(32), ForeignKey("ap_merchants.id"), nullable=False),
+    Column("observed_at", BigInteger, nullable=False),
+    Column("is_online", Boolean, server_default=text("FALSE")),
+    Column("observer_connected", Boolean, server_default=text("FALSE")),
+    Column("upi_availability", String(16)),
+    Column("health_score", Float),
+    Column("active_checkouts", Integer, server_default=text("0")),
+    Column("pending_verifications", Integer, server_default=text("0")),
+    Column("verified_today", Integer, server_default=text("0")),
+    Column("avg_latency_ms", BigInteger),
+    Column("created_at", BigInteger, nullable=False),
+)
+
 device_upi_apps = Table(
     "ap_device_upi_apps", metadata,
     Column("id", String(48), primary_key=True),
@@ -440,8 +457,37 @@ def ensure_schema(engine):
             "ap_audit": {"order_id": "VARCHAR(48)", "detail": "TEXT"},
             "ap_merchants": {"email": "VARCHAR(254)", "callback_url": "VARCHAR(1024)"},
             "ap_orders": {"mode": "VARCHAR(4) DEFAULT 'P2P'", "upi_id": "VARCHAR(321)"},
+            "ap_worker_health": {
+                "worker_id": "VARCHAR(48)",
+                "merchant_id": "VARCHAR(32)",
+                "observed_at": "BIGINT",
+                "is_online": "BOOLEAN",
+                "observer_connected": "BOOLEAN",
+                "upi_availability": "VARCHAR(16)",
+                "health_score": "FLOAT",
+                "active_checkouts": "INTEGER",
+                "pending_verifications": "INTEGER",
+                "verified_today": "INTEGER",
+                "avg_latency_ms": "BIGINT",
+                "created_at": "BIGINT",
+            },
+            "ap_payment_matches": {
+                "credit_event_id": "VARCHAR(64)",
+                "order_id": "VARCHAR(48)",
+                "merchant_id": "VARCHAR(32)",
+                "worker_id": "VARCHAR(48)",
+                "match_stage": "VARCHAR(32)",
+                "match_score": "FLOAT",
+                "matched": "BOOLEAN",
+                "ambiguous": "BOOLEAN",
+                "conflicting_evidence": "BOOLEAN",
+                "match_reason": "TEXT",
+                "created_at": "BIGINT",
+            },
             "ap_callback_outbox": {"payload_json": "TEXT"},
         }.items():
+            if not inspector.has_table(table):
+                continue
             columns = {c["name"] for c in inspector.get_columns(table)}
             for name, definition in additions.items():
                 if name not in columns:

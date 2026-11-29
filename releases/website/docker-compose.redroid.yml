@@ -7,8 +7,17 @@ services:
   redroid:
     image: erstt/redroid:15.0.0_ndk # Android 15 with Google Play Services and ChromeOS NDK Native Bridge
     container_name: disha-redroid-android15
-    privileged: true
     restart: unless-stopped
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /var/tmp
+    security_opt:
+      - no-new-privileges:true
     ports:
       - "127.0.0.1:5555:5555"
     volumes:
