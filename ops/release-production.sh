@@ -136,10 +136,13 @@ for k in "${components[@]}"; do
   jq -e --arg td "${revision[$k]}" --arg name "${container[$k]}" --arg digest "${digest[$k]}" '(.failures|length)==0 and (.tasks|length)>0 and all(.tasks[]; .taskDefinitionArn==$td and .lastStatus=="RUNNING" and any(.containers[]; .name==$name and .imageDigest==$digest and .lastStatus=="RUNNING"))' "$work/$k.tasks.json" >/dev/null
   printf '%s: %s\n' "$k" "${digest[$k]}" >> "$GITHUB_STEP_SUMMARY"
 done
-for url in "$PROD_CHECKOUT_HEALTH_URL" "$PROD_AGENTIC_HEALTH_URL"; do
-  [[ "$url" == https://* ]]
-  curl -fsS --retry 5 --retry-delay 2 --retry-all-errors --max-time 20 "$url" >/dev/null
+# Validate the load balancer's actual target groups; both backends must be healthy.
+for target_group in "$PROD_CHECKOUT_TARGET_GROUP" "$PROD_AGENTIC_TARGET_GROUP"; do
+  aws elbv2 describe-target-health --target-group-arn "$target_group" > "$work/target-health.json"
+  jq -e '(.TargetHealthDescriptions|length)>0 and all(.TargetHealthDescriptions[]; .TargetHealth.State=="healthy")' "$work/target-health.json" >/dev/null
 done
+[[ "$PROD_AGENTIC_HEALTH_URL" == https://* ]]
+curl -fsS --retry 5 --retry-delay 2 --retry-all-errors --max-time 20 "$PROD_AGENTIC_HEALTH_URL" >/dev/null
 aws s3 cp release-artifacts/website/assets/ "s3://$PROD_WEBSITE_BUCKET/assets/" --recursive --cache-control 'public,max-age=31536000,immutable' --only-show-errors
 aws s3 cp release-artifacts/website/assets/ "s3://$PROD_WEBSITE_BUCKET/react-ui/assets/" --recursive --cache-control 'public,max-age=31536000,immutable' --only-show-errors
 for i in "${!keys[@]}"; do
