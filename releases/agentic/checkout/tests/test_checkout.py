@@ -84,7 +84,7 @@ def test_client_submitted_proof_is_always_rejected(client):
     response = client.post(path + "/proof", headers=headers, json={"receipt": {"payload": {"txref": "fake-123"}}}).json()
     assert response["result"] == "EVIDENCE_REJECTED"
     assert response["financially_verified"] is False
-    assert "test_attested" not in response
+    assert response["test_attested"] is False
     assert response["state"] != "SIMULATED_PROOF_VALID"
     # Replaying the same rejected proof is still a rejection, not a success.
     response = client.post(path + "/proof", headers=headers, json={"receipt": {"payload": {"txref": "fake-123"}}}).json()
