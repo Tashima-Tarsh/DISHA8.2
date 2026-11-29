@@ -3,12 +3,15 @@ import csv
 import hashlib
 import hmac
 import io
+import json
 import os
 import re
 import secrets
 import time
 from datetime import datetime, timedelta, timezone
 from typing import Annotated, Literal
+from urllib.error import URLError
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from cryptography.fernet import Fernet
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
@@ -20,16 +23,24 @@ from checkout.agentic_login import require_session
 from checkout.agentic_onboarding import enforce_entitlement
 from checkout.agentic_settle import get_settlement, public_settlement, _save_state
 from checkout.agentic_storage import (
-    accounts, agent_sessions, audit, jobs, merchants, orders, amount_reservations,
-    evidence_consumption, receipt_observations, settlement_states, shared_test_orders,
-    devices, pairing_codes, device_credentials, device_observations, device_heartbeats,
-    credit_events, daily_issuance, subscriptions, upi_health, upi_ledger, upi_rotation_log,
-    workers, device_upi_apps, automation_config, auto_checkout,
+    accounts, agent_sessions, audit, callback_outbox, jobs, merchants, orders,
+    amount_reservations, evidence_consumption, receipt_observations, settlement_states,
+    shared_test_orders, devices, pairing_codes, device_credentials, device_observations,
+    device_heartbeats, credit_events, daily_issuance, subscriptions, upi_health,
+    upi_ledger, upi_rotation_log, workers, device_upi_apps, automation_config,
+    auto_checkout,
 )
 
 from checkout.config import ENVIRONMENT, BASE_DOMAIN, get_all_urls
 
 router = APIRouter(prefix="/api")
+
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
 Token = Annotated[str | None, Header(max_length=256)]
 ORDER_ID = re.compile(r"[0-9a-f]{48}")
 CHECKOUT_TTL_SECONDS = 120
@@ -499,9 +510,13 @@ def verify(request: Request, order_id: str):
     return {"status": "PENDING", "financially_verified": False}
 
 
-@router.post("/checkout/{order_id}/device-evidence")
+@router.post("/checkout/{order_id}/device-evidence", status_code=202)
 def device_evidence(order_id: str, b: DeviceEvidence, request: Request):
-    """Device reports UPI payment evidence; server matches VPA+amount before settling."""
+    """Device reports UPI payment evidence; observational only, never settles.
+
+    Device evidence updates settlement state but never sets financially_verified
+    or PAID. Only the credit-event correlation pipeline can settle an order.
+    """
     with request.app.state.engine.begin() as connection:
         order = checkout_order(connection, order_id, lock=True)
         require_open_checkout(order)
@@ -525,26 +540,12 @@ def device_evidence(order_id: str, b: DeviceEvidence, request: Request):
         amount_match = b.amount_paise == row["payable_minor"]
 
         if vpa_match and amount_match:
-            # Settle: mark order PAID, evidence consumed, settlement SETTLED
-            connection.execute(
-                orders.update().where(
-                    orders.c.id == order_id,
-                    orders.c.status.in_(("AWAITING_PAYMENT", "PENDING")),
-                ).values(status="PAID")
-            )
-            connection.execute(
-                evidence_consumption.insert().values(
-                    reference_namespace="upi",
-                    reference_digest=hashlib.sha256(b.utr.encode()).hexdigest(),
-                    order_id=order_id,
-                    created=now,
-                )
-            )
-            _save_state(connection, order_id, "SETTLED", b.amount_paise, now)
+            # Record observation only — settlement is observational, not financial
+            _save_state(connection, order_id, OBS_STATE_RECEIVED, b.amount_paise, now)
             connection.execute(audit.insert().values(
-                merchant_id=order["merchant_id"], event="PAYMENT_SETTLED", created=now,
+                merchant_id=order["merchant_id"], event="DEVICE_EVIDENCE_RECEIVED", created=now,
             ))
-            verified = True
+            verified = False
         else:
             # Reject: wrong payee or wrong amount
             state = "WRONG_PAYEE" if not vpa_match else "WRONG_AMOUNT"
@@ -555,8 +556,9 @@ def device_evidence(order_id: str, b: DeviceEvidence, request: Request):
             ))
             verified = False
 
-        return {"status": "PAID" if verified else "REJECTED",
-                "financially_verified": verified}
+        return {"status": "OBSERVATION_RECEIVED" if verified is False and vpa_match and amount_match else "REJECTED",
+                "financially_verified": False,
+                "observation_state": OBS_STATE_RECEIVED if vpa_match and amount_match else state}
 
 
 class TxnEvent(BaseModel):
@@ -1054,6 +1056,16 @@ def credit_event(request: Request, item: CreditEventInput, authorization: Token 
                        OBS_STATE_MATCHED, order["id"], ts, "MATCHED",
                        "Credit matched to checkout.")
         event(conn, merchant_id, "CREDIT_EVENT_MATCHED")
+        # Enqueue durable merchant callback for the matched settlement.
+        callback_url = conn.scalar(
+            select(merchants.c.callback_url).where(merchants.c.id == merchant_id)
+        )
+        if callback_url:
+            enqueue_callback(conn, order["id"], merchant_id, callback_url,
+                             "PAYMENT_MATCHED",
+                             {"order_id": order["id"], "amount_paise": item.amount_paise,
+                              "transaction_reference": item.transaction_reference,
+                              "observation_timestamp": item.observation_timestamp}, ts)
         return CreditEventOutput(
             event_id=item.event_id, state=OBS_STATE_MATCHED, decision="MATCHED",
             reason="Credit matched to checkout.",
@@ -1135,6 +1147,122 @@ def _device_settle_state(conn, order_id, state, observed_minor, ts, decision):
         merchant_id=merchant_id, order_id=order_id, event="DEVICE_OBS_" + state,
         detail=decision, created=ts,
     ))
+
+
+# ============================================================================
+# Durable merchant callback outbox
+# ============================================================================
+
+CALLBACK_MAX_ATTEMPTS = 10
+CALLBACK_BASE_DELAY_SECONDS = 5
+CALLBACK_TIMEOUT_SECONDS = 10
+
+
+def enqueue_callback(conn, order_id, merchant_id, callback_url, event_type, payload, now):
+    """Idempotently enqueue a merchant callback into the durable outbox.
+
+    Uses payload_hash as deduplication so the same event is never queued twice.
+    """
+    payload_bytes = json.dumps(payload, sort_keys=True).encode()
+    payload_hash = hashlib.sha256(payload_bytes).hexdigest()
+    existing = conn.scalar(
+        select(callback_outbox.c.id).where(
+            callback_outbox.c.order_id == order_id,
+            callback_outbox.c.event_type == event_type,
+            callback_outbox.c.payload_hash == payload_hash,
+            callback_outbox.c.delivered_at.is_not(None),
+        )
+    )
+    if existing is not None:
+        return existing
+    callback_id = "cb_" + secrets.token_hex(24)
+    conn.execute(callback_outbox.insert().values(
+        id=callback_id, order_id=order_id, merchant_id=merchant_id,
+        callback_url=callback_url, event_type=event_type, payload_hash=payload_hash,
+        attempts=0, max_attempts=CALLBACK_MAX_ATTEMPTS,
+        next_retry_at=now, delivered_at=None, last_error=None,
+        created_at=now, dead_lettered_at=None,
+    ))
+    return callback_id
+
+
+def dispatch_callback(conn, callback_row, now):
+    """Attempt one callback delivery with bounded retries and dead-lettering.
+
+    Returns True if delivered, False if retried, None if dead-lettered.
+    """
+    payload = {"order_id": callback_row["order_id"],
+               "event_type": callback_row["event_type"],
+               "timestamp": now}
+    try:
+        req = Request(
+            callback_row["callback_url"],
+            data=json.dumps(payload).encode(),
+            headers={"Content-Type": "application/json",
+                     "X-Disha-Event": callback_row["event_type"],
+                     "X-Disha-Order": callback_row["order_id"]},
+            method="POST",
+        )
+        with build_opener(NoRedirect()).open(req, timeout=CALLBACK_TIMEOUT_SECONDS) as response:
+            body = response.read(4096)
+        conn.execute(
+            callback_outbox.update().where(callback_outbox.c.id == callback_row["id"])
+            .values(delivered_at=now, attempts=callback_row["attempts"] + 1,
+                    last_error=None)
+        )
+        event(conn, callback_row["merchant_id"], "CALLBACK_DELIVERED",
+              detail=callback_row["order_id"])
+        return True
+    except (OSError, URLError, ValueError) as e:
+        attempts = callback_row["attempts"] + 1
+        if attempts >= callback_row["max_attempts"]:
+            conn.execute(
+                callback_outbox.update().where(callback_outbox.c.id == callback_row["id"])
+                .values(dead_lettered_at=now, attempts=attempts,
+                        last_error=str(e)[:500])
+            )
+            event(conn, callback_row["merchant_id"], "CALLBACK_DEAD_LETTERED",
+                  detail=callback_row["order_id"])
+            return None
+        backoff = min(CALLBACK_BASE_DELAY_SECONDS * (2 ** (attempts - 1)), 300)
+        conn.execute(
+            callback_outbox.update().where(callback_outbox.c.id == callback_row["id"])
+            .values(attempts=attempts,
+                    next_retry_at=now + backoff,
+                    last_error=str(e)[:500])
+        )
+        event(conn, callback_row["merchant_id"], "CALLBACK_RETRY",
+              detail=callback_row["order_id"])
+        return False
+
+
+def process_callback_outbox(conn, now):
+    """Process all due callback outbox entries."""
+    due = conn.execute(
+        select(callback_outbox).where(
+            callback_outbox.c.delivered_at.is_(None),
+            callback_outbox.c.dead_lettered_at.is_(None),
+            callback_outbox.c.next_retry_at <= now,
+        ).order_by(callback_outbox.c.next_retry_at).limit(50)
+    ).mappings().all()
+    results = []
+    for row in due:
+        result = dispatch_callback(conn, row, now)
+        results.append({"id": row["id"], "order_id": row["order_id"],
+                        "result": result})
+    return results
+
+
+# Callback dispatch endpoint — manual trigger for outbox processing
+@router.post("/callback/dispatch", status_code=202)
+def dispatch_callbacks(request: Request, authorization: Token = None):
+    """Process pending merchant callbacks from the durable outbox."""
+    identity = device_bearer(request, authorization, allow_offline=True)
+    merchant_id = identity["merchant_id"]
+    now_ts = now()
+    with request.app.state.engine.begin() as conn:
+        results = process_callback_outbox(conn, now_ts)
+    return {"processed": len(results), "results": results}
 
 
 # ============================================================================

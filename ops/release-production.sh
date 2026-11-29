@@ -140,23 +140,61 @@ for k in "${components[@]}"; do
   changed+=("$k")
   echo "::notice::Updating service $k (${service[$k]}) to task definition ${revision[$k]}..."
   aws ecs update-service --cluster "$PROD_ECS_CLUSTER" --service "${service[$k]}" --task-definition "${revision[$k]}" >/dev/null
-  echo "::notice::Waiting for service $k (${service[$k]}) to become stable..."
-  aws ecs wait services-stable --cluster "$PROD_ECS_CLUSTER" --services "${service[$k]}"
-  echo "::notice::Service $k is stable. Checking task running states..."
-  aws ecs describe-services --cluster "$PROD_ECS_CLUSTER" --services "${service[$k]}" > "$work/$k.after.json"
-  jq -e --arg td "${revision[$k]}" '.services[0] | .taskDefinition==$td and .runningCount==.desiredCount and .deployments[0].rolloutState=="COMPLETED"' "$work/$k.after.json" >/dev/null
-  # Wait up to 60s for older draining tasks to stop so running tasks match the new revision
-  for attempt in {1..12}; do
-    mapfile -t tasks < <(aws ecs list-tasks --cluster "$PROD_ECS_CLUSTER" --service-name "${service[$k]}" --desired-status RUNNING --query 'taskArns[]' --output text | tr '\t' '\n')
-    if (( ${#tasks[@]} > 0 )); then
-      aws ecs describe-tasks --cluster "$PROD_ECS_CLUSTER" --tasks "${tasks[@]}" > "$work/$k.tasks.json"
-      if jq -e --arg td "${revision[$k]}" --arg name "${container[$k]}" --arg digest "${digest[$k]}" '(.failures|length)==0 and (.tasks|length)>0 and all(.tasks[]; .taskDefinitionArn==$td and .lastStatus=="RUNNING" and any(.containers[]; .name==$name and .imageDigest==$digest and .lastStatus=="RUNNING"))' "$work/$k.tasks.json" >/dev/null 2>&1; then
+  # Bounded rollout verification: PRIMARY deployment identity, rollout completion,
+  # desired/running task counts, container image digest, and task-level health.
+  stable=false
+  for attempt in $(seq 1 24); do
+    aws ecs describe-services --cluster "$PROD_ECS_CLUSTER" --services "${service[$k]}" > "$work/$k.after.json" || true
+    svc_ok=$(jq -e --arg td "${revision[$k]}" --arg name "${container[$k]}" --arg digest "${digest[$k]}" '
+      (.services|length)==1
+      and (.services[0].deployments|map(select(.status=="PRIMARY"))|length)==1
+      and (.services[0].deployments|map(select(.status=="PRIMARY"))[0].taskDefinition==$td)
+      and (.services[0].deployments|map(select(.status=="PRIMARY"))[0].rolloutState=="COMPLETED")
+      and .services[0].runningCount==.services[0].desiredCount
+    ' "$work/$k.after.json" 2>/dev/null || echo false)
+    if [[ "$svc_ok" == "true" ]]; then
+      task_ok=$(aws ecs list-tasks --cluster "$PROD_ECS_CLUSTER" --service-name "${service[$k]}" --desired-status RUNNING --query 'taskArns[]' --output text | tr '\t' '\n' | {
+        mapfile -t tarr
+        if (( ${#tarr[@]} > 0 )); then
+          aws ecs describe-tasks --cluster "$PROD_ECS_CLUSTER" --tasks "${tarr[@]}" > "$work/$k.tasks.json" 2>/dev/null || true
+          jq -e --arg td "${revision[$k]}" --arg name "${container[$k]}" --arg digest "${digest[$k]}" '
+            (.failures|length)==0
+            and (.tasks|length)>0
+            and all(.tasks[]; .taskDefinitionArn==$td and .lastStatus=="RUNNING" and any(.containers[]; .name==$name and .imageDigest==$digest and .lastStatus=="RUNNING"))
+          ' "$work/$k.tasks.json" >/dev/null 2>&1 && echo true || echo false
+        else
+          echo false
+        fi
+      })
+      if [[ "$task_ok" == "true" ]]; then
+        stable=true
         break
       fi
     fi
     sleep 5
   done
-  jq -e --arg td "${revision[$k]}" --arg name "${container[$k]}" --arg digest "${digest[$k]}" '(.failures|length)==0 and (.tasks|length)>0 and all(.tasks[]; .taskDefinitionArn==$td and .lastStatus=="RUNNING" and any(.containers[]; .name==$name and .imageDigest==$digest and .lastStatus=="RUNNING"))' "$work/$k.tasks.json" >/dev/null
+  if [[ "$stable" != "true" ]]; then
+    echo "::error::Service $k (${service[$k]}) did not reach stable state with task definition ${revision[$k]} within bounded polling window."
+    exit 1
+  fi
+  echo "::notice::Service $k (${service[$k]}) is stable at task definition ${revision[$k]}."
+  # Validate load balancer target health for services with target groups.
+  tg_arn=$(jq -er '.services[0].loadBalancers | if length == 1 then .[0].targetGroupArn else empty end' "$work/$k.after.json" 2>/dev/null || true)
+  if [[ -n "$tg_arn" ]]; then
+    tg_healthy=false
+    for attempt in $(seq 1 12); do
+      aws elbv2 describe-target-health --target-group-arn "$tg_arn" > "$work/$k.target-health.json" 2>/dev/null || true
+      tg_healthy=$(jq -e '(.TargetHealthDescriptions|length)>0 and all(.TargetHealthDescriptions[]; .TargetHealth.State=="healthy")' "$work/$k.target-health.json" 2>/dev/null || echo false)
+      if [[ "$tg_healthy" == "true" ]]; then
+        break
+      fi
+      sleep 5
+    done
+    if [[ "$tg_healthy" != "true" ]]; then
+      echo "::error::Load balancer target group $tg_arn for service $k (${service[$k]}) did not become healthy within bounded polling window."
+      exit 1
+    fi
+  fi
   printf '%s: %s\n' "$k" "${digest[$k]}" >> "$GITHUB_STEP_SUMMARY"
 done
 # Validate the load balancer's actual target groups; both backends must be healthy.

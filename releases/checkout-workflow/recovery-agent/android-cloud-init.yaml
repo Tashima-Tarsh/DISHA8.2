@@ -1,0 +1,224 @@
+#cloud-config
+# DISHA 8.2 — Cloud Android Runtime (EC2, ap-southeast-2)
+# Purpose: Host the Agentic Pay observer APK and cloud host agent on dedicated EC2.
+# Security: No public ADB, encrypted EBS, CloudWatch monitoring, IAM role for SSM.
+
+package_update: true
+package_upgrade: true
+
+packages:
+  - python3
+  - python3-pip
+  - openjdk-17-jdk
+  - android-sdk-platform-tools
+  - qemu-kvm
+  - libvirt-daemon-system
+  - virt-manager
+  - awscli
+  - amazon-cloudwatch-agent
+  - unzip
+  - curl
+  - wget
+
+write_files:
+  - path: /etc/agentic/env
+    content: |
+      AGENTIC_OWNER_TOKEN=${AGENTIC_OWNER_TOKEN}
+      AGENTIC_ACCOUNT_KEY=${AGENTIC_ACCOUNT_KEY}
+      AGENTIC_DATABASE_URL=${AGENTIC_DATABASE_URL}
+      AGENTIC_RECEIVING_UPI=${AGENTIC_RECEIVING_UPI}
+      AGENTIC_N8N_WEBHOOK=${AGENTIC_N8N_WEBHOOK}
+      AGENTIC_N8N_TOKEN=${AGENTIC_N8N_TOKEN}
+      ANDROID_DEVICE_ID=${ANDROID_DEVICE_ID}
+      ANDROID_TENANT_ID=${ANDROID_TENANT_ID}
+      ANDROID_API_KEY=${ANDROID_API_KEY}
+      SAAS_URL=${SAAS_URL}
+      MERCHANT_CALLBACK_URL=${MERCHANT_CALLBACK_URL}
+      AWS_DEFAULT_REGION=ap-southeast-2
+
+  - path: /opt/disha/rds-ca.pem
+    content: ${RDS_CA_PEM}
+    permissions: '0600'
+
+  - path: /opt/disha/android-host-agent.py
+    content: |
+      #!/usr/bin/env python3
+      """DISHA 8.2 Cloud Android Host Agent (Linux/EC2).
+
+      Replaces the Windows-only host_agent.py. Runs on EC2 with Android x86_64
+      via QEMU/KVM or Waydroid. Manages observer APK installation, enrollment,
+      heartbeat, and WebSocket bridge to the SaaS backend.
+      """
+      import asyncio
+      import hashlib
+      import json
+      import logging
+      import os
+      import secrets
+      import subprocess
+      import sys
+      import time
+      import urllib.request
+      import urllib.error
+
+      logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+      log = logging.getLogger("android_host")
+
+      ANDROID_HOME = os.getenv("ANDROID_HOME", "/opt/android-sdk")
+      ADB_PATH = os.path.join(ANDROID_HOME, "platform-tools", "adb")
+      EMULATOR_PATH = os.path.join(ANDROID_HOME, "emulator", "emulator")
+      AVD_NAME = os.getenv("AVD_NAME", "AgenticMobile0001")
+      SAAS_URL = os.getenv("SAAS_URL", "wss://agenticpay.thenitishkr.in")
+      API_KEY = os.getenv("ANDROID_API_KEY", "")
+      DEVICE_ID = os.getenv("ANDROID_DEVICE_ID", "AgenticMobile0001")
+      TENANT_ID = os.getenv("ANDROID_TENANT_ID", "shop-0001")
+      OBSERVER_APK = os.getenv("OBSERVER_APK", "/opt/disha/observer.apk")
+
+      def run(cmd, timeout=30):
+          try:
+              result = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+              return result.returncode, result.stdout, result.stderr
+          except subprocess.TimeoutExpired:
+              return -1, "", "timeout"
+
+      def adb_devices():
+          rc, out, err = run([ADB_PATH, "devices"])
+          return out
+
+      def is_device_online():
+          out = adb_devices()
+          return "device" in out and "offline" not in out.split("device")[0] if "device" in out else False
+
+      def wait_for_boot(timeout=300):
+          deadline = time.time() + timeout
+          while time.time() < deadline:
+              if is_device_online():
+                  rc, out, err = run([ADB_PATH, "shell", "getprop", "sys.boot_completed"])
+                  if out.strip() == "1":
+                      return True
+              time.sleep(5)
+          return False
+
+      def install_observer():
+          if not os.path.exists(OBSERVER_APK):
+              log.error("Observer APK not found at %s", OBSERVER_APK)
+              return False
+          rc, out, err = run([ADB_PATH, "install", "-r", OBSERVER_APK])
+          if rc == 0:
+              log.info("Observer APK installed successfully")
+              return True
+          log.error("Observer APK install failed: %s", err)
+          return False
+
+      def grant_notification_listener():
+          rc, out, err = run([
+              ADB_PATH, "shell", "cmd", "notification",
+              "allow", "com.agentic.pay.connectivitytest"
+          ])
+          return rc == 0
+
+      def send_heartbeat(device_id):
+          try:
+              payload = json.dumps({
+                  "device_id": device_id,
+                  "tenant_id": TENANT_ID,
+                  "timestamp": int(time.time() * 1000),
+                  "connected": is_device_online(),
+              }).encode()
+              req = urllib.request.Request(
+                  SAAS_URL.replace("wss://", "https://") + "/api/android/heartbeat",
+                  data=payload,
+                  headers={"Content-Type": "application/json",
+                           "Authorization": "Bearer " + (API_KEY or "")},
+                  method="POST",
+              )
+              with urllib.request.urlopen(req, timeout=10) as resp:
+                  return resp.status == 204
+          except Exception as e:
+              log.error("Heartbeat failed: %s", e)
+              return False
+
+      def main():
+          log.info("Starting DISHA Cloud Android Host Agent")
+          log.info("Device ID: %s, Tenant: %s", DEVICE_ID, TENANT_ID)
+
+          # Wait for Android boot
+          if not wait_for_boot():
+              log.error("Android failed to boot within timeout")
+              return 1
+
+          # Install observer APK
+          if not install_observer():
+              log.error("Observer APK installation failed")
+              return 1
+
+          # Grant Notification Listener permission
+          if not grant_notification_listener():
+              log.warning("Notification Listener permission not granted")
+
+          # Enroll with backend (pairing handled separately via API)
+          log.info("Android host agent ready")
+
+          # Heartbeat loop
+          while True:
+              send_heartbeat(DEVICE_ID)
+              time.sleep(30)
+
+      if __name__ == "__main__":
+          sys.exit(main())
+
+    permissions: '0755'
+
+  - path: /etc/systemd/system/disha-android-host.service
+    content: |
+      [Unit]
+      Description=DISHA Cloud Android Host Agent
+      After=network-online.target
+      Wants=network-online.target
+
+      [Service]
+      Type=simple
+      EnvironmentFile=/etc/agentic/env
+      ExecStart=/usr/bin/python3 /opt/disha/android-host-agent.py
+      Restart=always
+      RestartSec=10
+      User=root
+
+      [Install]
+      WantedBy=multi-user.target
+
+  - path: /opt/amazon-cloudwatch-agent/bin/config.json
+    content: |
+      {
+        "agent": {
+          "metrics_collection_interval": 60,
+          "region": "ap-southeast-2"
+        },
+        "metrics": {
+          "namespace": "DISHA/Android",
+          "metrics_collected": {
+            "CPU": true,
+            "Memory": true,
+            "Disk": true
+          }
+        },
+        "logs": {
+          "logs_collected": {
+            "files": {
+              "collect_list": [
+                {
+                  "file_path": "/var/log/disha-android.log",
+                  "log_group_name": "/disha/android",
+                  "log_stream_name": "{instance_id}"
+                }
+              ]
+            }
+          }
+        }
+      }
+
+runcmd:
+  - systemctl enable disha-android-host.service
+  - systemctl start disha-android-host.service
+  - systemctl enable amazon-cloudwatch-agent
+  - amazon-cloudwatch-agent-ctl -a fetch-config -m ec2 -s -c file:/opt/amazon-cloudwatch-agent/bin/config.json
