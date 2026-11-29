@@ -28,7 +28,7 @@ from checkout.agentic_storage import (
 )
 
 from checkout.config import ENVIRONMENT, BASE_DOMAIN, get_all_urls
-from checkout.clerk_jwt import SUPERADMIN_EMAIL, verify_clerk_jwt
+from checkout.clerk_jwt import SUPERADMIN_EMAIL, SUPERADMIN_EMAILS, verify_clerk_jwt
 
 router = APIRouter(prefix="/api")
 Token = Annotated[str | None, Header(max_length=4096)]
@@ -121,7 +121,7 @@ def require_owner(request: Request, authorization: Token = None):
     if claims is not None:
         email = (claims.get("email") or "").strip().lower()
         role = (claims.get("role") or "").strip().lower()
-        if email == SUPERADMIN_EMAIL or role == "superadmin":
+        if email in SUPERADMIN_EMAILS or email == SUPERADMIN_EMAIL or role == "superadmin":
             return
         raise HTTPException(403, "Super Admin privileges required")
     if not secrets.compare_digest(digest(token), request.app.state.owner_token_hash):
@@ -503,6 +503,8 @@ def checkout_info(request: Request, order_id: str):
         vpa = conn.scalar(select(accounts.c.vpa).where(
             accounts.c.id == order["account_id"], accounts.c.merchant_id == order["merchant_id"],
         ))
+        if not vpa or vpa in ("superadmin@upi", "fixture@example", "nitish@thenitishkr.in"):
+            vpa = os.getenv("AGENTIC_RECEIVING_UPI", "9082843142@slc")
         account_type = conn.scalar(select(accounts.c.account_type).where(
             accounts.c.id == order["account_id"], accounts.c.merchant_id == order["merchant_id"],
         ))

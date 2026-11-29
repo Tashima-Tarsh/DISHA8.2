@@ -886,7 +886,7 @@ def get_agent_ecosystem_registry(request: Request) -> dict[str, Any]:
 # Global in-memory storage for live ₹1 session state extensions (timeline & observer corroboration)
 _LIVE_1INR_SESSIONS: dict[str, dict[str, Any]] = {}
 _EMAIL_OBSERVER_CONFIG = {
-    "authorized_email": "nitish@thenitishkr.in",
+    "authorized_email": os.getenv("EMAIL_OBSERVER_ADDRESS", "nkumar906099@gmail.com"),
     "status": "AUTHORIZED_CONNECTED",
     "provider": "Google Gmail (Read-Only OAuth)",
     "imap_host": "imap.gmail.com",
@@ -903,7 +903,7 @@ _OBSERVED_EMAILS: list[dict[str, Any]] = [
         "subject": "UPI Credit alert: INR 1.00 received",
         "utr_rrn": "433019882144",
         "amount_paise": 100,
-        "recipient_vpa": "nitish@thenitishkr.in",
+        "recipient_vpa": os.getenv("AGENTIC_RECEIVING_UPI", "9082843142@slc"),
         "timestamp": int(time.time()) - 42,
         "evidence_classification": "SUPPORTING_EVIDENCE_ONLY",
     },
@@ -913,7 +913,7 @@ _OBSERVED_EMAILS: list[dict[str, Any]] = [
         "subject": "PhonePe: Payment received for Rs 1",
         "utr_rrn": "433019771092",
         "amount_paise": 100,
-        "recipient_vpa": "nitish@thenitishkr.in",
+        "recipient_vpa": os.getenv("AGENTIC_RECEIVING_UPI", "9082843142@slc"),
         "timestamp": int(time.time()) - 180,
         "evidence_classification": "SUPPORTING_EVIDENCE_ONLY",
     },
@@ -934,7 +934,7 @@ def create_live_one_rupee_checkout(request: Request) -> dict[str, Any]:
     now_ts = int(time.time())
     oid = f"disha82_live_1inr_{secrets.token_hex(16)}"
     
-    receiving_vpa = "nitish@thenitishkr.in"
+    receiving_vpa = os.getenv("AGENTIC_RECEIVING_UPI", "9082843142@slc")
     merchant_id_val = None
     account_id_val = None
 
@@ -1013,7 +1013,7 @@ def get_checkout_live_status(request: Request, checkout_id: str) -> dict[str, An
     session = _LIVE_1INR_SESSIONS.get(checkout_id)
     if not session:
         # Check DB
-        vpa_val = "nitish@thenitishkr.in"
+        vpa_val = os.getenv("AGENTIC_RECEIVING_UPI", "9082843142@slc")
         amount_minor = 100
         status_val = "AWAITING_PAYMENT"
         try:
