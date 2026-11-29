@@ -9,6 +9,10 @@ RUN mkdir -p /python-root/etc/apk /python-wrappers \
     && printf '%s\n' '#!/bin/sh' 'exec /usr/local/bin/python3 -m pip "$@"' > /python-wrappers/pip3 \
     && chmod 755 /python-wrappers/python3 /python-wrappers/pip3
 
+# Keep PostgreSQL TLS verification enabled in the final n8n image.
+RUN wget -O /rds-ca.pem https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem \
+    && chmod 644 /rds-ca.pem
+
 FROM docker.io/cloudflare/cloudflared:2026.11.2 AS tunnel
 FROM docker.io/library/caddy:2.10.2-alpine AS editor_proxy
 FROM docker.io/n8nio/n8n:2.48.7
@@ -18,10 +22,13 @@ COPY --from=editor_proxy /usr/bin/caddy /usr/local/bin/caddy
 COPY --from=python-base /python-root/usr /opt/python/usr
 COPY --from=python-base /python-root/lib /opt/python/lib
 COPY --from=python-base /python-wrappers/ /usr/local/bin/
-ENV PATH="/usr/local/bin:${PATH}"
+COPY --from=python-base /rds-ca.pem /opt/disha/rds-ca.pem
+ENV PATH="/usr/local/bin:${PATH}" \
+    NODE_EXTRA_CA_CERTS=/opt/disha/rds-ca.pem
 
 # Fail the build if the runtime is not usable by the existing non-root user.
-RUN python3 -c "import ssl, sqlite3, sys; print(sys.version)" && pip3 --version
+RUN python3 -c "import ssl, sqlite3, sys; print(sys.version)" && pip3 --version \
+    && node -e "if (!require('node:tls').getCACertificates('extra').length) throw new Error('RDS CA bundle was not loaded')"
 
 COPY --chown=node:node n8n/agentic-pay-dispatch.json n8n/bootstrap.mjs n8n/preflight.mjs n8n/editor-ingress.sh /opt/agentic-pay/
 RUN sed -i 's/\r$//' /opt/agentic-pay/editor-ingress.sh
