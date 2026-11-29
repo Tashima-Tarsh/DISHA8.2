@@ -1,0 +1,57 @@
+name: Preserve historical source references
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/archive-legacy.yml']
+permissions:
+  contents: write
+jobs:
+  archive:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Archive missing public references, not live deployment code
+        run: |
+          set -euo pipefail
+          if [[ -f archive/legacy-ci/README.md ]]; then exit 0; fi
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          git clone --no-checkout https://github.com/Tashima-Tarsh/checkout.git "$tmp/old"
+          ref=2f61703ddbbc39e20b706c790f298cd877c745f4
+          mkdir -p archive/legacy-ci
+          while IFS= read -r path; do
+            git -C "$tmp/old" show "$ref:$path" > "archive/legacy-ci/$(basename "$path").txt"
+          done < <(git -C "$tmp/old" ls-tree -r --name-only "$ref" .github/workflows)
+          for path in docs/vpa-routes-example.csv research/android-browser-uat/UAT-matrix.csv; do
+            git -C "$tmp/old" show "$ref:$path" > "releases/website/$path"
+          done
+          cat > releases/website/recovery-agent/.env.example <<'EOF'
+          # Template only. Store actual credentials in AWS Secrets Manager.
+          DATABASE_URL=
+          HOST=127.0.0.1
+          PORT=8000
+          SECRET_KEY=
+          ENCRYPTION_KEY=
+          ANDROID_HOME=/opt/android-sdk
+          ANDROID_SDK_ROOT=/opt/android-sdk
+          REDROID_ADB_HOST=
+          REDROID_ADB_PORT=5555
+          N8N_BASE_URL=
+          N8N_API_KEY=
+          DEFAULT_TENANT=
+          EOF
+          python - <<'PY'
+          import re
+          from pathlib import Path
+          pattern = rb"-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----|\b(?:AKIA|ASIA)[A-Z0-9]{16}\b|\bgh[pousr]_[A-Za-z0-9]{30,}\b|\bgithub_pat_[A-Za-z0-9_]{30,}\b|\bsk_live_[A-Za-z0-9]{20,}\b"
+          assert not any(re.search(pattern, p.read_bytes()) for p in Path("archive/legacy-ci").glob("*.txt")), "Possible credential: manual review required"
+          PY
+          printf '%s\n' '# Historical CI references only' 'These files are non-executable archives; do not restore obsolete deployment jobs. DISHA8.2 main is the canonical source.' > archive/legacy-ci/README.md
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add archive/legacy-ci releases/website/docs/vpa-routes-example.csv releases/website/research/android-browser-uat/UAT-matrix.csv
+          git add -f releases/website/recovery-agent/.env.example
+          git commit -m 'Preserve remaining historical CI references and safe templates'
+          git push origin HEAD:main
