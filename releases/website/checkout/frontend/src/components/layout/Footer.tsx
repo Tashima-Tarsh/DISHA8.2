@@ -117,7 +117,7 @@ export const Footer: React.FC = () => {
           <div className="text-center font-medium">
             Powered by{' '}
             <span className="font-extrabold text-[#262626]">
-              DishaNitish Technologies
+              DishaNitish Technologies Pvt Ltd.
             </span>
           </div>
 

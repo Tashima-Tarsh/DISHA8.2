@@ -128,7 +128,7 @@ export const VisionFooter: React.FC = () => {
             &copy; {new Date().getFullYear()} DISHA 8.2. All rights reserved.
           </div>
           <div className="font-semibold text-white/90 tracking-wide">
-            Powered by Disha Nitish Technologies
+            Powered by DishaNitish Technologies Pvt Ltd.
           </div>
         </div>
 
