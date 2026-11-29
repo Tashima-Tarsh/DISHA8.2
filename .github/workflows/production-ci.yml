@@ -1,6 +1,11 @@
 name: Production CI and controlled release
 on:
   workflow_dispatch:
+    inputs:
+      deploy:
+        description: 'Explicitly release this tested main commit to production'
+        type: boolean
+        default: false
   pull_request:
     branches: [main]
   push:
@@ -10,10 +15,13 @@ permissions:
 jobs:
   release-contract:
     runs-on: ubuntu-24.04
+    outputs:
+      should_release: ${{ steps.release-intent.outputs.enabled }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 0
       - name: Validate release script and local source contexts
         run: |
           bash -n ops/release-production.sh
@@ -22,7 +30,32 @@ jobs:
           test -f releases/agentic/Dockerfile.agentic
           test -s releases/website/checkout/frontend/package-lock.json
           test -s LICENSE && test -s NOTICE
+      - name: Determine whether this main commit changes deployed code
+        id: release-intent
+        env:
+          BEFORE: ${{ github.event.before }}
+          MANUAL_RELEASE: ${{ inputs.deploy }}
+          RELEASE_SWITCH: ${{ vars.PROD_RELEASE_ENABLED }}
+        run: |
+          set -euo pipefail
+          enabled=false
+          if [[ "$GITHUB_REPOSITORY" == Tashima-Tarsh/DISHA8.2 && "$GITHUB_REF" == refs/heads/main && "$RELEASE_SWITCH" != false ]]; then
+            if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$MANUAL_RELEASE" == true ]]; then
+              enabled=true
+            elif [[ "$GITHUB_EVENT_NAME" == push && "$BEFORE" =~ ^[0-9a-f]{40}$ ]] && git cat-file -e "$BEFORE^{commit}"; then
+              if git diff --quiet "$BEFORE" "$GITHUB_SHA" -- releases/checkout-workflow/ releases/agentic/ releases/website/checkout/frontend/; then
+                :
+              else
+                rc=$?
+                [[ "$rc" == 1 ]]
+                enabled=true
+              fi
+            fi
+          fi
+          echo "enabled=$enabled" >> "$GITHUB_OUTPUT"
+          echo "Production release requested: $enabled"
   checkout:
+    needs: release-contract
     runs-on: ubuntu-24.04
     defaults:
       run:
@@ -93,10 +126,10 @@ jobs:
             releases/checkout-workflow/browser-visibility-negative-control.json
           if-no-files-found: warn
       - name: Save tested image for production release
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.PROD_RELEASE_ENABLED == 'true'
+        if: needs.release-contract.outputs.should_release == 'true'
         run: docker save pdep-checkout:test | gzip -1 > "$RUNNER_TEMP/release-checkout.tar.gz"
       - uses: actions/upload-artifact@v4
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.PROD_RELEASE_ENABLED == 'true'
+        if: needs.release-contract.outputs.should_release == 'true'
         with:
           name: release-checkout
           path: ${{ runner.temp }}/release-checkout.tar.gz
@@ -107,6 +140,7 @@ jobs:
         run: docker inspect pdep >/dev/null 2>&1 && docker logs pdep || true
 
   agentic-pay:
+    needs: release-contract
     runs-on: ubuntu-24.04
     defaults:
       run:
@@ -174,10 +208,10 @@ jobs:
                   assert conn.scalar(select(func.count()).select_from(table)) == 0
           PY
       - name: Save tested image for production release
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.PROD_RELEASE_ENABLED == 'true'
+        if: needs.release-contract.outputs.should_release == 'true'
         run: docker save agentic-pay:ci | gzip -1 > "$RUNNER_TEMP/release-agentic.tar.gz"
       - uses: actions/upload-artifact@v4
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.PROD_RELEASE_ENABLED == 'true'
+        if: needs.release-contract.outputs.should_release == 'true'
         with:
           name: release-agentic
           path: ${{ runner.temp }}/release-agentic.tar.gz
@@ -187,6 +221,7 @@ jobs:
       - if: failure()
         run: docker logs agentic-pay || true
   n8n-queue:
+    needs: release-contract
     runs-on: ubuntu-24.04
     defaults:
       run:
@@ -201,10 +236,10 @@ jobs:
       - run: docker build -f Dockerfile.n8n -t agentic-n8n:ci .
       - run: docker build -f Dockerfile.agentic-redis -t agentic-redis:ci .
       - name: Save tested image for production release
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.PROD_RELEASE_ENABLED == 'true'
+        if: needs.release-contract.outputs.should_release == 'true'
         run: docker save agentic-n8n:ci | gzip -1 > "$RUNNER_TEMP/release-workflow.tar.gz"
       - uses: actions/upload-artifact@v4
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.PROD_RELEASE_ENABLED == 'true'
+        if: needs.release-contract.outputs.should_release == 'true'
         with:
           name: release-workflow
           path: ${{ runner.temp }}/release-workflow.tar.gz
@@ -298,11 +333,10 @@ jobs:
 
   release:
     name: Publish tested main commit to AWS production
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'Tashima-Tarsh/DISHA8.2' && vars.PROD_RELEASE_ENABLED == 'true'
+    if: needs.release-contract.outputs.should_release == 'true' && github.ref == 'refs/heads/main' && github.repository == 'Tashima-Tarsh/DISHA8.2'
     needs: [release-contract, checkout, agentic-pay, n8n-queue, n8n-regular, website, android-candidate-contract, android-candidate-apk]
     runs-on: ubuntu-24.04
     timeout-minutes: 60
-    environment: production
     concurrency:
       group: disha82-production
       cancel-in-progress: false
@@ -312,19 +346,18 @@ jobs:
     env:
       AWS_REGION: ap-southeast-2
       AWS_DEFAULT_REGION: ap-southeast-2
-      PROD_ROLE_ARN: ${{ vars.PROD_ROLE_ARN }}
-      PROD_AWS_ACCOUNT: ${{ vars.PROD_AWS_ACCOUNT }}
-      PROD_ECS_CLUSTER: ${{ vars.PROD_ECS_CLUSTER }}
-      PROD_CHECKOUT_SERVICE: ${{ vars.PROD_CHECKOUT_SERVICE }}
-      PROD_AGENTIC_SERVICE: ${{ vars.PROD_AGENTIC_SERVICE }}
-      PROD_WORKFLOW_SERVICE: ${{ vars.PROD_WORKFLOW_SERVICE }}
-      PROD_CHECKOUT_ECR: ${{ vars.PROD_CHECKOUT_ECR }}
-      PROD_AGENTIC_ECR: ${{ vars.PROD_AGENTIC_ECR }}
-      PROD_WORKFLOW_ECR: ${{ vars.PROD_WORKFLOW_ECR }}
-      PROD_WEBSITE_BUCKET: ${{ vars.PROD_WEBSITE_BUCKET }}
-      PROD_WEBSITE_DISTRIBUTION: ${{ vars.PROD_WEBSITE_DISTRIBUTION }}
-      PROD_CHECKOUT_HEALTH_URL: ${{ vars.PROD_CHECKOUT_HEALTH_URL }}
-      PROD_AGENTIC_HEALTH_URL: ${{ vars.PROD_AGENTIC_HEALTH_URL }}
+      PROD_ROLE_ARN: 'arn:aws:iam::602322433189:role/DISHA8-2-DISHA82-main-release'
+      PROD_AWS_ACCOUNT: '602322433189'
+      PROD_ECS_CLUSTER: 'DISHA8-2-Production-Backend-Cluster-G8B4v6zjvm0j'
+      PROD_CHECKOUT_SERVICE: 'DISHA8-2-Production-Backend-CheckoutService-OgGUsrGKLfYu'
+      PROD_AGENTIC_SERVICE: 'DISHA8-2-Production-Backend-AgenticService-sXR5mwPbiXHK'
+      PROD_WORKFLOW_SERVICE: 'DISHA8-2-Production-Backend-WorkflowService-VbXgGHCVXHGW'
+      PROD_CHECKOUT_ECR: 'disha8-2-production-runtime-checkoutimages-gdzr2zz3t59l'
+      PROD_AGENTIC_ECR: 'disha8-2-production-runtime-agenticimages-hiytu5whxw5y'
+      PROD_WORKFLOW_ECR: 'disha8-2-production-runtime-workflowimages-gqokue4ofdzl'
+      PROD_WEBSITE_BUCKET: 'disha8-2-official-website-602322433189'
+      PROD_WEBSITE_DISTRIBUTION: 'EU4MI1375P7CE'
+      PROD_AGENTIC_HEALTH_URL: 'https://superadmin.disha8-2.thenitishkr.in/healthz'
       PROD_WEBSITE_URL: https://disha8-2.thenitishkr.in
     steps:
       - uses: actions/checkout@v4
@@ -337,7 +370,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')" = "$GITHUB_SHA"
-          for key in PROD_ROLE_ARN PROD_AWS_ACCOUNT PROD_ECS_CLUSTER PROD_CHECKOUT_SERVICE PROD_AGENTIC_SERVICE PROD_WORKFLOW_SERVICE PROD_CHECKOUT_ECR PROD_AGENTIC_ECR PROD_WORKFLOW_ECR PROD_WEBSITE_BUCKET PROD_WEBSITE_DISTRIBUTION PROD_CHECKOUT_HEALTH_URL PROD_AGENTIC_HEALTH_URL; do
+          for key in PROD_ROLE_ARN PROD_AWS_ACCOUNT PROD_ECS_CLUSTER PROD_CHECKOUT_SERVICE PROD_AGENTIC_SERVICE PROD_WORKFLOW_SERVICE PROD_CHECKOUT_ECR PROD_AGENTIC_ECR PROD_WORKFLOW_ECR PROD_WEBSITE_BUCKET PROD_WEBSITE_DISTRIBUTION PROD_AGENTIC_HEALTH_URL; do
             test -n "${!key}" || { echo "::error::Missing production variable: $key"; exit 1; }
           done
       - uses: actions/download-artifact@v4
