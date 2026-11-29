@@ -7,11 +7,14 @@ import json
 import os
 import re
 import secrets
+import socket
+import ssl
 import time
 from datetime import datetime, timedelta, timezone
 from typing import Annotated, Literal
-from urllib.error import URLError
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from http.client import HTTPException as HTTPExceptionFromClient, HTTPSConnection
+from ipaddress import ip_address
+from urllib.parse import urlsplit
 
 from cryptography.fernet import Fernet
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
@@ -34,11 +37,6 @@ from checkout.agentic_storage import (
 from checkout.config import ENVIRONMENT, BASE_DOMAIN, get_all_urls
 
 router = APIRouter(prefix="/api")
-
-
-class NoRedirect(HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
 
 
 Token = Annotated[str | None, Header(max_length=256)]
@@ -1155,114 +1153,135 @@ def _device_settle_state(conn, order_id, state, observed_minor, ts, decision):
 
 CALLBACK_MAX_ATTEMPTS = 10
 CALLBACK_BASE_DELAY_SECONDS = 5
-CALLBACK_TIMEOUT_SECONDS = 10
+CALLBACK_TIMEOUT_SECONDS = 5
 
 
 def enqueue_callback(conn, order_id, merchant_id, callback_url, event_type, payload, now):
-    """Idempotently enqueue a merchant callback into the durable outbox.
-
-    Uses payload_hash as deduplication so the same event is never queued twice.
-    """
-    payload_bytes = json.dumps(payload, sort_keys=True).encode()
-    payload_hash = hashlib.sha256(payload_bytes).hexdigest()
+    # Serialize enqueues for this order on PostgreSQL, including legacy outbox rows.
+    order = conn.scalar(
+        select(orders.c.id).where(orders.c.id == order_id, orders.c.merchant_id == merchant_id)
+        .with_for_update()
+    )
+    if order is None:
+        raise ValueError("Callback order does not belong to the merchant")
     existing = conn.scalar(
         select(callback_outbox.c.id).where(
+            callback_outbox.c.merchant_id == merchant_id,
             callback_outbox.c.order_id == order_id,
             callback_outbox.c.event_type == event_type,
-            callback_outbox.c.payload_hash == payload_hash,
-            callback_outbox.c.delivered_at.is_not(None),
-        )
+        ).order_by(callback_outbox.c.created_at, callback_outbox.c.id).limit(1)
     )
     if existing is not None:
         return existing
-    callback_id = "cb_" + secrets.token_hex(24)
+    body = json.dumps({**payload, "event_type": event_type, "timestamp": now}, sort_keys=True)
+    callback_id = "cb_" + secrets.token_hex(22)
     conn.execute(callback_outbox.insert().values(
         id=callback_id, order_id=order_id, merchant_id=merchant_id,
-        callback_url=callback_url, event_type=event_type, payload_hash=payload_hash,
-        attempts=0, max_attempts=CALLBACK_MAX_ATTEMPTS,
-        next_retry_at=now, delivered_at=None, last_error=None,
-        created_at=now, dead_lettered_at=None,
+        callback_url=callback_url, event_type=event_type, payload_hash=digest(body),
+        payload_json=body, attempts=0, max_attempts=CALLBACK_MAX_ATTEMPTS,
+        next_retry_at=now, created_at=now,
     ))
     return callback_id
 
 
-def dispatch_callback(conn, callback_row, now):
-    """Attempt one callback delivery with bounded retries and dead-lettering.
+def callback_endpoint(url):
+    allowed = {item.strip() for item in os.getenv("AGENTIC_CALLBACK_ALLOWED_URLS", "").split(",")}
+    if not url or url not in allowed or any(ord(char) <= 32 or ord(char) >= 127 for char in url):
+        raise ValueError("Unapproved callback destination")
+    endpoint = urlsplit(url)
+    if (
+        endpoint.scheme != "https" or not endpoint.hostname or
+        endpoint.username is not None or endpoint.password is not None or
+        endpoint.port not in (None, 443) or endpoint.fragment or chr(92) in url
+    ):
+        raise ValueError("Callback destination must use HTTPS on port 443")
+    return endpoint
 
-    Returns True if delivered, False if retried, None if dead-lettered.
-    """
-    payload = {"order_id": callback_row["order_id"],
-               "event_type": callback_row["event_type"],
-               "timestamp": now}
+
+def send_callback(row, endpoint):
+    host = endpoint.hostname
+    addresses = [
+        ip_address(info[4][0])
+        for info in socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
+    ]
+    if not addresses or any(not addr.is_global or addr.is_multicast or addr.is_reserved
+                            for addr in addresses):
+        raise ValueError("Callback destination must resolve to public addresses")
+    target = endpoint.path or "/"
+    if endpoint.query:
+        target += "?" + endpoint.query
+    context = ssl.create_default_context()
+    connection = HTTPSConnection(host, timeout=CALLBACK_TIMEOUT_SECONDS, context=context)
     try:
-        req = Request(
-            callback_row["callback_url"],
-            data=json.dumps(payload).encode(),
-            headers={"Content-Type": "application/json",
-                     "X-Disha-Event": callback_row["event_type"],
-                     "X-Disha-Order": callback_row["order_id"]},
-            method="POST",
-        )
-        with build_opener(NoRedirect()).open(req, timeout=CALLBACK_TIMEOUT_SECONDS) as response:
-            body = response.read(4096)
-        conn.execute(
-            callback_outbox.update().where(callback_outbox.c.id == callback_row["id"])
-            .values(delivered_at=now, attempts=callback_row["attempts"] + 1,
-                    last_error=None)
-        )
-        event(conn, callback_row["merchant_id"], "CALLBACK_DELIVERED",
-              detail=callback_row["order_id"])
-        return True
-    except (OSError, URLError, ValueError) as e:
-        attempts = callback_row["attempts"] + 1
-        if attempts >= callback_row["max_attempts"]:
-            conn.execute(
-                callback_outbox.update().where(callback_outbox.c.id == callback_row["id"])
-                .values(dead_lettered_at=now, attempts=attempts,
-                        last_error=str(e)[:500])
-            )
-            event(conn, callback_row["merchant_id"], "CALLBACK_DEAD_LETTERED",
-                  detail=callback_row["order_id"])
-            return None
-        backoff = min(CALLBACK_BASE_DELAY_SECONDS * (2 ** (attempts - 1)), 300)
-        conn.execute(
-            callback_outbox.update().where(callback_outbox.c.id == callback_row["id"])
-            .values(attempts=attempts,
-                    next_retry_at=now + backoff,
-                    last_error=str(e)[:500])
-        )
-        event(conn, callback_row["merchant_id"], "CALLBACK_RETRY",
-              detail=callback_row["order_id"])
-        return False
+        # Pin the connection to the checked address while still validating the TLS hostname.
+        with socket.create_connection((str(addresses[0]), 443), CALLBACK_TIMEOUT_SECONDS) as peer:
+            connection.sock = context.wrap_socket(peer, server_hostname=host)
+            connection.request("POST", target, body=row["payload_json"].encode(), headers={
+                "Content-Type": "application/json",
+                "Idempotency-Key": row["id"],
+                "X-Disha-Event": row["event_type"],
+                "X-Disha-Order": row["order_id"],
+            })
+            with connection.getresponse() as response:
+                if not 200 <= response.status < 300:
+                    raise OSError("Callback endpoint did not acknowledge delivery")
+    finally:
+        connection.close()
 
 
-def process_callback_outbox(conn, now):
-    """Process all due callback outbox entries."""
-    due = conn.execute(
-        select(callback_outbox).where(
-            callback_outbox.c.delivered_at.is_(None),
-            callback_outbox.c.dead_lettered_at.is_(None),
-            callback_outbox.c.next_retry_at <= now,
-        ).order_by(callback_outbox.c.next_retry_at).limit(50)
-    ).mappings().all()
-    results = []
-    for row in due:
-        result = dispatch_callback(conn, row, now)
-        results.append({"id": row["id"], "order_id": row["order_id"],
-                        "result": result})
-    return results
+def dispatch_callback(conn, row, now):
+    attempts = row["attempts"] + 1
+    values = {"attempts": attempts, "last_error": None}
+    result = None
+    body = row["payload_json"]
+    try:
+        if body is None or digest(body) != row["payload_hash"]:
+            raise ValueError("Callback payload is unavailable")
+        send_callback(row, callback_endpoint(row["callback_url"]))
+    except ValueError:
+        values.update(dead_lettered_at=now, last_error="CALLBACK_PAYLOAD_OR_DESTINATION_REJECTED")
+        audit_event = "CALLBACK_DEAD_LETTERED"
+    except (OSError, HTTPExceptionFromClient):
+        if attempts >= row["max_attempts"]:
+            values.update(dead_lettered_at=now, last_error="CALLBACK_DELIVERY_FAILED")
+            audit_event = "CALLBACK_DEAD_LETTERED"
+        else:
+            backoff = min(CALLBACK_BASE_DELAY_SECONDS * 2 ** (attempts - 1), 300)
+            values.update(next_retry_at=now + backoff, last_error="CALLBACK_DELIVERY_FAILED")
+            audit_event = "CALLBACK_RETRY"
+            result = False
+    else:
+        values["delivered_at"] = now
+        audit_event = "CALLBACK_DELIVERED"
+        result = True
+    conn.execute(callback_outbox.update().where(callback_outbox.c.id == row["id"]).values(**values))
+    conn.execute(audit.insert().values(
+        merchant_id=row["merchant_id"], order_id=row["order_id"], event=audit_event, created=now,
+    ))
+    return result
 
 
-# Callback dispatch endpoint — manual trigger for outbox processing
 @router.post("/callback/dispatch", status_code=202)
 def dispatch_callbacks(request: Request, authorization: Token = None):
-    """Process pending merchant callbacks from the durable outbox."""
+    """Attempt the next due callback for the authenticated device's merchant."""
     identity = device_bearer(request, authorization, allow_offline=True)
-    merchant_id = identity["merchant_id"]
     now_ts = now()
     with request.app.state.engine.begin() as conn:
-        results = process_callback_outbox(conn, now_ts)
-    return {"processed": len(results), "results": results}
+        row = conn.execute(
+            select(callback_outbox).where(
+                callback_outbox.c.merchant_id == identity["merchant_id"],
+                callback_outbox.c.delivered_at.is_(None),
+                callback_outbox.c.dead_lettered_at.is_(None),
+                callback_outbox.c.next_retry_at <= now_ts,
+            ).order_by(callback_outbox.c.next_retry_at, callback_outbox.c.id)
+            .limit(1).with_for_update(skip_locked=True)
+        ).mappings().first()
+        if row is None:
+            return {"processed": 0, "results": []}
+        result = dispatch_callback(conn, row, now_ts)
+        return {"processed": 1, "results": [
+            {"id": row["id"], "order_id": row["order_id"], "result": result},
+        ]}
 
 
 # ============================================================================
