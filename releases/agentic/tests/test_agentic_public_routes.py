@@ -183,7 +183,8 @@ def test_shared_uat_amount_has_no_pool_exhaustion_and_cannot_consume_evidence(mo
     try:
         monkeypatch.setattr(app.state, "engine", engine, raising=False)
         monkeypatch.setattr(app.state, "owner_token_hash", "f"*64, raising=False)
-        monkeypatch.setenv("AGENTIC_LOGIN_MERCHANT_ID", merchant)
+        monkeypatch.delenv("AGENTIC_LOGIN_MERCHANT_ID", raising=False)
+        monkeypatch.setenv("AGENTIC_TEST_MERCHANT_ID", merchant)
         monkeypatch.setenv("AGENTIC_TEST_AUTO", "1")
         monkeypatch.delenv("AGENTIC_TEST_SHARED_AMOUNT", raising=False)
         monkeypatch.setenv("AGENTIC_TEST_AMOUNT_MINOR", "100")
