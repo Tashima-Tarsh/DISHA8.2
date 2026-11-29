@@ -455,6 +455,34 @@ def event_history(sid: str, request: Request, authorization: Authorization = Non
         return [dict(row) for row in connection.execute(query.order_by(events.c.created, events.c.kind)).mappings()]
 
 
+class TxnEvent(BaseModel):
+    event: Literal["browser_departed", "browser_returned", "copy_ok",
+                   "verification_requested", "verdict", "evidence_rejected"]
+    detail: str | None = Field(default=None, max_length=128)
+
+
+@app.post("/api/sessions/{sid}/txn-event", status_code=202)
+def txn_event(sid: str, b: TxnEvent, request: Request, authorization: Authorization = None):
+    """Record bounded, untrusted browser diagnostics, never financial evidence."""
+    with request.app.state.engine.begin() as connection:
+        row = auth(connection, sid, authorization)
+        require_active(row)
+        insert_once(connection, events, sid=sid, kind=f"TXN_EVENT:{b.event}",
+                    created=int(time.time()))
+        return {"ok": True, "event": b.event, "session_id": sid}
+
+
+@app.post("/api/sessions/{sid}/verify", status_code=202)
+def verify_payment(sid: str, request: Request, authorization: Authorization = None):
+    """Record a verification request without overwriting the evidence-derived state."""
+    with request.app.state.engine.begin() as connection:
+        row = auth(connection, sid, authorization)
+        require_active(row)
+        insert_once(connection, events, sid=sid, kind="VERIFICATION_REQUESTED",
+                    created=int(time.time()))
+        return view(row)
+
+
 @app.get("/healthz")
 def health(request: Request):
     with request.app.state.engine.connect() as connection:
