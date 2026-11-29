@@ -123,7 +123,7 @@ for k in "${components[@]}"; do
   pin="$registry/${repo[$k]}@${digest[$k]}"
   jq --arg name "${container[$k]}" --arg image "$pin" '
     . as $original | .taskDefinition |
-    .containerDefinitions |= map(if .name==$name then .image=$image else . end) |
+    .containerDefinitions |= map(if .name==$name then .image=$image | (if $name=="agentic" then .entryPoint=["python","-m","checkout.production_entrypoint"] | .command=[] else . end) else . end) |
     del(.taskDefinitionArn,.revision,.status,.requiresAttributes,.compatibilities,.registeredAt,.registeredBy,.deregisteredAt) |
     if ($original.tags // [] | length)>0 then .tags=$original.tags else . end
   ' "$work/$k.original.json" > "$work/$k.register.json"
@@ -148,6 +148,13 @@ for k in "${components[@]}"; do
       any(.services[].deployments[]; .taskDefinition==$td and .rolloutState=="FAILED")
     ' "$work/$k.after.json" >/dev/null; then
       echo "::error::ECS marked the deployment for $k as failed."
+      exit 1
+    fi
+    if jq -e --arg td "${revision[$k]}" '
+      (.failures|length)==0 and (.services|length)==1 and
+      (.services[0] | .taskDefinition!=$td and (.deployments|length)==1 and .deployments[0].rolloutState=="COMPLETED")
+    ' "$work/$k.after.json" >/dev/null; then
+      echo "::error::ECS rolled back $k before the expected revision became stable."
       exit 1
     fi
     if jq -e --arg td "${revision[$k]}" '
