@@ -848,3 +848,91 @@ def worker_dashboard(request: Request, authorization: Authorization = None):
             w["current_order_count"] = order_count
 
     return {"workers": stats, "count": len(stats), "merchant_id": merchant_id}
+
+
+# ============================================================================
+# Agentic Pay - Benchmark & Research Endpoints
+# ============================================================================
+
+from checkout.agentic_benchmark import run_benchmark
+
+
+class BenchmarkRequest(BaseModel):
+    upi_ids: list[str] = Field(min_items=15, max_items=15)
+    amount_paise: int = Field(default=4500, ge=100, le=100000000)
+
+
+@app.post("/api/benchmark/run")
+def run_benchmark_endpoint(
+    req: BenchmarkRequest,
+    request: Request,
+    authorization: Authorization = None,
+):
+    """Run the Agentic Pay benchmark suite for concurrent identical-amount payments."""
+    merchant_id = _merchant_auth(request, authorization)
+
+    import asyncio
+
+    runner = BenchmarkRunner(request.app.state.engine, merchant_id, request.headers.get("x-device-id", "bench_device"))
+    import asyncio as _asyncio
+    result = _asyncio.run(runner.run_all_benchmarks(req.upi_ids))
+    return result
+
+
+class OutgoingPaymentRequest(BaseModel):
+    beneficiary_vpa: str = Field(pattern=r"^[A-Za-z0-9_.-]{2,256}@[A-Za-z0-9_.-]{2,64}$")
+    amount_paise: int = Field(ge=100, le=100000000)
+    note: str | None = Field(default=None, max_length=100)
+
+
+@app.post("/api/payment/outgoing")
+def outgoing_payment(
+    req: OutgoingPaymentRequest,
+    request: Request,
+    authorization: Authorization = None,
+):
+    """Initiate an outgoing UPI payment from an authorized worker account."""
+    merchant_id = _merchant_auth(request, authorization)
+
+    with request.app.state.engine.begin() as conn:
+        # Verify the merchant has an account
+        account = conn.execute(
+            select(accounts).where(accounts.c.merchant_id == merchant_id)
+        ).mappings().first()
+        if not account:
+            raise HTTPException(404, "No authorized account for this merchant")
+
+        order_id = f"out_{secrets.token_hex(24)}"
+        now = int(time.time())
+
+        # Record outgoing payment intent
+        conn.execute(
+            upi_ledger.insert().values(
+                id=order_id,
+                upi_id=req.beneficiary_vpa,
+                merchant_id=merchant_id,
+                order_id=order_id,
+                amount_minor=req.amount_paise,
+                currency="INR",
+                direction="outgoing",
+                created=now,
+                status="PENDING",
+            )
+        )
+
+        return {
+            "payment_id": order_id,
+            "beneficiary_vpa": req.beneficiary_vpa,
+            "amount_paise": req.amount_paise,
+            "currency": "INR",
+            "status": "PENDING",
+            "created_at": now,
+            "note": req.note,
+        }
+
+
+@app.get("/agentic/dashboard", response_class=HTMLResponse)
+def agentic_dashboard_page():
+    """Agent monitoring dashboard - worker fleet overview."""
+    return (ROOT / "static" / "agentic" / "dashboard.html").read_text(encoding="utf-8")
+
