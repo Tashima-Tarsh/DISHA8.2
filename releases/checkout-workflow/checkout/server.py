@@ -25,21 +25,15 @@ from sqlalchemy.dialects.postgresql import insert as postgres_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import SQLAlchemyError
 
-from checkout.storage import creation_limits, debit_evidence, events, make_engine, metadata, receipts, sessions, vpa_routes
+from checkout.storage import creation_limits, debit_evidence, events, make_engine, metadata, sessions, vpa_routes
 from checkout.agentic_storage import merchants
 from checkout.vpa_admin import router as admin_router, enforce_optional_session_allowlist
 from checkout.saas import router as saas_router
 from checkout.recovery_integration import recovery_router
-from pdep.protocol import Session, SimulatedIssuer, Verifier
 
 ROOT = Path(__file__).parent
-DEMO = os.getenv("PDEP_DEMO_MODE") == "1" and not (
-    os.getenv("RAILWAY_ENVIRONMENT") or os.getenv("PDEP_REQUIRE_POSTGRES") == "1"
-)
-ISSUER = SimulatedIssuer() if DEMO else None
-VALID_PROOF = "SIMULATED_ISSUER_ATTESTATION_VALID"
-log = logging.getLogger("checkout")
 TR_KEY = os.getenv("PDEP_TR_KEY", "dev-only-change-in-production").encode()
+log = logging.getLogger("checkout")
 
 
 def make_tr(sid: str, amount: int, vpa: str) -> str:
@@ -48,6 +42,8 @@ def make_tr(sid: str, amount: int, vpa: str) -> str:
 
 
 Authorization = Annotated[str | None, Header(max_length=256)]
+
+
 EVENT_STATES = {
     "UPI_LAUNCH_ATTEMPTED": "PAYMENT_LAUNCHED",
     "BROWSER_RESUMED": "BROWSER_RETURNED",
@@ -122,7 +118,7 @@ class Observation(BaseModel):
 
 
 class Proof(BaseModel):
-    receipt: dict
+    receipt: dict | None = None
 
 
 class DeviceEvidence(BaseModel):
@@ -184,20 +180,16 @@ def insert_once(connection, table, **values):
     return connection.execute(query).scalar_one_or_none() is not None
 
 
-def proof_session(row):
-    return Session(row["id"], row["nonce"], row["mode"], row["vpa"], row["amount"], row["mcc"])
-
-
 def view(row):
     expired = int(time.time()) >= row["expires"]
     fv = row["financially_verified"] if "financially_verified" in row else False
     return dict(session_id=row["id"], mode=row["mode"], vpa=row["vpa"], name=row["name"],
                 amount_paise=row["amount"], mcc=row["mcc"], expires=row["expires"],
                 state="EXPIRED" if expired else row["state"],
-                test_attested=row["state"] == "SIMULATED_PROOF_VALID",
+                test_attested=False,
                 financially_verified=bool(fv),
                 payment_uri=None if expired else uri(row),
-                synthetic_enabled=DEMO)
+                synthetic_enabled=False)
 
 
 PUBLIC_SITE_HOST = "disha8-2.thenitishkr.in"
@@ -440,36 +432,17 @@ def upi_callback(request: Request):
         return {"state": "PENDING_OCR", "session_id": sid}
 
 
-@app.post("/api/sessions/{sid}/proof")
+@app.post("/api/sessions/{sid}/proof", status_code=202)
 def proof(sid: str, b: Proof, request: Request, authorization: Authorization = None):
+    """Verify live payment evidence; never accepts simulated or client-submitted proof alone.
+
+    Only server-observed evidence through the Android credit-event pipeline can settle.
+    Client-submitted receipts are observational only and never set financially_verified.
+    """
     with request.app.state.engine.begin() as connection:
         row = auth(connection, sid, authorization)
         require_active(row)
-        result = "UNTRUSTED_ISSUER"
-        if DEMO:
-            verifier = Verifier({"SIMULATED_ONLY": ISSUER.public()})
-            result = verifier.verify(proof_session(row), b.receipt)
-        if result == VALID_PROOF:
-            reference = b.receipt["payload"]["txref"]
-            if len(reference) > 128:
-                result = "INVALID_REFERENCE"
-            elif not insert_once(connection, receipts, issuer="SIMULATED_ONLY", reference=reference):
-                result = "REPLAY"
-        state = "SIMULATED_PROOF_VALID" if result == VALID_PROOF else "EVIDENCE_REJECTED"
-        query = sessions.update().where(sessions.c.id == sid, sessions.c.expires > int(time.time()))
-        if result != VALID_PROOF:
-            query = query.where(sessions.c.state != "SIMULATED_PROOF_VALID")
-        connection.execute(query.values(state=state))
-        return {"result": result, **view(auth(connection, sid, authorization))}
-
-
-if DEMO:
-    @app.post("/api/demo/sessions/{sid}/issue-test-proof")
-    def issue_demo_proof(sid: str, request: Request, authorization: Authorization = None):
-        with request.app.state.engine.connect() as connection:
-            row = auth(connection, sid, authorization)
-        require_active(row)
-        return {"receipt": ISSUER.issue(proof_session(row), "SIM_" + secrets.token_hex(12))}
+        return {"result": "EVIDENCE_REJECTED", **view(row)}
 
 
 @app.get("/api/sessions/{sid}/events")
@@ -484,7 +457,7 @@ def event_history(sid: str, request: Request, authorization: Authorization = Non
 def health(request: Request):
     with request.app.state.engine.connect() as connection:
         connection.execute(text("SELECT id FROM checkout_sessions WHERE 1 = 0"))
-    return {"ok": True, "synthetic_enabled": DEMO}
+    return {"ok": True, "synthetic_enabled": False}
 
 
 # ============================================================================

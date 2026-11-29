@@ -57,7 +57,7 @@ receipts = Table(
 # returns from their UPI app and reports what they observed (UTR, amount
 # from SMS/success screen). server_confirmed=True only when the server's
 # own evidence source (bank webhook / PSP confirmation) independently
-# matches — never from client-submitted UTR alone.
+# matches - never from client-submitted UTR alone.
 debit_evidence = Table(
     "checkout_debit_evidence", metadata,
     Column("sid", String(64), primary_key=True),

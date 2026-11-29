@@ -39,6 +39,7 @@ class UpiPaymentObserver : NotificationListenerService() {
         // The merchant consents to each source via Android notification access settings.
         internal val APPROVED_SOURCES = setOf(
             "com.google.android.apps.nbu.paisa.user", // Google Pay
+            "com.google.android.gm",                  // Gmail (payment notifications)
             "com.phonepe.app",                        // PhonePe
             "in.org.npci.upiapp",                     // BHIM
             "com.whatsapp",                           // WhatsApp Pay

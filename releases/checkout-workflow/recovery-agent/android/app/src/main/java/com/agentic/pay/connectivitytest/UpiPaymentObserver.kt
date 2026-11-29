@@ -40,6 +40,7 @@ class UpiPaymentObserver : NotificationListenerService() {
         internal val APPROVED_SOURCES = setOf(
             "com.phonepe.app",
             "com.google.android.apps.nbu.paisa.user", // Google Pay
+            "com.google.android.gm",                  // Gmail (payment notifications)
             "com.paytm.personalbanking",
             "com.amazon.mp",
             "com.bhimapp.upi",
