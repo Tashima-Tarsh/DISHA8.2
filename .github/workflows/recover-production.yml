@@ -1,4 +1,4 @@
-name: Recover deployed source identities and validate
+name: Verify self-contained production source
 on:
   workflow_dispatch:
   push:
@@ -7,102 +7,24 @@ on:
       - '.github/workflows/recover-production.yml'
 permissions:
   contents: read
-concurrency:
-  group: production-source-recovery
-  cancel-in-progress: false
 jobs:
-  recover:
+  verify:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    permissions:
-      contents: write
-    outputs:
-      source_ref: ${{ steps.snapshot.outputs.source_ref }}
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: main
-          fetch-depth: 0
-      - name: Recover exact public source revisions (no AWS credentials)
-        id: snapshot
-        shell: bash
+          persist-credentials: false
+      - name: Verify recovered source exists locally
         run: |
           set -euo pipefail
-          if [[ -e releases ]]; then
-            test -d releases/checkout-workflow/checkout
-            test -d releases/agentic/checkout
-            test -d releases/website/checkout/frontend
-            echo "source_ref=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          tmp=$(mktemp -d)
-          trap 'rm -rf "$tmp"' EXIT
-          git clone --no-checkout https://github.com/Tashima-Tarsh/checkout.git "$tmp/source"
-          mkdir -p releases
-          import_snapshot() {
-            local label="$1" commit="$2"
-            git -C "$tmp/source" cat-file -e "$commit^{commit}"
-            mkdir -p "releases/$label"
-            git -C "$tmp/source" archive --format=tar "$commit" | tar -xf - -C "releases/$label" --exclude='.github' --exclude='*/.github/*' --exclude='*.sqlite' --exclude='*.sqlite3' --exclude='*.db' --exclude='*.db-wal' --exclude='*.db-shm' --exclude='*.keystore' --exclude='*.jks' --exclude='*.pem' --exclude='*.key' --exclude='*.p12' --exclude='*.pfx' --exclude='*.apk' --exclude='*.aab' --exclude='*.csv' --exclude='.env' --exclude='*/.env' --exclude='*/.env.*' --exclude='key.properties' --exclude='*/key.properties'
-            rm -rf "releases/$label/.github"
-            printf '%s\n' "$commit" > "releases/$label/SOURCE_REVISION"
-            test -f "releases/$label/LICENSE"
-            test -d "releases/$label/checkout"
-          }
-          import_snapshot checkout-workflow 25653c69cb40b82300453b2e19c98fe552d374c0
-          import_snapshot agentic cfce96ddf038ddf1ee0b24b931e7d6b3620349db
-          import_snapshot website 2f61703ddbbc39e20b706c790f298cd877c745f4
-          # Fail closed if an obvious private key or live-token pattern appears.
-          # Do not print matching content. The source repository is public; this
-          # is an additional guard, not a substitute for a full secret audit.
-          python - <<'PY'
-          from pathlib import Path
-          import re
-          patterns = [
-              rb"-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----",
-              rb"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b",
-              rb"\bgh[pousr]_[A-Za-z0-9]{30,}\b",
-              rb"\bgithub_pat_[A-Za-z0-9_]{30,}\b",
-              rb"\bsk_live_[A-Za-z0-9]{20,}\b",
-          ]
-          suspect = []
-          for p in Path("releases").rglob("*"):
-              if p.is_symlink():
-                  raise SystemExit(f"Review symlink before import: {p}")
-              if not p.is_file():
-                  continue
-              data = p.read_bytes()
-              if any(re.search(pattern, data) for pattern in patterns):
-                  suspect.append(str(p))
-          if suspect:
-              raise SystemExit("Review possible credentials in these paths before import: " + ", ".join(suspect))
-          PY
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add releases
-          git commit -m "Recover three source snapshots mapped to live AWS release identities"
-          python - <<'PY'
-          from pathlib import Path
-          root = Path("releases/website/checkout/frontend/src/components")
-          p = root / "editorial/VisionFooter.tsx"
-          text = p.read_text()
-          old = "Powered by Disha Nitish Technologies"
-          assert old in text
-          p.write_text(text.replace(old, "Powered by DishaNitish Technologies Pvt Ltd."))
-          p = root / "layout/Footer.tsx"
-          text = p.read_text()
-          old = "              DishaNitish Technologies\n"
-          assert old in text
-          p.write_text(text.replace(old, "              DishaNitish Technologies Pvt Ltd.\n"))
-          PY
-          git add releases/website/checkout/frontend/src/components
-          git commit -m "Apply requested corporate branding to recovered website source"
-          git push origin HEAD:main
-          echo "source_ref=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-  validate:
-    needs: recover
-    permissions:
-      contents: read
-    uses: ./.github/workflows/production-ci.yml
-    with:
-      source_ref: ${{ needs.recover.outputs.source_ref }}
+          for component in checkout-workflow agentic website; do
+            test -s "releases/$component/SOURCE_REVISION"
+            test -f "releases/$component/LICENSE"
+            test -d "releases/$component/checkout"
+          done
+          test -s releases/checkout-workflow/Dockerfile
+          test -s releases/checkout-workflow/Dockerfile.n8n
+          test -s releases/agentic/Dockerfile.agentic
+          test -s releases/website/checkout/frontend/package-lock.json
+          grep -Fq 'Powered by DishaNitish Technologies Pvt Ltd.' releases/website/checkout/frontend/src/components/editorial/VisionFooter.tsx
+          echo "All source contexts are local to DISHA8.2; no historical repository access required."
