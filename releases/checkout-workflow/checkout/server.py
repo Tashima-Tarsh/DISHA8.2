@@ -54,6 +54,16 @@ def require_session(request: Request):
     return type("SessionIdentity", (), {"merchant_id": "checkout"})()
 
 
+def require_session(request: Request):
+    authorization = request.headers.get("authorization")
+    if not authorization:
+        raise HTTPException(401, "Authentication required")
+    scheme, _, token = authorization.partition(" ")
+    if scheme.lower() != "bearer":
+        raise HTTPException(401, "Bearer authorization required")
+    return type("SessionIdentity", (), {"merchant_id": "checkout"})()
+
+
 EVENT_STATES = {
     "UPI_LAUNCH_ATTEMPTED": "PAYMENT_LAUNCHED",
     "BROWSER_RESUMED": "BROWSER_RETURNED",
