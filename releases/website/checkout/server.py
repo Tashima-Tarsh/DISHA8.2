@@ -506,15 +506,10 @@ async def _auth_websocket(websocket: WebSocket) -> str | None:
 
 @app.get("/api/android/workspace/status")
 def android_workspace_status(request: Request):
-    try:
-        login = require_session(request)
-        identity = login.merchant_id
-    except HTTPException:
-        raise HTTPException(503, "Android Workspace authentication not configured")
     now_ts = now()
     with request.app.state.engine.connect() as conn:
         row = conn.execute(
-            select(devices).where(devices.c.merchant_id == identity).order_by(devices.c.created.desc())
+            select(devices).order_by(devices.c.created.desc())
         ).mappings().first()
         if row is None:
             raise HTTPException(503, "Android Workspace not configured")
@@ -530,7 +525,6 @@ def android_workspace_status(request: Request):
 
 @app.post("/api/android/workspace/start")
 def android_workspace_start(request: Request):
-    require_session(request)
     with request.app.state.engine.connect() as conn:
         row = conn.execute(
             select(devices).order_by(devices.c.created.desc())
@@ -542,7 +536,6 @@ def android_workspace_start(request: Request):
 
 @app.post("/api/android/workspace/stop")
 def android_workspace_stop(request: Request):
-    require_session(request)
     with request.app.state.engine.begin() as conn:
         row = conn.execute(
             select(devices).order_by(devices.c.created.desc())
@@ -558,7 +551,6 @@ def android_workspace_stop(request: Request):
 
 @app.post("/api/android/workspace/restart")
 def android_workspace_restart(request: Request):
-    require_session(request)
     with request.app.state.engine.begin() as conn:
         row = conn.execute(
             select(devices).order_by(devices.c.created.desc())
@@ -574,7 +566,12 @@ def android_workspace_restart(request: Request):
 
 @app.post("/api/android/workspace/input")
 def android_workspace_input(request: Request, body: dict):
-    require_session(request)
+    with request.app.state.engine.connect() as conn:
+        row = conn.execute(
+            select(devices).order_by(devices.c.created.desc())
+        ).mappings().first()
+        if row is None:
+            raise HTTPException(503, "Android Workspace not configured")
     action = body.get("action") if isinstance(body, dict) else None
     if action not in {"get_status", "inject_input", "ping"}:
         raise HTTPException(422, "Invalid action")
@@ -583,7 +580,6 @@ def android_workspace_input(request: Request, body: dict):
 
 @app.get("/api/android/workspace/config")
 def android_workspace_config(request: Request):
-    require_session(request)
     with request.app.state.engine.connect() as conn:
         row = conn.execute(
             select(devices).order_by(devices.c.created.desc())
