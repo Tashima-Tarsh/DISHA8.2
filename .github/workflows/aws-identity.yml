@@ -20,3 +20,14 @@ jobs:
             if (claims.repository !== 'Tashima-Tarsh/DISHA8.2' || claims.ref !== 'refs/heads/main') throw Error('Unexpected repository or ref');
             core.info('OIDC subject: ' + claims.sub);
             core.info('Repository identity verified; no token disclosed.');
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::602322433189:role/DISHA8-2-DISHA82-main-release
+          aws-region: ap-southeast-2
+          allowed-account-ids: '602322433189'
+      - name: Verify actual AWS production access (read-only)
+        run: |
+          set -euo pipefail
+          aws sts get-caller-identity --query Account --output text | grep -Fx 602322433189
+          aws ecs describe-services --cluster DISHA8-2-Production-Backend-Cluster-G8B4v6zjvm0j --services DISHA8-2-Production-Backend-CheckoutService-OgGUsrGKLfYu DISHA8-2-Production-Backend-AgenticService-sXR5mwPbiXHK DISHA8-2-Production-Backend-WorkflowService-VbXgGHCVXHGW --query 'services[].{name:serviceName,running:runningCount,status:status}' --output table
