@@ -125,11 +125,7 @@ def test_thousand_accounts_get_unique_logical_agents(api):
 
 
 def test_email_session_is_revocable_and_scoped(api, monkeypatch):
-    from checkout import agentic_login
-    from checkout.agentic_login import COOKIE, ORIGIN, PasswordLogin, configure
-
-    email = 'owner@example.test'
-    monkeypatch.setattr(agentic_login, 'EMAIL', email)
+    from checkout.agentic_login import COOKIE, EMAIL, ORIGIN, PasswordLogin, configure
 
     client, engine, _ = api
     first = merchant(client, "UAT Merchant")
@@ -143,7 +139,7 @@ def test_email_session_is_revocable_and_scoped(api, monkeypatch):
     agentic_app.app.state.password_login = configure(engine, "a" * 43)
     browser = TestClient(agentic_app.app, base_url=ORIGIN)
     origin = {"Origin": ORIGIN}
-    credentials = {"email": email, "password": password}
+    credentials = {"email": EMAIL, "password": password}
     assert browser.post("/api/auth/login", json=credentials).status_code == 403
     assert browser.post("/api/auth/login", headers=origin, json=dict(credentials, password="incorrect")).status_code == 401
     result = browser.post("/api/auth/login", headers=origin, json=credentials)
