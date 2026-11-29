@@ -75,7 +75,7 @@ export const Checkout: React.FC = () => {
       const emailResponse = await fetch(`${API_ORIGIN}/api/checkout/${encodeURIComponent(orderId)}/email-observation`).catch(() => null)
       if (emailResponse?.ok) {
         const observation = await emailResponse.json()
-        if (observation.event === 'EMAIL_CREDIT_OBSERVED' && observation.observed === true && observation.financially_verified === false) {
+        if (observation.event === 'EMAIL_CREDIT_OBSERVED' && observation.observed === true && observation.financially_verified === false && observation.order_id === orderId && typeof observation.rrn === 'string' && /^[0-9]{12}$/.test(observation.rrn)) {
           setEmailResult(observation)
           setStage('email-observed')
           return null
@@ -386,9 +386,8 @@ export const Checkout: React.FC = () => {
 
           {(stage === 'email-observed' || stage === 'email-pending') && (
             <motion.div key="email-result" className="rounded-3xl bg-[#FAF8F4] p-7 text-center shadow-xl space-y-4">
-              <h2 className="text-xl font-bold text-[#1C2120]">{stage === 'email-observed' ? 'Bank credit email observed' : 'Awaiting payment evidence'}</h2>
-              <p className="text-sm text-[#525B58]">Payment remains pending final settlement verification.</p>
-              {emailResult && <p className="text-sm text-[#1C2120]">{formatINR(emailResult.amount_minor)} · Bank RRN: {emailResult.rrn}</p>}
+              <h2 className="text-xl font-bold text-[#1C2120]">{stage === 'email-observed' ? 'Payment received' : 'Awaiting payment'}</h2>
+              {stage === 'email-observed' && emailResult && <p className="text-lg font-semibold tabular-nums text-[#1C2120]">RRN: {emailResult.rrn}</p>}
               <button onClick={() => navigate('/')} className="w-full py-3 rounded-xl bg-[#065F46] text-white">Return to DISHA 8.2</button>
             </motion.div>
           )}
