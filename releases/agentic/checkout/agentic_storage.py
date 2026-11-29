@@ -14,6 +14,7 @@ merchants = Table(
     Column("name", String(150), nullable=False),
     Column("token_hash", String(64), unique=True, nullable=False),
     Column("email", String(254), nullable=True),
+    Column("callback_url", String(1024), nullable=True),
 )
 subscriptions = Table(
     "ap_subscriptions", metadata,
