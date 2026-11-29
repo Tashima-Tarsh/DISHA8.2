@@ -7,7 +7,7 @@ umask 077
 [[ "$(aws sts get-caller-identity --query Account --output text)" == "$PROD_AWS_ACCOUNT" ]]
 registry="$PROD_AWS_ACCOUNT.dkr.ecr.$AWS_REGION.amazonaws.com"
 work=$(mktemp -d)
-components=(checkout agentic workflow)
+components=(agentic checkout workflow)
 declare -A service repo local_image container previous revision digest
 service[checkout]=$PROD_CHECKOUT_SERVICE
 service[agentic]=$PROD_AGENTIC_SERVICE

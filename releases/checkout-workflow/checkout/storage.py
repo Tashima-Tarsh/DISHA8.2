@@ -15,7 +15,8 @@ def database_url():
         return url
     if os.getenv("RAILWAY_ENVIRONMENT") or (os.getenv("PDEP_REQUIRE_POSTGRES") == "1" and os.getenv("DATABASE_URL")):
         raise RuntimeError("DATABASE_URL is required for deployment")
-    return URL.create("sqlite", database=os.getenv("PDEP_DB", "checkout-v2.sqlite3"))
+    db_path = os.getenv("PDEP_DB") or ("/tmp/checkout-v2.sqlite3" if os.name != "nt" else "checkout-v2.sqlite3")
+    return URL.create("sqlite", database=db_path)
 
 
 def make_engine():
