@@ -25,6 +25,7 @@ jobs:
       - name: Validate release script and local source contexts
         run: |
           bash -n ops/release-production.sh
+          bash -n ops/verify-production.sh
           test -f releases/checkout-workflow/Dockerfile
           test -f releases/checkout-workflow/Dockerfile.n8n
           test -f releases/agentic/Dockerfile.agentic
@@ -232,6 +233,17 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
+      - name: Authenticate Docker Hub when CI credentials are configured
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$DOCKERHUB_USERNAME" && -n "$DOCKERHUB_TOKEN" ]]; then
+            printf '%s' "$DOCKERHUB_TOKEN" | docker login --username "$DOCKERHUB_USERNAME" --password-stdin
+          else
+            echo "::notice::Docker Hub credentials not configured; public pull limits apply."
+          fi
       - run: bash n8n/test-dispatch.sh
       - run: docker build -f Dockerfile.n8n -t agentic-n8n:ci .
       - run: docker build -f Dockerfile.agentic-redis -t agentic-redis:ci .
@@ -257,6 +269,17 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
+      - name: Authenticate Docker Hub when CI credentials are configured
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$DOCKERHUB_USERNAME" && -n "$DOCKERHUB_TOKEN" ]]; then
+            printf '%s' "$DOCKERHUB_TOKEN" | docker login --username "$DOCKERHUB_USERNAME" --password-stdin
+          else
+            echo "::notice::Docker Hub credentials not configured; public pull limits apply."
+          fi
       - run: bash n8n/test-dispatch.sh regular
 
   website:
@@ -332,8 +355,8 @@ jobs:
           if-no-files-found: error
 
   release:
-    name: Publish tested main commit to AWS production
-    if: needs.release-contract.outputs.should_release == 'true' && github.ref == 'refs/heads/main' && github.repository == 'Tashima-Tarsh/DISHA8.2'
+    name: AWS production reconciliation (verify or release)
+    if: github.ref == 'refs/heads/main' && github.repository == 'Tashima-Tarsh/DISHA8.2' && github.event_name != 'pull_request'
     needs: [release-contract, checkout, agentic-pay, n8n-queue, n8n-regular, website, android-candidate-contract, android-candidate-apk]
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -374,10 +397,12 @@ jobs:
             test -n "${!key}" || { echo "::error::Missing production variable: $key"; exit 1; }
           done
       - uses: actions/download-artifact@v4
+        if: needs.release-contract.outputs.should_release == 'true'
         with:
           pattern: release-*
           path: release-artifacts
       - uses: actions/download-artifact@v4
+        if: needs.release-contract.outputs.should_release == 'true'
         with:
           name: recovered-website-build
           path: release-artifacts/website
@@ -387,6 +412,11 @@ jobs:
           aws-region: ap-southeast-2
           allowed-account-ids: ${{ env.PROD_AWS_ACCOUNT }}
       - name: Release tested artifacts and verify production
+        if: needs.release-contract.outputs.should_release == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash ops/release-production.sh
+
+      - name: Verify current production services without redeployment
+        if: needs.release-contract.outputs.should_release != 'true'
+        run: bash ops/verify-production.sh
