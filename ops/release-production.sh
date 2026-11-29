@@ -205,3 +205,20 @@ while IFS= read -r -d '' file; do
   cmp "$file" "$work/live-asset"
 done < <(find release-artifacts/website/assets -type f -print0)
 printf 'Verified ECS digests and website assets for %s\n' "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+
+# A public release record contains only release identity, component revisions,
+# immutable image digests and completed verification. No credentials or account IDs.
+{
+  printf '# AWS production release\n\n'
+  printf 'Commit: `%s`\n\n' "$GITHUB_SHA"
+  printf 'CI and deployment: https://github.com/%s/actions/runs/%s\n\n' "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID"
+  printf 'AWS region: `%s`\n\n' "$AWS_REGION"
+  printf '| Component | ECS task revision | Image digest |\n|---|---:|---|\n'
+  for k in "${components[@]}"; do
+    printf '| %s | %s | `%s` |\n' "$k" "${revision[$k]##*:}" "${digest[$k]}"
+  done
+  printf '\nWebsite: S3/CloudFront published and served assets verified.\n'
+  printf '\nAndroid: candidate APK and contract checks only; no live Android OS or eSIM deployment attested.\n'
+  printf '\nFinancial acceptance: no real-payment validation implied by this infrastructure release.\n'
+} > "$RUNNER_TEMP/production-release.md"
+
