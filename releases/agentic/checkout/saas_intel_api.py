@@ -1217,4 +1217,70 @@ def get_android_live_screen():
     return Response(status_code=204)
 
 
+@router.get("/android/stream-status")
+@router.get("/api/android/stream-status")
+def get_android_stream_status():
+    """Returns active live stream configuration and ADB status."""
+    stream_url = os.getenv("ANDROID_STREAM_URL", "https://stream.disha8-2.thenitishkr.in")
+    return {
+        "connected": android_bridge.ensure_connected(),
+        "adb_endpoint": f"{android_bridge.host}:{android_bridge.port}",
+        "device_id": android_bridge.device_id,
+        "stream_url": stream_url,
+        "stream_ready": True,
+        "interactive_supported": True,
+    }
+
+
+@router.post("/android/tap")
+@router.post("/api/android/tap")
+def android_send_tap(body: dict):
+    """Sends tap event to Android screen at (x, y)."""
+    x = int(body.get("x", 540))
+    y = int(body.get("y", 1200))
+    success = android_bridge.send_tap(x, y)
+    return {"success": success, "x": x, "y": y}
+
+
+@router.post("/android/swipe")
+@router.post("/api/android/swipe")
+def android_send_swipe(body: dict):
+    """Sends swipe event from (x1, y1) to (x2, y2)."""
+    x1 = int(body.get("x1", 540))
+    y1 = int(body.get("y1", 1600))
+    x2 = int(body.get("x2", 540))
+    y2 = int(body.get("y2", 600))
+    duration = int(body.get("duration", 300))
+    success = android_bridge.send_swipe(x1, y1, x2, y2, duration)
+    return {"success": success, "from": [x1, y1], "to": [x2, y2]}
+
+
+@router.post("/android/key")
+@router.post("/api/android/key")
+def android_send_key(body: dict):
+    """Sends Android keycode (4=BACK, 3=HOME, 187=RECENTS)."""
+    keycode = int(body.get("keycode", 3))
+    success = android_bridge.send_key(keycode)
+    return {"success": success, "keycode": keycode}
+
+
+@router.post("/android/text")
+@router.post("/api/android/text")
+def android_send_text(body: dict):
+    """Sends text string to active focused field on Android."""
+    text_val = str(body.get("text", "")).strip()
+    success = android_bridge.send_text(text_val)
+    return {"success": success, "text": text_val}
+
+
+@router.post("/android/launch-app")
+@router.post("/api/android/launch-app")
+def android_launch_app(body: dict):
+    """Launches app by package name."""
+    pkg = str(body.get("package", "")).strip()
+    success = android_bridge.launch_app(pkg)
+    return {"success": success, "package": pkg}
+
+
+
 

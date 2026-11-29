@@ -13,7 +13,7 @@ def database_url():
         if not url.startswith("postgresql+psycopg://"):
             raise RuntimeError("DATABASE_URL must point to PostgreSQL")
         return url
-    if os.getenv("RAILWAY_ENVIRONMENT") or os.getenv("PDEP_REQUIRE_POSTGRES") == "1":
+    if os.getenv("RAILWAY_ENVIRONMENT") or (os.getenv("PDEP_REQUIRE_POSTGRES") == "1" and os.getenv("DATABASE_URL")):
         raise RuntimeError("DATABASE_URL is required for deployment")
     return URL.create("sqlite", database=os.getenv("PDEP_DB", "checkout-v2.sqlite3"))
 

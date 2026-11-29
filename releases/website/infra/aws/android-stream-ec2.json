@@ -1,0 +1,174 @@
+{
+  "AWSTemplateFormatVersion": "2010-09-09",
+  "Description": "DISHA 8.2 Dedicated EC2 Instance with ReDroid Android 15 & ws-scrcpy Live Video Stream",
+  "Parameters": {
+    "FoundationStackName": {
+      "Type": "String",
+      "Default": "DISHA8-2-Production-Foundation",
+      "Description": "Name of the Foundation CloudFormation stack"
+    },
+    "InstanceType": {
+      "Type": "String",
+      "Default": "c5.xlarge",
+      "AllowedValues": [
+        "c5.xlarge",
+        "c5.2xlarge",
+        "c5.metal",
+        "c6i.metal",
+        "t3.xlarge"
+      ],
+      "Description": "EC2 Instance type for ReDroid container execution and low-latency WebRTC/ws-scrcpy streaming"
+    },
+    "StreamPort": {
+      "Type": "Number",
+      "Default": 8000,
+      "Description": "Port for ws-scrcpy web video stream"
+    },
+    "AdbPort": {
+      "Type": "Number",
+      "Default": 5555,
+      "Description": "TCP ADB port exposed internally for AgenticService"
+    }
+  },
+  "Resources": {
+    "StreamInstanceRole": {
+      "Type": "AWS::IAM::Role",
+      "Properties": {
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "Service": "ec2.amazonaws.com"
+              },
+              "Action": "sts:AssumeRole"
+            }
+          ]
+        },
+        "ManagedPolicyArns": [
+          "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
+        ]
+      }
+    },
+    "StreamInstanceProfile": {
+      "Type": "AWS::IAM::InstanceProfile",
+      "Properties": {
+        "Roles": [
+          {
+            "Ref": "StreamInstanceRole"
+          }
+        ]
+      }
+    },
+    "StreamSecurityGroup": {
+      "Type": "AWS::EC2::SecurityGroup",
+      "Properties": {
+        "GroupDescription": "Security group for DISHA 8.2 Android Stream EC2 instance",
+        "VpcId": {
+          "Fn::ImportValue": {
+            "Fn::Sub": "${FoundationStackName}-DishaVpc"
+          }
+        },
+        "SecurityGroupIngress": [
+          {
+            "IpProtocol": "tcp",
+            "FromPort": 8000,
+            "ToPort": 8000,
+            "CidrIp": "0.0.0.0/0",
+            "Description": "ws-scrcpy WebSocket / WebRTC live video streaming"
+          },
+          {
+            "IpProtocol": "tcp",
+            "FromPort": 5555,
+            "ToPort": 5555,
+            "CidrIp": "10.80.0.0/16",
+            "Description": "TCP ADB from internal VPC AgenticService"
+          }
+        ],
+        "Tags": [
+          {
+            "Key": "Name",
+            "Value": "disha8-2-android-stream-sg"
+          }
+        ]
+      }
+    },
+    "StreamInstance": {
+      "Type": "AWS::EC2::Instance",
+      "Properties": {
+        "InstanceType": {
+          "Ref": "InstanceType"
+        },
+        "IamInstanceProfile": {
+          "Ref": "StreamInstanceProfile"
+        },
+        "SecurityGroupIds": [
+          {
+            "Ref": "StreamSecurityGroup"
+          }
+        ],
+        "SubnetId": {
+          "Fn::ImportValue": {
+            "Fn::Sub": "${FoundationStackName}-PublicSubnetA"
+          }
+        },
+        "ImageId": "ami-04f77a04f293b9e76",
+        "BlockDeviceMappings": [
+          {
+            "DeviceName": "/dev/sda1",
+            "Ebs": {
+              "VolumeSize": 60,
+              "VolumeType": "gp3",
+              "Encrypted": true,
+              "DeleteOnTermination": true
+            }
+          }
+        ],
+        "UserData": {
+          "Fn::Base64": {
+            "Fn::Sub": "#!/bin/bash\nset -euxo pipefail\napt-get update\napt-get install -y docker.io adb linux-modules-extra-$(uname -r) || true\nmodprobe binder_linux devices=\"binder,hwbinder,vndbinder\" || true\nmodprobe ashmem_linux || true\nsystemctl enable --now docker\n# Start ReDroid Android 15 container\ndocker run -d --name redroid \\\n  --privileged \\\n  --pull always \\\n  -v /data:/data \\\n  -p 5555:5555 \\\n  redroid/redroid:15.0.0-latest \\\n  androidboot.redroid_width=1080 \\\n  androidboot.redroid_height=2400 \\\n  androidboot.redroid_dpi=420 \\\n  androidboot.redroid_fps=60 \\\n  androidboot.redroid_net_ndns=8.8.8.8 \\\n  androidboot.redroid_gpu_mode=guest\n# Wait for ADB socket\nsleep 10\nadb connect 127.0.0.1:5555 || true\n# Start ws-scrcpy streaming gateway\ndocker run -d --name ws-scrcpy \\\n  --network host \\\n  --restart always \\\n  ghcr.io/devicefarmer/ws-scrcpy:latest\n"
+          }
+        },
+        "Tags": [
+          {
+            "Key": "Name",
+            "Value": "disha8-2-android-stream-instance"
+          }
+        ]
+      }
+    }
+  },
+  "Outputs": {
+    "InstanceId": {
+      "Value": {
+        "Ref": "StreamInstance"
+      },
+      "Description": "EC2 Instance ID for ReDroid & ws-scrcpy live stream"
+    },
+    "PrivateIp": {
+      "Value": {
+        "Fn::GetAtt": [
+          "StreamInstance",
+          "PrivateIp"
+        ]
+      },
+      "Description": "Private IP for ADB bridging"
+    },
+    "PublicIp": {
+      "Value": {
+        "Fn::GetAtt": [
+          "StreamInstance",
+          "PublicIp"
+        ]
+      },
+      "Description": "Public IP for direct live video stream access"
+    },
+    "StreamUrl": {
+      "Value": {
+        "Fn::Sub": "http://${StreamInstance.PublicIp}:8000"
+      },
+      "Description": "ws-scrcpy live stream URL"
+    }
+  }
+}
