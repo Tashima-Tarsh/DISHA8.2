@@ -192,9 +192,11 @@ def portal():
 
 @app.get("/checkout/{order_id}/diagnostics")
 @app.get("/checkout/{order_id}")
-def checkout(order_id: str):
+def checkout(order_id: str, request: Request):
     if not ORDER_ID.fullmatch(order_id):
         raise HTTPException(404, "Order not found")
+    if request.url.hostname == "checkout.disha8-2.thenitishkr.in" and not request.url.path.endswith("/diagnostics"):
+        return RedirectResponse(f"https://disha8-2.thenitishkr.in/checkout/{order_id}", status_code=307)
     return FileResponse(ASSETS / "checkout.html")
 
 

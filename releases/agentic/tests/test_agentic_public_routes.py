@@ -261,3 +261,13 @@ def test_android_workspace_uses_existing_owner_portal_and_requires_session():
     assert response.headers["location"] == "/owner#androidworkspace"
     assert 'id="view-androidworkspace"' in client.get("/owner").text
     assert client.get("/api/android/workspace/status").status_code == 401
+
+
+def test_production_checkout_redirects_to_original_react_route():
+    client = TestClient(app, base_url="https://checkout.disha8-2.thenitishkr.in", follow_redirects=False)
+    oid = "a" * 48
+    response = client.get("/checkout/" + oid)
+    assert response.status_code == 307
+    assert response.headers["location"] == "https://disha8-2.thenitishkr.in/checkout/" + oid
+    assert client.get("/checkout/invalid").status_code == 404
+    assert client.get("/checkout/" + oid + "/diagnostics").status_code == 200

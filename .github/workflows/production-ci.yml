@@ -26,6 +26,7 @@ jobs:
         run: |
           bash -n ops/release-production.sh
           bash -n ops/verify-production.sh
+          node ops/test-website-routing.cjs
           bash -n vcloud/build/build-disha.sh
           bash vcloud/build/build-disha.sh test
           test -f releases/checkout-workflow/Dockerfile

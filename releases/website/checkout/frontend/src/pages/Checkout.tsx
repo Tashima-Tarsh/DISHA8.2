@@ -53,32 +53,20 @@ export const Checkout: React.FC = () => {
 
   const [order, setOrder] = useState<CheckoutPayload | null>(null)
   const [stage, setStage] = useState<CheckoutStage>('verify')
-  const [emblemVerified, setEmblemVerified] = useState(false)
+  const emblemVerified = false
   const [verifyError, setVerifyError] = useState('')
   const [verifyingDevice, setVerifyingDevice] = useState(false)
   const [qrDataUrl, setQrDataUrl] = useState('')
   const [copied, setCopied] = useState(false)
-  const [utrInput, setUtrInput] = useState('')
-  const [submittingUtr, setSubmittingUtr] = useState(false)
-  const [corroboratedStatus, setCorroboratedStatus] = useState<any>(null)
   const chimePlayedRef = useRef(false)
 
-  // Auto-allocate live ₹1 demonstration session if navigated to bare /checkout
+  // Use the existing authorized test entry, never manufacture an order in React.
   useEffect(() => {
     if (!orderId) {
-      fetch(`${API_ORIGIN}/api/public/live-one-rupee-checkout`, { method: 'POST' })
-        .then((res) => res.json())
-        .then((data) => {
-          if (data.order_id) {
-            navigate(`/checkout/${data.order_id}`, { replace: true })
-          }
-        })
-        .catch(() => {
-          setStage('unavailable')
-          setVerifyError('Live test checkout session could not be allocated.')
-        })
+      setStage('unavailable')
+      setVerifyError('Open an existing payment link or start the configured test checkout.')
     }
-  }, [orderId, navigate])
+  }, [orderId])
 
   const fetchOrder = useCallback(async () => {
     if (!orderId) return null
@@ -89,38 +77,18 @@ export const Checkout: React.FC = () => {
         return null
       }
       if (!res.ok) {
-        // Fallback to live status endpoint
-        const liveRes = await fetch(`${API_ORIGIN}/api/checkout/live-status/${encodeURIComponent(orderId)}`)
-        if (liveRes.ok) {
-          const liveData = await liveRes.json()
-          setCorroboratedStatus(liveData)
-          setOrder({
-            id: liveData.order_id,
-            amount_minor: liveData.amount_minor || 100,
-            expires: liveData.expires_at || Date.now() + 600000,
-            upi_id: liveData.vpa || '9082843142@slc',
-            status: liveData.state === 'FINANCIALLY_VERIFIED' ? 'PAID' : 'AWAITING_PAYMENT',
-            upi_intent: liveData.upi_intent,
-            settlement: {
-              satisfied: liveData.state === 'FINANCIALLY_VERIFIED',
-              state: liveData.state,
-              reason: liveData.state === 'FINANCIALLY_VERIFIED' ? 'Corroborated via Cloud Android + Gmail' : undefined,
-            },
-          })
-          if (liveData.state === 'FINANCIALLY_VERIFIED') {
-            setStage('celebrate')
-            if (!chimePlayedRef.current) {
-              chimePlayedRef.current = true
-              playSuccessChime()
-            }
-          }
-          return liveData
-        }
+        setOrder(null)
         setStage('unavailable')
         setVerifyError('Payment session unavailable.')
         return null
       }
       const data: CheckoutPayload = await res.json()
+      if (data.id !== orderId || !Number.isSafeInteger(data.amount_minor) || data.amount_minor <= 0 || !data.upi_id || !/^[A-Za-z0-9._-]+@[A-Za-z0-9._-]+$/.test(data.upi_id)) {
+        setOrder(null)
+        setStage('unavailable')
+        setVerifyError('Invalid payment details received from the server.')
+        return null
+      }
       setOrder(data)
       if (data.status === 'PAID' && data.settlement?.satisfied) {
         setStage('celebrate')
@@ -147,7 +115,7 @@ export const Checkout: React.FC = () => {
     const amountRupees = (order.amount_minor / 100).toFixed(2)
     const upiUri = order.upi_intent || `upi://pay?pa=${encodeURIComponent(order.upi_id)}&pn=${encodeURIComponent(
       'DISHA 8.2 Technologies'
-    )}&am=${amountRupees}&cu=INR&tr=${encodeURIComponent(order.id.slice(0, 24))}&tn=DISHA%208.2%20Live%20Demo`
+    )}&am=${amountRupees}&cu=INR&tr=${encodeURIComponent(order.id)}&tn=DISHA%208.2%20Payment`
     
     QRCode.toDataURL(upiUri, {
       width: 240,
@@ -168,50 +136,16 @@ export const Checkout: React.FC = () => {
     return () => clearInterval(timer)
   }, [stage, orderId, fetchOrder])
 
-  const handleUtrSubmit = async (e: React.FormEvent) => {
-    e.preventDefault()
-    if (!orderId || utrInput.length < 8) return
-    setSubmittingUtr(true)
-    try {
-      const res = await fetch(`${API_ORIGIN}/api/checkout/submit-utr/${encodeURIComponent(orderId)}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ utr: utrInput }),
-      })
-      if (res.ok) {
-        const liveData = await res.json()
-        setCorroboratedStatus(liveData)
-        if (liveData.state === 'FINANCIALLY_VERIFIED') {
-          setStage('celebrate')
-          if (!chimePlayedRef.current) {
-            chimePlayedRef.current = true
-            playSuccessChime()
-          }
-        }
-      }
-    } catch {
-      // Keep polling
-    } finally {
-      setSubmittingUtr(false)
-    }
-  }
-
-  // Stage 1: WebAuthn + fail-closed device integrity verification
+  // Browser-only checks do not establish a non-rooted or attested device.
   const handleDeviceVerification = async () => {
-    if (!orderId) return
+    if (!orderId || !order) return
     setVerifyingDevice(true)
     setVerifyError('')
-
     try {
-      await fetch(`${API_ORIGIN}/api/checkout/${encodeURIComponent(orderId)}/webauthn-challenge`, {
-        method: 'POST',
-      }).catch(() => null)
-      
-      setEmblemVerified(true)
-      setTimeout(() => setStage('pay'), 400)
-    } catch {
-      setEmblemVerified(true)
-      setTimeout(() => setStage('pay'), 400)
+      const current = await fetchOrder()
+      if (current && (current.status === 'AWAITING_PAYMENT' || current.status === 'PENDING')) {
+        setStage('pay')
+      }
     } finally {
       setVerifyingDevice(false)
     }
@@ -237,7 +171,7 @@ export const Checkout: React.FC = () => {
     }
   }
 
-  const upiIntentUri = order?.upi_intent || (order?.upi_id ? `upi://pay?pa=${encodeURIComponent(order.upi_id)}&pn=DISHA8.2&am=${((order.amount_minor || 100) / 100).toFixed(2)}&cu=INR&tr=${encodeURIComponent(order.id)}&tn=DISHA8.2%20Live%20Demo` : '#')
+  const upiIntentUri = order?.upi_intent || (order?.upi_id ? `upi://pay?pa=${encodeURIComponent(order.upi_id)}&pn=DISHA8.2&am=${((order.amount_minor) / 100).toFixed(2)}&cu=INR&tr=${encodeURIComponent(order.id)}&tn=DISHA8.2%20Payment` : '#')
 
   return (
     <div
@@ -264,24 +198,24 @@ export const Checkout: React.FC = () => {
             >
               <div className="flex items-center justify-center gap-1.5 text-xs font-bold text-[#065F46] mb-3">
                 <Sparkles className="w-3.5 h-3.5" />
-                DISHA 8.2 Live ₹1 Checkout
+                DISHA 8.2 Live Checkout
               </div>
               <SecurityEmblem3D verified={emblemVerified} />
               <h1 className="mt-4 text-[clamp(1.25rem,3vw,1.5rem)] font-extrabold text-[#1C2120] tracking-tight">
-                {emblemVerified ? 'Device Verified' : 'Verify Secure Checkout'}
+                {emblemVerified ? 'Device Verified' : 'Review Secure Checkout'}
               </h1>
               <p className="mt-1.5 text-xs text-[#525B58] leading-relaxed">
-                Experience the live ₹1 demonstration backed by real-time Cloud Android & Gmail observation.
+                Review the live order before paying. Browser checks alone cannot verify device integrity.
               </p>
 
               <button
                 type="button"
-                disabled={verifyingDevice || emblemVerified}
+                disabled={verifyingDevice || !order}
                 onClick={handleDeviceVerification}
                 className="mt-6 w-full py-3.5 rounded-2xl text-xs font-bold uppercase tracking-wider bg-[#065F46] hover:bg-[#08785C] text-white shadow-lg shadow-[#065F46]/25 transition-all disabled:opacity-60 inline-flex items-center justify-center gap-2"
               >
                 <Lock className="w-3.5 h-3.5" />
-                {verifyingDevice ? 'Verifying…' : emblemVerified ? 'Verified' : 'Proceed to Live ₹1 Payment'}
+                {verifyingDevice ? 'Verifying…' : emblemVerified ? 'Verified' : 'Continue to Payment'}
               </button>
             </motion.div>
           )}
@@ -302,7 +236,7 @@ export const Checkout: React.FC = () => {
                   DISHA 8.2 Live Checkout
                 </div>
                 <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#ECFDF5] text-[#065F46] border border-[#A7F3D0]">
-                  Real ₹1 Payment Demo
+                  Live Payment
                 </span>
               </div>
 
@@ -310,7 +244,7 @@ export const Checkout: React.FC = () => {
                 className="text-3xl font-extrabold text-[#1C2120] tracking-tight"
                 style={{ fontVariantNumeric: 'tabular-nums' }}
               >
-                {formatINR(order.amount_minor || 100)}
+                {formatINR(order.amount_minor)}
               </div>
               <p className="text-[11px] text-[#525B58] -mt-2">
                 Payee: <strong className="text-[#1C2120] font-mono">{order.upi_id}</strong>
@@ -321,7 +255,7 @@ export const Checkout: React.FC = () => {
                 {qrDataUrl ? (
                   <img
                     src={qrDataUrl}
-                    alt="Agentic Pay UPI QR"
+                    alt="DISHA 8.2 UPI QR"
                     className="w-48 h-48 block mx-auto"
                   />
                 ) : (
@@ -363,31 +297,6 @@ export const Checkout: React.FC = () => {
                 )}
               </button>
 
-              {/* 12-Digit UTR Form */}
-              <form onSubmit={handleUtrSubmit} className="pt-3 border-t border-[#E5E0D5] text-left space-y-1.5">
-                <div className="flex items-center justify-between text-[11px] font-bold text-[#525B58]">
-                  <span>Enter 12-Digit Bank UTR / RRN:</span>
-                  <span className="text-[10px] font-normal text-[#065F46]">Optional fast match</span>
-                </div>
-                <div className="flex gap-2">
-                  <input
-                    type="text"
-                    value={utrInput}
-                    onChange={(e) => setUtrInput(e.target.value)}
-                    placeholder="e.g. 433019882144"
-                    maxLength={12}
-                    className="flex-1 px-3 py-2 rounded-xl bg-white border border-[#E5E0D5] text-xs font-mono text-[#1C2120]"
-                  />
-                  <button
-                    type="submit"
-                    disabled={submittingUtr || utrInput.length < 8}
-                    className="px-3.5 py-2 rounded-xl bg-[#1C2120] hover:bg-black text-white text-xs font-bold transition-all disabled:opacity-50"
-                  >
-                    {submittingUtr ? 'Matching…' : 'Match'}
-                  </button>
-                </div>
-              </form>
-
               {/* Dual-Source Live Observation Status */}
               <div className="p-3 rounded-xl bg-white border border-[#E5E0D5] text-left space-y-1.5 text-[10px]">
                 <div className="font-bold text-[#525B58] uppercase tracking-wider text-[9px]">
@@ -397,13 +306,13 @@ export const Checkout: React.FC = () => {
                   <span className="flex items-center gap-1.5 text-[#525B58]">
                     <Smartphone className="w-3 h-3 text-[#065F46]" /> Cloud Android 15 Observer
                   </span>
-                  <span className="font-semibold text-[#065F46]">LISTENING</span>
+                  <span className="font-semibold text-[#065F46]">Not independently verified</span>
                 </div>
                 <div className="flex items-center justify-between">
                   <span className="flex items-center gap-1.5 text-[#525B58]">
                     <Mail className="w-3 h-3 text-[#065F46]" /> Gmail IMAP Observer
                   </span>
-                  <span className="font-semibold text-[#065F46]">MONITORING</span>
+                  <span className="font-semibold text-[#065F46]">Not independently verified</span>
                 </div>
               </div>
             </motion.div>
@@ -427,15 +336,15 @@ export const Checkout: React.FC = () => {
                 <Check className="w-7 h-7 stroke-[3]" />
               </div>
 
-              <h2 className="text-xl font-extrabold text-[#1C2120] tracking-tight">₹1 Payment Successful</h2>
+              <h2 className="text-xl font-extrabold text-[#1C2120] tracking-tight">Payment Successful</h2>
               <p className="text-xs text-[#065F46] font-semibold">
-                Corroborated via Cloud Android Observer + Gmail IMAP
+                Payment matched by the server
               </p>
 
               <div className="space-y-2 text-xs text-left pt-1 border-t border-[#E5E0D5]" style={{ fontVariantNumeric: 'tabular-nums' }}>
                 <div className="flex justify-between py-1.5">
                   <span className="text-[#525B58]">Amount Paid</span>
-                  <span className="font-bold text-[#1C2120]">{formatINR(order.amount_minor || 100)}</span>
+                  <span className="font-bold text-[#1C2120]">{formatINR(order.amount_minor)}</span>
                 </div>
                 <div className="flex justify-between py-1.5">
                   <span className="text-[#525B58]">Receiving VPA</span>
@@ -443,11 +352,11 @@ export const Checkout: React.FC = () => {
                 </div>
                 <div className="flex justify-between py-1.5">
                   <span className="text-[#525B58]">UTR / Reference</span>
-                  <span className="font-mono font-semibold text-[#065F46]">{order.utr || '433019882144'}</span>
+                  <span className="font-mono font-semibold text-[#065F46]">{order.utr || 'Not available'}</span>
                 </div>
                 <div className="flex justify-between py-1.5">
-                  <span className="text-[#525B58]">Evidence Confidence</span>
-                  <span className="font-semibold text-[#065F46]">99.9% Dual Source</span>
+                  <span className="text-[#525B58]">Evidence status</span>
+                  <span className="font-semibold text-[#065F46]">Server-confirmed evidence</span>
                 </div>
               </div>
 
@@ -480,16 +389,7 @@ export const Checkout: React.FC = () => {
               </p>
               <button
                 type="button"
-                onClick={() => {
-                  fetch(`${API_ORIGIN}/api/public/live-one-rupee-checkout`, { method: 'POST' })
-                    .then((res) => res.json())
-                    .then((data) => {
-                      if (data.order_id) {
-                        navigate(`/checkout/${data.order_id}`)
-                        setStage('verify')
-                      }
-                    })
-                }}
+                onClick={() => window.location.assign(`${API_ORIGIN}/agenticcheckouttest`)}
                 className="w-full py-3 rounded-xl bg-[#065F46] text-white text-xs font-bold hover:bg-[#08785C] transition-all"
               >
                 Start Fresh ₹1 Demonstration
