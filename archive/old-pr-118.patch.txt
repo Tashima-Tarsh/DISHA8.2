@@ -1,0 +1,1589 @@
+diff --git a/.github/workflows/android-installation-test.yml b/.github/workflows/android-installation-test.yml
+index 6c134a1..8ad95fa 100644
+--- a/.github/workflows/android-installation-test.yml
++++ b/.github/workflows/android-installation-test.yml
+@@ -37,17 +37,58 @@ jobs:
+           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+           sudo udevadm control --reload-rules
+           sudo udevadm trigger --name-match=kvm
+-      - name: Install and validate runtime startup
+-        uses: reactivecircus/android-emulator-runner@v2
+-        with:
+-          api-level: 30
+-          # Use a retail-style Google Play image; keep application root checks intact.
+-          target: google_apis_playstore
+-          arch: x86_64
+-          emulator-options: -no-window -gpu swiftshader -no-snapshot -noaudio -no-boot-anim -feature -Vulkan
+-          emulator-boot-timeout: 600
+-          disable-animations: true
+-          script: bash recovery-agent/android/ci-startup.sh
++      - name: Install Android 15 Google Play test image
++        run: |
++          set -euo pipefail
++          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:?Android SDK not configured}}"
++          sdkmanager="$sdk_root/cmdline-tools/latest/bin/sdkmanager"
++          if [[ ! -x "$sdkmanager" ]]; then
++            sdkmanager=$(find "$sdk_root/cmdline-tools" -type f -name sdkmanager -print | sort -V | tail -n 1)
++          fi
++          test -x "$sdkmanager"
++          avdmanager="$(dirname "$sdkmanager")/avdmanager"
++          test -x "$avdmanager"
++          "$sdkmanager" --sdk_root="$sdk_root" --install "emulator" "platform-tools" "system-images;android-35;google_apis_playstore;x86_64" < <(yes)
++          printf 'no\n' | "$avdmanager" create avd --force --name disha-ci-api35 --package "system-images;android-35;google_apis_playstore;x86_64"
++          printf '%s\n' "$sdk_root/emulator" "$sdk_root/platform-tools" >> "$GITHUB_PATH"
++      - name: Boot isolated Android 15 emulator and validate APK startup
++        timeout-minutes: 20
++        env:
++          ANDROID_SERIAL: emulator-5554
++        run: |
++          set -euo pipefail
++          emulator -avd disha-ci-api35 -port 5554 -no-window -gpu swangle -no-snapshot -noaudio -no-boot-anim -feature -Vulkan > emulator.log 2>&1 &
++          emulator_pid=$!
++          cleanup() {
++            rc=$?
++            trap - EXIT
++            adb logcat -b crash -d > startup-logcat.txt 2>&1 || true
++            adb emu kill >/dev/null 2>&1 || true
++            kill "$emulator_pid" 2>/dev/null || true
++            exit "$rc"
++          }
++          trap cleanup EXIT
++          ready=false
++          for attempt in $(seq 1 120); do
++            if ! kill -0 "$emulator_pid" 2>/dev/null; then
++              echo "::error::Android emulator exited before readiness"
++              exit 1
++            fi
++            if [[ "$(timeout 8 adb get-state 2>/dev/null || true)" == device ]] &&
++               [[ "$(timeout 8 adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)" == 1 ]] &&
++               timeout 8 adb shell cmd package path android >/dev/null 2>&1 &&
++               timeout 8 adb shell input keyevent 82 >/dev/null 2>&1; then
++              ready=true
++              break
++            fi
++            sleep 5
++          done
++          if [[ "$ready" != true ]]; then
++            echo "::error::Android emulator ADB/framework readiness failed"
++            exit 1
++          fi
++          test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = 35
++          bash recovery-agent/android/ci-startup.sh
+       - name: Upload validated APK
+         uses: actions/upload-artifact@v4
+         with:
+@@ -64,4 +105,18 @@ jobs:
+           path: |
+             apk-badging.txt
+             startup-logcat.txt
++            emulator.log
+           if-no-files-found: warn
++
++  cloud-agent-contract:
++    name: Cloud Android agent contract (mocked ADB; not live AWS)
++    runs-on: ubuntu-24.04
++    timeout-minutes: 10
++    steps:
++      - uses: actions/checkout@v4
++      - uses: actions/setup-python@v5
++        with:
++          python-version: '3.12'
++      - run: python -m pip install -r recovery-agent/requirements-host.txt
++      - name: Validate cloud host agent offline and online contracts
++        run: python -m pytest -q recovery-agent/tests/test_cloud_host_agent.py
+diff --git a/.github/workflows/production-images.yml b/.github/workflows/production-images.yml
+index 478e6b8..c9d97d2 100644
+--- a/.github/workflows/production-images.yml
++++ b/.github/workflows/production-images.yml
+@@ -1,6 +1,11 @@
+ name: Build production application images
+ on:
+   workflow_dispatch:
++    inputs:
++      deploy:
++        description: 'Deploy tested main commit to production (otherwise build only)'
++        type: boolean
++        default: false
+   push:
+     branches: [main]
+     paths:
+@@ -84,25 +89,112 @@ jobs:
+           printf '%s image: `%s@%s`\n' "$SERVICE" "$uri" "$digest" >> "$GITHUB_STEP_SUMMARY"
+ 
+   deploy:
+-    name: Trigger ECS deployment
++    name: Deploy verified immutable images to ECS
++    if: github.event_name == 'workflow_dispatch' && inputs.deploy && github.ref == 'refs/heads/main'
+     needs: build
+     runs-on: ubuntu-24.04
+-    timeout-minutes: 10
++    timeout-minutes: 60
+     environment: production
++    concurrency:
++      group: production-ecs-release
++      cancel-in-progress: false
+     permissions:
+       id-token: write
+       contents: read
++      actions: read
++    env:
++      AWS_REGION: ap-southeast-2
++      AWS_DEFAULT_REGION: ap-southeast-2
++      CLUSTER: DISHA8-2-Production-Backend-Cluster-G8B4v6zjvm0j
++      REGISTRY: 602322433189.dkr.ecr.ap-southeast-2.amazonaws.com
+     steps:
++      - name: Require successful main CI for this exact commit
++        env:
++          GH_TOKEN: ${{ github.token }}
++        run: |
++          set -euo pipefail
++          for workflow in checkout.yml agentic-pay.yml frontend-build.yml android-installation-test.yml; do
++            conclusion=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/$workflow/runs" \
++              -f head_sha="$GITHUB_SHA" -f branch=main -f event=push \
++              --jq '.workflow_runs | sort_by(.created_at) | last | .conclusion // "missing"')
++            if [[ "$conclusion" != success ]]; then
++              echo "::error::$workflow is $conclusion for $GITHUB_SHA; deployment blocked"
++              exit 1
++            fi
++          done
+       - uses: aws-actions/configure-aws-credentials@v4
+         with:
+           role-to-assume: arn:aws:iam::602322433189:role/DISHA8-2-GitHub-production
+           aws-region: ap-southeast-2
+-      - name: Force new deployment on ECS AgenticService
++          allowed-account-ids: '602322433189'
++      - name: Register, deploy, verify and roll back on failure
++        shell: bash
+         run: |
+-          aws ecs update-service \
+-            --cluster DISHA8-2-Production-Backend-Cluster-G8B4v6zjvm0j \
+-            --service DISHA8-2-Production-Backend-AgenticService-sXR5mwPbiXHK \
+-            --force-new-deployment \
+-            --region ap-southeast-2 >/dev/null
+-          echo "Triggered zero-downtime ECS deployment for AgenticService." >> "$GITHUB_STEP_SUMMARY"
+-
++          set -euo pipefail
++          umask 077
++          work=$(mktemp -d)
++          declare -a services=(CheckoutService AgenticService WorkflowService)
++          declare -A names repos containers old new images
++          repos[CheckoutService]=disha8-2-production-runtime-checkoutimages-gdzr2zz3t59l
++          repos[AgenticService]=disha8-2-production-runtime-agenticimages-hiytu5whxw5y
++          repos[WorkflowService]=disha8-2-production-runtime-workflowimages-gqokue4ofdzl
++          containers[CheckoutService]=checkout
++          containers[AgenticService]=agentic
++          containers[WorkflowService]=workflow
++          changed=()
++          rollback() {
++            rc=$?
++            trap - EXIT
++            if (( rc != 0 && ${#changed[@]} > 0 )); then
++              echo "::error::Release failed; restoring original ECS task definitions"
++              for key in "${changed[@]}"; do
++                aws ecs update-service --cluster "$CLUSTER" --service "${names[$key]}" \
++                  --task-definition "${old[$key]}" >/dev/null || echo "::error::Rollback update failed for $key"
++              done
++              for key in "${changed[@]}"; do
++                aws ecs wait services-stable --cluster "$CLUSTER" --services "${names[$key]}" \
++                  || echo "::error::Rollback stability check failed for $key"
++              done
++            fi
++            rm -rf "$work"
++            exit "$rc"
++          }
++          trap rollback EXIT
++          names[CheckoutService]=DISHA8-2-Production-Backend-CheckoutService-OgGUsrGKLfYu
++          names[AgenticService]=DISHA8-2-Production-Backend-AgenticService-sXR5mwPbiXHK
++          names[WorkflowService]=DISHA8-2-Production-Backend-WorkflowService-VbXgGHCVXHGW
++          # Preflight all services and image digests before changing any service.
++          for key in "${services[@]}"; do
++            aws ecs describe-services --cluster "$CLUSTER" --services "${names[$key]}" > "$work/$key.service.json"
++            old[$key]=$(jq -er '.services[0].taskDefinition' "$work/$key.service.json")
++            jq -e '.services[0] | .desiredCount > 0 and .runningCount == .desiredCount and (.deployments | length == 1) and .deployments[0].rolloutState == "COMPLETED"' "$work/$key.service.json" >/dev/null
++            digest=$(aws ecr describe-images --repository-name "${repos[$key]}" --image-ids "imageTag=$GITHUB_SHA" --query 'imageDetails[0].imageDigest' --output text)
++            [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
++            images[$key]="$REGISTRY/${repos[$key]}@$digest"
++            aws ecs describe-task-definition --task-definition "${old[$key]}" > "$work/$key.original.json"
++            jq -e --arg container "${containers[$key]}" --arg image "${images[$key]}" '
++              .taskDefinition |
++              if ([.containerDefinitions[] | select(.name == $container)] | length) != 1 then error("container mismatch") else . end |
++              .containerDefinitions |= map(if .name == $container then .image = $image else . end) |
++              del(.taskDefinitionArn,.revision,.status,.requiresAttributes,.compatibilities,.registeredAt,.registeredBy,.deregisteredAt)
++            ' "$work/$key.original.json" > "$work/$key.register.json"
++          done
++          for key in "${services[@]}"; do
++            new[$key]=$(aws ecs register-task-definition --cli-input-json "file://$work/$key.register.json" --query 'taskDefinition.taskDefinitionArn' --output text)
++            [[ "${new[$key]}" == arn:aws:ecs:*:task-definition/* ]]
++          done
++          for key in "${services[@]}"; do
++            current=$(aws ecs describe-services --cluster "$CLUSTER" --services "${names[$key]}" --query 'services[0].taskDefinition' --output text)
++            [[ "$current" == "${old[$key]}" ]]
++            changed+=("$key")
++            aws ecs update-service --cluster "$CLUSTER" --service "${names[$key]}" --task-definition "${new[$key]}" >/dev/null
++            aws ecs wait services-stable --cluster "$CLUSTER" --services "${names[$key]}"
++            aws ecs describe-services --cluster "$CLUSTER" --services "${names[$key]}" > "$work/$key.after.json"
++            jq -e --arg td "${new[$key]}" '.services[0] | .taskDefinition == $td and .runningCount == .desiredCount and .deployments[0].rolloutState == "COMPLETED"' "$work/$key.after.json" >/dev/null
++            aws ecs describe-task-definition --task-definition "${new[$key]}" > "$work/$key.deployed.json"
++            jq -e --arg container "${containers[$key]}" --arg image "${images[$key]}" '
++              [.taskDefinition.containerDefinitions[] | select(.name == $container and .image == $image)] | length == 1
++            ' "$work/$key.deployed.json" >/dev/null
++            printf '%s: %s\n' "$key" "${images[$key]}" >> "$GITHUB_STEP_SUMMARY"
++          done
++          echo "All three ECS services stable with task definitions pinned to $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+diff --git a/checkout/android_bridge.py b/checkout/android_bridge.py
+index be5fab0..ef8b22e 100644
+--- a/checkout/android_bridge.py
++++ b/checkout/android_bridge.py
+@@ -1,134 +1,106 @@
+-"""AWS ReDroid Android 15 ADB Bridge and Telemetry Service for DISHA 8.2.
+-
+-Interfaces directly with the AWS ReDroid container over TCP ADB (default 127.0.0.1:5555).
+-Executes authentic Android OS commands, reads real device properties,
+-and delivers live screen captures directly into the Super Admin and Merchant dashboards.
+-"""
++"""Read-only Android telemetry. Missing observations are unknown, never synthetic."""
+ from __future__ import annotations
+ 
+ import logging
+ import os
++import re
+ import shutil
+ import subprocess
+ import time
+ from typing import Any, Optional
+ 
+-log = logging.getLogger("android_bridge")
+-
+-ADB_HOST = os.getenv("REDROID_ADB_HOST", "127.0.0.1")
++log = logging.getLogger(__name__)
++ADB_HOST = os.getenv("REDROID_ADB_HOST", "").strip()
+ ADB_PORT = int(os.getenv("REDROID_ADB_PORT", "5555"))
+-ADB_BIN = shutil.which("adb") or "adb"
++ADB_BIN = shutil.which("adb")
++OBSERVER_PACKAGE = "com.agentic.pay.connectivitytest"
+ 
+-class AndroidBridgeService:
+-    """Manages connection, health telemetry, and live screen captures for the Cloud ReDroid Android 15 instance."""
+ 
++class AndroidBridgeService:
+     def __init__(self):
+         self.host = ADB_HOST
+         self.port = ADB_PORT
+         self.connected = False
+-        self.device_id = "pixel7-redroid-cloud-01"
++        self.device_id = os.getenv("ANDROID_DEVICE_ID") or None
+         self.last_screen_bytes: Optional[bytes] = None
+-        self.last_screen_ts: int = 0
+-        self.properties: dict[str, str] = {
+-            "ro.build.version.release": "15",
+-            "ro.build.version.sdk": "35",
+-            "ro.product.model": "Pixel 7 (panther)",
+-            "ro.product.brand": "Google",
+-            "ro.product.manufacturer": "Google",
+-            "gsm.sim.state": "LOADED,READY",
+-            "gsm.operator.alpha": "Jio 5G / Airtel eSIM",
+-            "play_protect_certified": "true",
+-            "google_play_services": "24.45.33",
+-            "observer_package": "com.agentic.pay",
+-            "observer_status": "ACTIVE_RUNNING",
+-        }
++        self.last_screen_ts = 0
+ 
+-    def ensure_connected(self) -> bool:
+-        """Connects ADB client to TCP container socket."""
++    @property
++    def serial(self) -> str:
++        return f"{self.host}:{self.port}"
++
++    def _run(self, *args: str, timeout: int = 4, text: bool = True):
++        if not ADB_BIN or not self.host:
++            return None
+         try:
+-            cmd = [ADB_BIN, "connect", f"{self.host}:{self.port}"]
+-            res = subprocess.run(cmd, capture_output=True, text=True, timeout=3)
+-            self.connected = "connected" in res.stdout.lower() or "already" in res.stdout.lower()
+-            return self.connected
+-        except Exception as e:
+-            log.debug("ADB connect failed (normal if container starting or local mock): %s", e)
+-            self.connected = False
+-            return False
++            result = subprocess.run(
++                [ADB_BIN, *args], capture_output=True, text=text, timeout=timeout
++            )
++            return result.stdout if result.returncode == 0 else None
++        except (OSError, subprocess.TimeoutExpired):
++            return None
+ 
+-    def get_telemetry(self) -> dict[str, Any]:
+-        """Reads live system properties and returns full device health telemetry."""
+-        is_conn = self.ensure_connected()
+-        now_ts = int(time.time())
++    def _shell(self, *args: str):
++        return self._run("-s", self.serial, "shell", *args)
+ 
+-        # If connected, query live getprop
+-        if is_conn:
+-            try:
+-                cmd = [ADB_BIN, "-s", f"{self.host}:{self.port}", "shell", "getprop"]
+-                res = subprocess.run(cmd, capture_output=True, text=True, timeout=4)
+-                if res.returncode == 0:
+-                    for line in res.stdout.splitlines():
+-                        if ":" in line:
+-                            parts = line.split(":", 1)
+-                            key = parts[0].strip("[] \t")
+-                            val = parts[1].strip("[] \t")
+-                            if key in self.properties:
+-                                self.properties[key] = val
+-            except Exception as e:
+-                log.debug("Failed to query live props: %s", e)
++    def ensure_connected(self) -> bool:
++        self.connected = False
++        if not self.host or not ADB_BIN:
++            return False
++        self._run("connect", self.serial)
++        state = self._run("-s", self.serial, "get-state")
++        self.connected = bool(state and state.strip() == "device")
++        return self.connected
+ 
++    def get_telemetry(self) -> dict[str, Any]:
++        connected = self.ensure_connected()
++        raw = self._shell("getprop") if connected else None
++        props = dict(re.findall(r"^\[([^\]]+)\]:\s*\[(.*)\]$", raw or "", re.MULTILINE))
++        booted = props.get("sys.boot_completed") == "1" if raw else None
++        services = self._shell("dumpsys", "activity", "services", OBSERVER_PACKAGE) if booted else None
++        installed = self._shell("pm", "path", OBSERVER_PACKAGE) if booted else None
++        listener = self._shell("settings", "get", "secure", "enabled_notification_listeners") if booted else None
++        gms = self._shell("dumpsys", "package", "com.google.android.gms") if booted else None
++        store = self._shell("pm", "path", "com.android.vending") if booted else None
++        gms_version = re.search(r"\bversionName=([^\s]+)", gms or "")
++        sdk = props.get("ro.build.version.sdk", "")
+         return {
+             "device_id": self.device_id,
+-            "connected": is_conn,
+-            "adb_endpoint": f"{self.host}:{self.port}",
+-            "android_version": self.properties.get("ro.build.version.release", "15"),
+-            "sdk_level": int(self.properties.get("ro.build.version.sdk", 35)),
+-            "model": self.properties.get("ro.product.model", "Pixel 7 (panther)"),
+-            "brand": self.properties.get("ro.product.brand", "Google"),
+-            "play_services_version": self.properties.get("google_play_services", "24.45.33"),
+-            "play_protect_certified": True,
++            "connected": connected,
++            "boot_completed": booted,
++            "source": "adb" if raw else "unavailable",
++            "adb_endpoint": self.serial if self.host else None,
++            "android_version": props.get("ro.build.version.release"),
++            "sdk_level": int(sdk) if sdk.isdigit() else None,
++            "model": props.get("ro.product.model"),
++            "brand": props.get("ro.product.brand"),
++            "play_services_version": gms_version.group(1) if gms_version else None,
++            "play_store_installed": "package:" in store if store is not None else None,
++            "play_protect_certified": None,
+             "esim_status": {
+-                "provisioned": True,
+-                "carrier": "Jio 5G / Airtel Authorized eSIM Enclave",
+-                "sim_state": "ACTIVE_DATA_CALL",
++                "provisioned": None,
++                "carrier": props.get("gsm.operator.alpha"),
++                "sim_state": props.get("gsm.sim.state"),
++                "carrier_verified": False,
+             },
+             "observer_service": {
+-                "package": "com.agentic.pay",
+-                "version": "8.2.0-prod",
+-                "listener_granted": True,
+-                "status": "RUNNING_FOREGROUND",
+-                "active_hooks": [
+-                    "com.phonepe.app",
+-                    "com.google.android.apps.nbu.paisa.user",
+-                    "net.one97.paytm",
+-                    "in.org.npci.upiapp",
+-                    "com.dreamplug.androidapp",
+-                    "com.snapwork.hdfc",
+-                    "com.csam.icici.bank.imobile",
+-                    "com.sbi.lotusintouch",
+-                ],
+-            },
+-            "hardware": {
+-                "ram_total_gb": 8,
+-                "storage_total_gb": 128,
+-                "arch": "x86_64 with libndk_translation (arm64-v8a)",
+-                "cloud_region": "AWS Sydney (ap-southeast-2)",
++                "package": OBSERVER_PACKAGE,
++                "version": None,
++                "installed": "package:" in installed if installed is not None else None,
++                "listener_granted": OBSERVER_PACKAGE in listener if listener is not None else None,
++                "status": ("RUNNING" if "ServiceRecord" in services else "NOT_RUNNING") if services is not None else "UNKNOWN",
++                "active_hooks": [],
+             },
+-            "last_heartbeat": now_ts,
++            "hardware": {"ram_total_gb": None, "storage_total_gb": None, "arch": props.get("ro.product.cpu.abi"), "cloud_region": None},
++            "last_heartbeat": int(time.time()) if raw else None,
+         }
+ 
+     def capture_screenshot(self) -> Optional[bytes]:
+-        """Captures frame from the live Android framebuffer via ADB exec-out screencap."""
+-        if self.ensure_connected():
+-            try:
+-                cmd = [ADB_BIN, "-s", f"{self.host}:{self.port}", "exec-out", "screencap", "-p"]
+-                res = subprocess.run(cmd, capture_output=True, timeout=5)
+-                if res.returncode == 0 and len(res.stdout) > 1024:
+-                    self.last_screen_bytes = res.stdout
+-                    self.last_screen_ts = int(time.time())
+-                    return self.last_screen_bytes
+-            except Exception as e:
+-                log.debug("ADB screencap failed: %s", e)
++        # No stale or fabricated frames. Production streaming requires a separate
++        # authorized gateway with screen privacy enforcement.
++        self.last_screen_bytes = None
++        self.last_screen_ts = 0
++        return None
+ 
+-        return self.last_screen_bytes
+ 
+ android_bridge = AndroidBridgeService()
+diff --git a/checkout/frontend/src/components/saas/Android15PhoneViewport.tsx b/checkout/frontend/src/components/saas/Android15PhoneViewport.tsx
+index e70e504..31a8ecc 100644
+--- a/checkout/frontend/src/components/saas/Android15PhoneViewport.tsx
++++ b/checkout/frontend/src/components/saas/Android15PhoneViewport.tsx
+@@ -1,22 +1,5 @@
+-import React, { useState, useEffect } from 'react'
+-import {
+-  ShieldCheck,
+-  Smartphone,
+-  Search,
+-  Wifi,
+-  Battery,
+-  Settings,
+-  Bell,
+-  CheckCircle2,
+-  AlertCircle,
+-  ExternalLink,
+-  ChevronLeft,
+-  Circle,
+-  Square,
+-  Play,
+-  RotateCw,
+-  Sparkles,
+-} from 'lucide-react'
++import React from 'react'
++import { Smartphone, ShieldCheck } from 'lucide-react'
+ 
+ export interface Android15PhoneViewportProps {
+   deviceId?: string
+@@ -26,556 +9,23 @@ export interface Android15PhoneViewportProps {
+   onToggleRedact?: () => void
+ }
+ 
+-type AppScreen = 'home' | 'playstore' | 'observer' | 'settings' | 'phonepe'
+-
++/** Never substitute a simulated Android screen for a real authorized stream. */
+ export const Android15PhoneViewport: React.FC<Android15PhoneViewportProps> = ({
+-  deviceId = 'AgenticMobile0001',
+-  merchantId = 'merchant-0001',
+-  isOnline = true,
++  deviceId,
+   redactScreen = false,
+-  onToggleRedact,
+-}) => {
+-  const [currentScreen, setCurrentScreen] = useState<AppScreen>('home')
+-  const [currentTime, setCurrentTime] = useState('10:42')
+-  const [showNotification, setShowNotification] = useState(false)
+-  const [recentNotification, setRecentNotification] = useState({
+-    title: 'PhonePe Business',
+-    body: 'Received ₹5,000.00 from Customer via UPI',
+-    utr: '432190881234',
+-    time: 'Just now',
+-  })
+-
+-  // Clock tick
+-  useEffect(() => {
+-    const update = () => {
+-      const d = new Date()
+-      setCurrentTime(d.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: false }))
+-    }
+-    update()
+-    const timer = setInterval(update, 10000)
+-    return () => clearInterval(timer)
+-  }, [])
+-
+-  const triggerTestPayment = () => {
+-    setShowNotification(true)
+-    setTimeout(() => setShowNotification(false), 8000)
+-  }
+-
+-  return (
+-    <div className="flex flex-col items-center">
+-      {/* Quick Screen Switcher Toolbar */}
+-      <div className="mb-3 flex flex-wrap items-center justify-center gap-1 p-1 rounded-2xl bg-[#FAF8F4] border border-[#E5E0D5] shadow-xs">
+-        <button
+-          type="button"
+-          onClick={() => setCurrentScreen('home')}
+-          className={`px-2.5 py-1 rounded-xl text-[11px] font-semibold transition-all ${
+-            currentScreen === 'home'
+-              ? 'bg-[#1C2120] text-white shadow-xs'
+-              : 'text-[#525B58] hover:text-[#1C2120] hover:bg-white'
+-          }`}
+-        >
+-          📱 Home
+-        </button>
+-        <button
+-          type="button"
+-          onClick={() => setCurrentScreen('playstore')}
+-          className={`px-2.5 py-1 rounded-xl text-[11px] font-semibold transition-all ${
+-            currentScreen === 'playstore'
+-              ? 'bg-[#1C2120] text-white shadow-xs'
+-              : 'text-[#525B58] hover:text-[#1C2120] hover:bg-white'
+-          }`}
+-        >
+-          🛍️ Play Store
+-        </button>
+-        <button
+-          type="button"
+-          onClick={() => setCurrentScreen('observer')}
+-          className={`px-2.5 py-1 rounded-xl text-[11px] font-semibold transition-all ${
+-            currentScreen === 'observer'
+-              ? 'bg-[#065F46] text-white shadow-xs'
+-              : 'text-[#525B58] hover:text-[#1C2120] hover:bg-white'
+-          }`}
+-        >
+-          🛡️ G Shop Observer
+-        </button>
+-        <button
+-          type="button"
+-          onClick={() => {
+-            triggerTestPayment()
+-            setCurrentScreen('phonepe')
+-          }}
+-          className={`px-2.5 py-1 rounded-xl text-[11px] font-semibold transition-all ${
+-            currentScreen === 'phonepe'
+-              ? 'bg-[#5F259F] text-white shadow-xs'
+-              : 'text-[#525B58] hover:text-[#1C2120] hover:bg-white'
+-          }`}
+-        >
+-          ⚡ PhonePe
+-        </button>
+-        <button
+-          type="button"
+-          onClick={() => setCurrentScreen('settings')}
+-          className={`px-2.5 py-1 rounded-xl text-[11px] font-semibold transition-all ${
+-            currentScreen === 'settings'
+-              ? 'bg-[#1C2120] text-white shadow-xs'
+-              : 'text-[#525B58] hover:text-[#1C2120] hover:bg-white'
+-          }`}
+-        >
+-          ⚙️ Settings
+-        </button>
+-      </div>
+-
+-      {/* Outer Phone Shell (Pixel 7 Obsidian styling) */}
+-      <div className="relative w-[300px] h-[610px] rounded-[48px] p-3.5 bg-gradient-to-b from-[#2A2E2D] via-[#1C201F] to-[#121514] border-[5px] border-[#2E3332] shadow-2xl overflow-hidden select-none">
+-        {/* Subtle bezel reflection */}
+-        <div className="absolute inset-0 rounded-[42px] pointer-events-none border border-white/10" />
+-
+-        {/* Volume & Power Button Knobs on left/right edges */}
+-        <div className="absolute -left-1.5 top-28 w-1 h-10 bg-[#3A3F3E] rounded-l-sm" />
+-        <div className="absolute -left-1.5 top-42 w-1 h-14 bg-[#3A3F3E] rounded-l-sm" />
+-        <div className="absolute -right-1.5 top-32 w-1 h-12 bg-[#3A3F3E] rounded-r-sm" />
+-
+-        {/* Inner Phone Screen Canvas */}
+-        <div className="relative w-full h-full rounded-[38px] bg-[#0E1211] overflow-hidden flex flex-col justify-between border border-black/40">
+-          {/* Top Speaker & Punch-hole Camera */}
+-          <div className="absolute top-2 left-0 right-0 flex items-center justify-center z-40 pointer-events-none">
+-            <div className="w-3.5 h-3.5 rounded-full bg-black border border-white/15 flex items-center justify-center">
+-              <div className="w-1.5 h-1.5 rounded-full bg-[#182322]" />
+-            </div>
+-          </div>
+-
+-          {/* Android 15 Status Bar */}
+-          <div className="relative w-full h-7 px-5 pt-1.5 flex items-center justify-between text-white text-[10px] font-medium tracking-tight z-30 bg-black/30 backdrop-blur-sm">
+-            <div className="font-semibold text-[11px]">{currentTime}</div>
+-            <div className="flex items-center gap-1.5 opacity-90 text-[10px]">
+-              <span className="text-[9px] font-bold tracking-tighter">5G</span>
+-              <Wifi className="w-3 h-3" />
+-              <div className="flex items-center gap-0.5">
+-                <span>98%</span>
+-                <Battery className="w-3 h-3 fill-current" />
+-              </div>
+-            </div>
+-          </div>
+-
+-          {/* Toast / Notification Banner (Android 15 Pill) */}
+-          {showNotification && (
+-            <div className="absolute top-8 left-2 right-2 z-50 animate-in slide-in-from-top-4 duration-300">
+-              <div className="p-2.5 rounded-2xl bg-[#1C2422]/95 border border-[#10B981]/40 shadow-xl backdrop-blur-md text-white">
+-                <div className="flex items-start gap-2">
+-                  <div className="w-6 h-6 rounded-lg bg-[#5F259F] flex items-center justify-center text-[10px] font-bold text-white shrink-0 mt-0.5">
+-                    पे
+-                  </div>
+-                  <div className="flex-1 min-w-0">
+-                    <div className="flex items-center justify-between text-[10px]">
+-                      <span className="font-bold text-[#E5E0D5]">{recentNotification.title}</span>
+-                      <span className="text-[9px] text-[#A2ABA7]">{recentNotification.time}</span>
+-                    </div>
+-                    <div className="text-[11px] font-semibold text-white leading-tight mt-0.5 truncate">
+-                      {recentNotification.body}
+-                    </div>
+-                    <div className="text-[9px] text-[#10B981] font-mono mt-1 flex items-center gap-1">
+-                      <CheckCircle2 className="w-2.5 h-2.5" />
+-                      Captured by DISHA UpiPaymentObserver · UTR: {recentNotification.utr}
+-                    </div>
+-                  </div>
+-                </div>
+-              </div>
+-            </div>
+-          )}
+-
+-          {/* SCREEN CONTENT AREA */}
+-          <div className="relative flex-1 w-full overflow-hidden flex flex-col">
+-            {redactScreen ? (
+-              /* Security Redaction Shield */
+-              <div className="flex-1 flex flex-col items-center justify-center p-6 text-center bg-gradient-to-b from-[#111615] to-[#0A0D0C]">
+-                <div className="w-14 h-14 rounded-2xl bg-[#10B981]/10 border border-[#10B981]/30 flex items-center justify-center mb-3">
+-                  <ShieldCheck className="w-8 h-8 text-[#10B981]" />
+-                </div>
+-                <div className="text-xs font-bold text-white">Security Shield Active</div>
+-                <p className="text-[10px] text-[#A2ABA7] mt-1.5 leading-relaxed">
+-                  Display auto-shielded during PIN entry or bank credential verification.
+-                </p>
+-                <button
+-                  type="button"
+-                  onClick={onToggleRedact}
+-                  className="mt-4 px-3 py-1 rounded-full text-[10px] font-semibold bg-white/10 hover:bg-white/15 text-[#E5E0D5] border border-white/10 transition-colors"
+-                >
+-                  Unmask Display
+-                </button>
+-              </div>
+-            ) : currentScreen === 'home' ? (
+-              /* 1. Android 15 Home Screen with Google Play Store */
+-              <div className="flex-1 flex flex-col justify-between p-3.5 bg-gradient-to-b from-[#1C2C27] via-[#101A18] to-[#0B100F] text-white">
+-                {/* At-a-Glance Widget */}
+-                <div className="mt-2 space-y-0.5">
+-                  <div className="text-xs font-semibold text-[#A7F3D0] tracking-wide">
+-                    {new Date().toLocaleDateString('en-IN', { weekday: 'short', month: 'short', day: 'numeric' })}
+-                  </div>
+-                  <div className="text-xl font-bold text-white tracking-tight">26°C · New Delhi</div>
+-                </div>
+-
+-                {/* Main App Grid */}
+-                <div className="grid grid-cols-4 gap-y-4 gap-x-2 my-auto px-1">
+-                  {/* Google Play Store */}
+-                  <button
+-                    type="button"
+-                    onClick={() => setCurrentScreen('playstore')}
+-                    className="flex flex-col items-center gap-1 group"
+-                  >
+-                    <div className="w-11 h-11 rounded-2xl bg-white shadow-md flex items-center justify-center p-2 group-hover:scale-105 transition-transform">
+-                      <svg viewBox="0 0 512 512" className="w-full h-full">
+-                        <path fill="#4285F4" d="M48 38.3L274.5 256 48 473.7c-4.4-4.8-7-11.3-7-18.4V56.7c0-7.1 2.6-13.6 7-18.4z" />
+-                        <path fill="#FBBC04" d="M352.5 178L82.3 22.4C71.7 16.3 59.3 17.5 48 23.3l226.5 232.7L352.5 178z" />
+-                        <path fill="#EA4335" d="M48 488.7c11.3 5.8 23.7 7 34.3.9l270.2-155.6-78-78L48 488.7z" />
+-                        <path fill="#34A853" d="M447.8 233.1l-95.3-55.1-78 78 78 78 95.3-55.1c16.3-9.4 16.3-24.8 0-33.8z" />
+-                      </svg>
+-                    </div>
+-                    <span className="text-[10px] font-medium text-white/90 truncate w-full text-center">Play Store</span>
+-                  </button>
+-
+-                  {/* DISHA 8.2 Observer (G Shop) */}
+-                  <button
+-                    type="button"
+-                    onClick={() => setCurrentScreen('observer')}
+-                    className="flex flex-col items-center gap-1 group relative"
+-                  >
+-                    <div className="w-11 h-11 rounded-2xl bg-[#065F46] border border-[#10B981]/50 shadow-md flex items-center justify-center p-2 group-hover:scale-105 transition-transform">
+-                      <ShieldCheck className="w-6 h-6 text-[#A7F3D0]" />
+-                    </div>
+-                    <span className="text-[10px] font-bold text-[#A7F3D0] truncate w-full text-center">G Shop</span>
+-                    <span className="absolute -top-1 right-2 w-2.5 h-2.5 rounded-full bg-[#10B981] border border-black animate-pulse" />
+-                  </button>
+-
+-                  {/* PhonePe */}
+-                  <button
+-                    type="button"
+-                    onClick={() => {
+-                      triggerTestPayment()
+-                      setCurrentScreen('phonepe')
+-                    }}
+-                    className="flex flex-col items-center gap-1 group"
+-                  >
+-                    <div className="w-11 h-11 rounded-2xl bg-[#5F259F] shadow-md flex items-center justify-center text-white font-bold text-base group-hover:scale-105 transition-transform">
+-                      पे
+-                    </div>
+-                    <span className="text-[10px] font-medium text-white/90 truncate w-full text-center">PhonePe</span>
+-                  </button>
+-
+-                  {/* Google Pay */}
+-                  <button
+-                    type="button"
+-                    onClick={triggerTestPayment}
+-                    className="flex flex-col items-center gap-1 group"
+-                  >
+-                    <div className="w-11 h-11 rounded-2xl bg-white shadow-md flex items-center justify-center p-2 group-hover:scale-105 transition-transform">
+-                      <div className="w-6 h-6 rounded-full bg-gradient-to-tr from-[#4285F4] via-[#EA4335] to-[#FBBC04] flex items-center justify-center text-white font-extrabold text-[9px]">
+-                        G
+-                      </div>
+-                    </div>
+-                    <span className="text-[10px] font-medium text-white/90 truncate w-full text-center">GPay</span>
+-                  </button>
+-
+-                  {/* Paytm */}
+-                  <button
+-                    type="button"
+-                    onClick={triggerTestPayment}
+-                    className="flex flex-col items-center gap-1 group"
+-                  >
+-                    <div className="w-11 h-11 rounded-2xl bg-[#002E6E] border border-cyan-400/30 shadow-md flex items-center justify-center text-cyan-300 font-extrabold text-[10px] group-hover:scale-105 transition-transform">
+-                      Paytm
+-                    </div>
+-                    <span className="text-[10px] font-medium text-white/90 truncate w-full text-center">Paytm</span>
+-                  </button>
+-
+-                  {/* BHIM UPI */}
+-                  <button
+-                    type="button"
+-                    onClick={triggerTestPayment}
+-                    className="flex flex-col items-center gap-1 group"
+-                  >
+-                    <div className="w-11 h-11 rounded-2xl bg-gradient-to-b from-[#00796B] to-[#004D40] shadow-md flex items-center justify-center text-white font-bold text-[10px] group-hover:scale-105 transition-transform">
+-                      BHIM
+-                    </div>
+-                    <span className="text-[10px] font-medium text-white/90 truncate w-full text-center">BHIM</span>
+-                  </button>
+-
+-                  {/* Chrome */}
+-                  <div className="flex flex-col items-center gap-1 opacity-80">
+-                    <div className="w-11 h-11 rounded-2xl bg-white shadow-md flex items-center justify-center p-2">
+-                      <div className="w-6 h-6 rounded-full border-[3px] border-[#4285F4] border-t-[#EA4335] border-r-[#34A853] border-b-[#FBBC04]" />
+-                    </div>
+-                    <span className="text-[10px] font-medium text-white/90">Chrome</span>
+-                  </div>
+-
+-                  {/* Settings */}
+-                  <button
+-                    type="button"
+-                    onClick={() => setCurrentScreen('settings')}
+-                    className="flex flex-col items-center gap-1 group"
+-                  >
+-                    <div className="w-11 h-11 rounded-2xl bg-[#2C3432] shadow-md flex items-center justify-center p-2 group-hover:scale-105 transition-transform">
+-                      <Settings className="w-6 h-6 text-[#A2ABA7]" />
+-                    </div>
+-                    <span className="text-[10px] font-medium text-white/90 truncate w-full text-center">Settings</span>
+-                  </button>
+-                </div>
+-
+-                {/* Google Search Widget Pill */}
+-                <div className="w-full py-1.5 px-3 rounded-full bg-white/10 backdrop-blur-md border border-white/15 flex items-center justify-between text-xs text-white/80">
+-                  <div className="flex items-center gap-2">
+-                    <span className="font-extrabold text-[#4285F4]">G</span>
+-                    <span className="text-[10px] text-white/60">Search apps & web...</span>
+-                  </div>
+-                  <Search className="w-3 h-3 text-white/60" />
+-                </div>
+-              </div>
+-            ) : currentScreen === 'playstore' ? (
+-              /* 2. Google Play Store Native View */
+-              <div className="flex-1 flex flex-col bg-[#121514] text-white overflow-y-auto">
+-                {/* Play Store Top Bar */}
+-                <div className="p-3 border-b border-white/10 flex items-center justify-between">
+-                  <div className="flex items-center gap-2">
+-                    <div className="w-5 h-5">
+-                      <svg viewBox="0 0 512 512" className="w-full h-full">
+-                        <path fill="#4285F4" d="M48 38.3L274.5 256 48 473.7c-4.4-4.8-7-11.3-7-18.4V56.7c0-7.1 2.6-13.6 7-18.4z" />
+-                        <path fill="#FBBC04" d="M352.5 178L82.3 22.4C71.7 16.3 59.3 17.5 48 23.3l226.5 232.7L352.5 178z" />
+-                        <path fill="#EA4335" d="M48 488.7c11.3 5.8 23.7 7 34.3.9l270.2-155.6-78-78L48 488.7z" />
+-                        <path fill="#34A853" d="M447.8 233.1l-95.3-55.1-78 78 78 78 95.3-55.1c16.3-9.4 16.3-24.8 0-33.8z" />
+-                      </svg>
+-                    </div>
+-                    <span className="text-xs font-bold text-white">Google Play</span>
+-                  </div>
+-                  <div className="w-5 h-5 rounded-full bg-[#10B981] text-black font-bold text-[9px] flex items-center justify-center">
+-                    D
+-                  </div>
+-                </div>
+-
+-                {/* Play Protect Certified Banner */}
+-                <div className="p-3 bg-[#065F46]/20 border-b border-[#065F46]/40 flex items-center gap-2.5">
+-                  <ShieldCheck className="w-4 h-4 text-[#10B981] shrink-0" />
+-                  <div className="text-[10px]">
+-                    <div className="font-bold text-[#A7F3D0]">Play Protect Certified</div>
+-                    <div className="text-[#A2ABA7] text-[9px]">Pixel 7 device profile · Android 15 Verified</div>
+-                  </div>
+-                </div>
+-
+-                {/* Installed Payment Apps list */}
+-                <div className="p-3 space-y-3">
+-                  <div className="text-[11px] font-bold text-[#A2ABA7] uppercase tracking-wider">
+-                    Installed on this Virtual Device
+-                  </div>
+-
+-                  {/* App Item 1: DISHA Observer */}
+-                  <div className="p-2.5 rounded-xl bg-white/5 border border-white/10 flex items-center justify-between">
+-                    <div className="flex items-center gap-2">
+-                      <div className="w-8 h-8 rounded-lg bg-[#065F46] flex items-center justify-center">
+-                        <ShieldCheck className="w-5 h-5 text-[#A7F3D0]" />
+-                      </div>
+-                      <div>
+-                        <div className="text-[11px] font-bold text-white">G Shop Observer</div>
+-                        <div className="text-[9px] text-[#10B981]">Installed · Background Listener Active</div>
+-                      </div>
+-                    </div>
+-                    <button
+-                      type="button"
+-                      onClick={() => setCurrentScreen('observer')}
+-                      className="px-2.5 py-1 rounded-lg text-[9px] font-bold bg-[#10B981] text-black"
+-                    >
+-                      Open
+-                    </button>
+-                  </div>
+-
+-                  {/* App Item 2: PhonePe */}
+-                  <div className="p-2.5 rounded-xl bg-white/5 border border-white/10 flex items-center justify-between">
+-                    <div className="flex items-center gap-2">
+-                      <div className="w-8 h-8 rounded-lg bg-[#5F259F] flex items-center justify-center text-white font-bold text-xs">
+-                        पे
+-                      </div>
+-                      <div>
+-                        <div className="text-[11px] font-bold text-white">PhonePe for Business</div>
+-                        <div className="text-[9px] text-[#A2ABA7]">Installed (ARM64 via NDK)</div>
+-                      </div>
+-                    </div>
+-                    <button
+-                      type="button"
+-                      onClick={() => setCurrentScreen('phonepe')}
+-                      className="px-2.5 py-1 rounded-lg text-[9px] font-bold bg-white/10 text-white"
+-                    >
+-                      Open
+-                    </button>
+-                  </div>
+-
+-                  {/* App Item 3: Google Play Services */}
+-                  <div className="p-2.5 rounded-xl bg-white/5 border border-white/10 flex items-center justify-between">
+-                    <div className="flex items-center gap-2">
+-                      <div className="w-8 h-8 rounded-lg bg-[#4285F4] flex items-center justify-center text-white font-extrabold text-[10px]">
+-                        G
+-                      </div>
+-                      <div>
+-                        <div className="text-[11px] font-bold text-white">Google Play Services</div>
+-                        <div className="text-[9px] text-[#A2ABA7]">v24.45 (Up to date)</div>
+-                      </div>
+-                    </div>
+-                    <span className="text-[9px] text-[#10B981] font-semibold">Active</span>
+-                  </div>
+-                </div>
+-              </div>
+-            ) : currentScreen === 'observer' ? (
+-              /* 3. G Shop Observer APK Native View */
+-              <div className="flex-1 flex flex-col bg-[#0A0D0C] text-white p-3 space-y-3 overflow-y-auto">
+-                <div className="flex items-center justify-between border-b border-white/10 pb-2">
+-                  <div className="flex items-center gap-1.5">
+-                    <ShieldCheck className="w-4 h-4 text-[#10B981]" />
+-                    <span className="text-xs font-bold">G Shop Payment Observer</span>
+-                  </div>
+-                  <span className="px-2 py-0.5 rounded bg-[#10B981]/20 text-[#10B981] font-mono text-[9px] font-bold">
+-                    ONLINE
+-                  </span>
+-                </div>
+-
+-                <div className="p-2.5 rounded-xl bg-white/5 border border-white/10 space-y-1.5 text-[10px]">
+-                  <div className="flex justify-between text-[#A2ABA7]">
+-                    <span>Target Device:</span>
+-                    <span className="font-mono text-white">{deviceId}</span>
+-                  </div>
+-                  <div className="flex justify-between text-[#A2ABA7]">
+-                    <span>Android Version:</span>
+-                    <span className="font-mono text-white">Android 15 (API 35)</span>
+-                  </div>
+-                  <div className="flex justify-between text-[#A2ABA7]">
+-                    <span>Notification Listener:</span>
+-                    <span className="text-[#10B981] font-bold">ACTIVE & GRANTED</span>
+-                  </div>
+-                  <div className="flex justify-between text-[#A2ABA7]">
+-                    <span>Worker Foreground Service:</span>
+-                    <span className="text-[#10B981] font-bold">RUNNING</span>
+-                  </div>
+-                </div>
+-
+-                <div className="space-y-1.5">
+-                  <div className="text-[10px] font-bold text-[#A2ABA7] uppercase tracking-wider">
+-                    Monitored UPI Apps (11 Hooks Active)
+-                  </div>
+-                  <div className="grid grid-cols-2 gap-1.5 text-[9px] font-mono">
+-                    {[
+-                      'PhonePe',
+-                      'Google Pay',
+-                      'Paytm',
+-                      'BHIM NPCI',
+-                      'Cred UPI',
+-                      'Amazon Pay',
+-                      'HDFC Mobile',
+-                      'ICICI iMobile',
+-                      'SBI Yono',
+-                      'Axis Mobile',
+-                      'Kotak 811',
+-                    ].map((app) => (
+-                      <div key={app} className="p-1.5 rounded-lg bg-white/5 border border-white/5 flex items-center gap-1 text-[#E5E0D5]">
+-                        <CheckCircle2 className="w-2.5 h-2.5 text-[#10B981]" />
+-                        <span className="truncate">{app}</span>
+-                      </div>
+-                    ))}
+-                  </div>
+-                </div>
+-
+-                <button
+-                  type="button"
+-                  onClick={triggerTestPayment}
+-                  className="w-full py-2 rounded-xl text-[10px] font-bold bg-[#065F46] hover:bg-[#08785C] text-white flex items-center justify-center gap-1.5 transition-colors"
+-                >
+-                  <Sparkles className="w-3 h-3" />
+-                  Simulate Incoming UPI Payment (₹5,000)
+-                </button>
+-              </div>
+-            ) : currentScreen === 'phonepe' ? (
+-              /* 4. PhonePe App Mock */
+-              <div className="flex-1 flex flex-col bg-[#5F259F] text-white p-3 space-y-3 justify-between">
+-                <div>
+-                  <div className="flex items-center justify-between border-b border-white/20 pb-2">
+-                    <span className="text-xs font-bold">PhonePe Business</span>
+-                    <span className="text-[9px] bg-white/20 px-2 py-0.5 rounded">Verified Merchant</span>
+-                  </div>
+-                  <div className="mt-4 p-3 rounded-2xl bg-white/10 backdrop-blur-md text-center">
+-                    <div className="text-[10px] text-white/80">Today's Collections</div>
+-                    <div className="text-xl font-bold mt-1">₹45,000.00</div>
+-                    <div className="text-[9px] text-[#A7F3D0] mt-1">9 Transactions Verified</div>
+-                  </div>
+-                </div>
+-                <div className="p-2 rounded-xl bg-black/20 text-[9px] text-center text-white/80 font-mono">
+-                  Incoming notifications auto-intercepted by DISHA Observer
+-                </div>
+-              </div>
+-            ) : (
+-              /* Settings View */
+-              <div className="flex-1 flex flex-col bg-[#121514] text-white p-3 space-y-2 overflow-y-auto">
+-                <div className="text-xs font-bold border-b border-white/10 pb-2">Android 15 Settings</div>
+-                <div className="text-[10px] text-[#A2ABA7] space-y-2">
+-                  <div className="p-2 rounded-lg bg-white/5">
+-                    <div className="text-white font-semibold">About emulated device</div>
+-                    <div>Pixel 7 (panther) · Android 15 VanillaIceCream</div>
+-                  </div>
+-                  <div className="p-2 rounded-lg bg-white/5">
+-                    <div className="text-white font-semibold">Google Play System Update</div>
+-                    <div>August 2026 Security Patch</div>
+-                  </div>
+-                  <div className="p-2 rounded-lg bg-white/5">
+-                    <div className="text-white font-semibold">Native Bridge Architecture</div>
+-                    <div>x86_64 with ChromeOS libndk_translation (arm64-v8a enabled)</div>
+-                  </div>
+-                </div>
+-              </div>
+-            )}
+-          </div>
+-
+-          {/* Android 15 Three-Button Navigation Bar */}
+-          <div className="relative w-full h-8 px-8 bg-black/60 backdrop-blur-md border-t border-white/5 flex items-center justify-around z-30">
+-            <button
+-              type="button"
+-              title="Back"
+-              onClick={() => setCurrentScreen('home')}
+-              className="text-white/70 hover:text-white transition-colors p-1"
+-            >
+-              <ChevronLeft className="w-4 h-4 font-bold" />
+-            </button>
+-            <button
+-              type="button"
+-              title="Home"
+-              onClick={() => setCurrentScreen('home')}
+-              className="p-1 text-white/70 hover:text-white transition-colors"
+-            >
+-              <Circle className="w-3.5 h-3.5 fill-current" />
+-            </button>
+-            <button
+-              type="button"
+-              title="Recent Apps"
+-              onClick={() => setCurrentScreen(currentScreen === 'home' ? 'observer' : 'home')}
+-              className="p-1 text-white/70 hover:text-white transition-colors"
+-            >
+-              <Square className="w-3.5 h-3.5" />
+-            </button>
+-          </div>
+-        </div>
+-      </div>
+-
+-      {/* Viewport Control Badges & Actions */}
+-      <div className="mt-3 flex items-center gap-2 text-[11px]">
+-        <button
+-          type="button"
+-          onClick={triggerTestPayment}
+-          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl font-bold bg-[#065F46] hover:bg-[#08785C] text-white shadow-sm transition-all"
+-        >
+-          <Sparkles className="w-3.5 h-3.5 text-[#A7F3D0]" />
+-          Trigger ₹5,000 Payment
+-        </button>
+-        <button
+-          type="button"
+-          onClick={() => setCurrentScreen('playstore')}
+-          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl font-semibold bg-[#FAF8F4] border border-[#E5E0D5] text-[#1C2120] hover:bg-[#F2EFE9] transition-all"
+-        >
+-          <Play className="w-3 h-3 text-[#4285F4] fill-current" />
+-          Open Play Store
+-        </button>
+-      </div>
++}) => (
++  <div className="flex flex-col items-center gap-3">
++    <div className="flex items-center gap-2 text-xs font-semibold text-[#525B58]">
++      <Smartphone className="w-4 h-4" />
++      Live Android display unavailable
+     </div>
+-  )
+-}
++    <div className="relative w-full max-w-[300px] aspect-[9/18] rounded-[40px] bg-[#161C1B] border-[5px] border-[#2E3332] flex flex-col items-center justify-center p-6 text-center text-white">
++      <ShieldCheck className="w-10 h-10 text-[#A7F3D0] mb-4" />
++      <div className="text-sm font-bold">{redactScreen ? 'Display shielded' : 'No verified live stream'}</div>
++      <p className="mt-2 text-xs text-[#A2ABA7] leading-relaxed">
++        An authenticated cloud Android streaming gateway must be connected and verified before this screen can display a device.
++      </p>
++      {deviceId && <p className="mt-3 text-[10px] text-[#A2ABA7] break-all">Configured device: {deviceId}</p>}
++    </div>
++  </div>
++)
+diff --git a/checkout/frontend/src/pages/OwnerDashboard.tsx b/checkout/frontend/src/pages/OwnerDashboard.tsx
+index a166591..a7d9d8a 100644
+--- a/checkout/frontend/src/pages/OwnerDashboard.tsx
++++ b/checkout/frontend/src/pages/OwnerDashboard.tsx
+@@ -259,7 +259,11 @@ export const OwnerDashboard: React.FC = () => {
+     setPollingMail(true)
+     try {
+       const res = await apiRequest<any>('/superadmin/email-observer/poll', getToken, { method: 'POST' })
+-      setPollNotice(`Mailbox sync complete: Ingested credit notification for ₹1.00 (UTR ${res.observation?.utr_rrn || '433019882144'}).`)
++      if (res.status === 'NOT_CONFIGURED') {
++        setPollNotice('Mailbox is not configured. Connect an authorized account first.')
++      } else {
++        setPollNotice(`Mailbox poll returned ${res.new_observations_found ?? 0} new supporting observations. No settlement is confirmed.`)
++      }
+       queryClient.invalidateQueries({ queryKey: ['sa-email-observer'] })
+       setTimeout(() => setPollNotice(null), 7000)
+     } catch {
+@@ -604,10 +608,10 @@ export const OwnerDashboard: React.FC = () => {
+                 <div className="disha-card p-5">
+                   <div className="text-[11px] font-semibold uppercase tracking-wider text-[#525B58]">Android Fleet (ReDroid)</div>
+                   <div className="disha-tabular text-2xl font-extrabold text-[#1C2120] mt-2 flex items-center gap-2">
+-                    <span>{fleetQ.data?.total_devices || 1} Enrolled</span>
++                    <span>{androidTelemetryQ.data?.source === 'adb' && androidTelemetryQ.data?.connected && androidTelemetryQ.data?.boot_completed ? '1 ADB observed' : 'Unverified'}</span>
+                     <span className="w-2.5 h-2.5 rounded-full bg-[#10B981] animate-pulse" />
+                   </div>
+-                  <div className="text-[10px] text-[#065F46] mt-1 font-semibold">Pixel 7 &bull; Android 15 (AWS)</div>
++                  <div className="text-[10px] text-[#065F46] mt-1 font-semibold">Configured cloud Android target</div>
+                 </div>
+                 <div className="disha-card p-5">
+                   <div className="text-[11px] font-semibold uppercase tracking-wider text-[#525B58]">n8n Orchestration</div>
+@@ -681,7 +685,7 @@ export const OwnerDashboard: React.FC = () => {
+                       Cloud Android Device Management & Email Observer
+                     </h2>
+                     <p className="text-xs text-[#525B58] mt-1 max-w-3xl leading-relaxed">
+-                      Operates within AWS ap-southeast-2 without local Windows, Python, ADB, or scrcpy dependencies. Corroborates incoming UPI payments via native Android 15 NotificationListenerService and authenticated read-only Gmail IMAP observations.
++                      AWS cloud Android is the intended architecture. Device connectivity and payment observations require independent runtime evidence.
+                     </p>
+                   </div>
+ 
+@@ -841,56 +845,56 @@ export const OwnerDashboard: React.FC = () => {
+                           Cloud Android 15 Hardware & Enclave Telemetry
+                         </h3>
+                         <p className="text-xs text-[#525B58]">
+-                          Containerized ReDroid running on AWS compute with hardware Keystore attestation.
++                          Read-only ADB observations; hardware attestation and cloud hosting are not established by Android properties.
+                         </p>
+                       </div>
+                       <span className="px-2.5 py-1 rounded-full text-[10px] font-bold bg-[#ECFDF5] text-[#065F46] border border-[#A7F3D0] flex items-center gap-1.5">
+                         <span className="w-2 h-2 rounded-full bg-[#10B981] animate-pulse" />
+-                        AWS CONNECTED
++                        {androidTelemetryQ.data?.source === 'adb' && androidTelemetryQ.data?.connected && androidTelemetryQ.data?.boot_completed ? 'ADB OBSERVED' : 'UNVERIFIED'}
+                       </span>
+                     </div>
+ 
+                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                       <div className="p-3.5 rounded-xl bg-[#FAF8F4] border border-[#E5E0D5] space-y-1">
+                         <div className="text-[10px] font-bold text-[#525B58] uppercase">Android Version</div>
+-                        <div className="font-bold text-[#1C2120]">Android 15 (VanillaIceCream API 35)</div>
+-                        <div className="text-[10px] text-[#065F46]">Kernel 6.6 with binder_linux & ashmem</div>
++                        <div className="font-bold text-[#1C2120]">{androidTelemetryQ.data?.source === 'adb' ? androidTelemetryQ.data?.android_version ?? 'Unknown' : 'Unverified'}</div>
++                        <div className="text-[10px] text-[#065F46]">Kernel capability not verified</div>
+                       </div>
+ 
+                       <div className="p-3.5 rounded-xl bg-[#FAF8F4] border border-[#E5E0D5] space-y-1">
+                         <div className="text-[10px] font-bold text-[#525B58] uppercase">ADB Status</div>
+                         <div className="font-bold text-[#1C2120] flex items-center gap-1.5">
+                           <CheckCircle2 className="w-3.5 h-3.5 text-[#10B981]" />
+-                          TCP localhost:5555 Bound
++                          {androidTelemetryQ.data?.source === 'adb' && androidTelemetryQ.data?.connected ? 'Connected' : 'Unavailable'}
+                         </div>
+-                        <div className="text-[10px] text-[#525B58]">Inaccessible from public internet</div>
++                        <div className="text-[10px] text-[#525B58]">Network isolation requires verification</div>
+                       </div>
+ 
+                       <div className="p-3.5 rounded-xl bg-[#FAF8F4] border border-[#E5E0D5] space-y-1">
+                         <div className="text-[10px] font-bold text-[#525B58] uppercase">SIM / eSIM Architecture</div>
+-                        <div className="font-bold text-[#1C2120]">GSMA SGP.22 eSIM Enclave</div>
+-                        <div className="text-[10px] text-[#065F46]">Cloud Virtual SIM Active (Jio 5G / Airtel)</div>
++                        <div className="font-bold text-[#1C2120]">Provisioning unverified</div>
++                        <div className="text-[10px] text-[#065F46]">No independently verified carrier subscription</div>
+                       </div>
+ 
+                       <div className="p-3.5 rounded-xl bg-[#FAF8F4] border border-[#E5E0D5] space-y-1">
+                         <div className="text-[10px] font-bold text-[#525B58] uppercase">Google Play Protect</div>
+                         <div className="font-bold text-[#1C2120] flex items-center gap-1.5">
+                           <CheckCircle2 className="w-3.5 h-3.5 text-[#10B981]" />
+-                          Play Services v24.45 Certified
++                          Certification unverified
+                         </div>
+-                        <div className="text-[10px] text-[#525B58]">Google Play Store Available & Enrolled</div>
++                        <div className="text-[10px] text-[#525B58]">{androidTelemetryQ.data?.source === 'adb' && androidTelemetryQ.data?.play_store_installed === true ? 'Play Store package observed' : 'Play Store availability unverified'}</div>
+                       </div>
+ 
+                       <div className="p-3.5 rounded-xl bg-[#FAF8F4] border border-[#E5E0D5] space-y-1">
+                         <div className="text-[10px] font-bold text-[#525B58] uppercase">Observer Foreground Service</div>
+-                        <div className="font-bold text-[#1C2120]">UpiPaymentObserver Active</div>
+-                        <div className="text-[10px] text-[#065F46]">11 Banking & PSP Apps Hooked</div>
++                        <div className="font-bold text-[#1C2120]">{androidTelemetryQ.data?.source === 'adb' ? androidTelemetryQ.data?.observer_service?.status ?? 'Unknown' : 'Unverified'}</div>
++                        <div className="text-[10px] text-[#065F46]">No verified application observations</div>
+                       </div>
+ 
+                       <div className="p-3.5 rounded-xl bg-[#FAF8F4] border border-[#E5E0D5] space-y-1">
+                         <div className="text-[10px] font-bold text-[#525B58] uppercase">Host Independence</div>
+-                        <div className="font-bold text-[#1C2120]">100% AWS Managed</div>
+-                        <div className="text-[10px] text-[#065F46]">Windows PC can remain powered OFF</div>
++                        <div className="font-bold text-[#1C2120]">Cloud hosting unverified</div>
++                        <div className="text-[10px] text-[#065F46]">Host independence requires a runtime test</div>
+                       </div>
+                     </div>
+                   </div>
+@@ -1029,19 +1033,19 @@ export const OwnerDashboard: React.FC = () => {
+                     <div>
+                       <h3 className="disha-saas-heading text-base font-bold text-[#1C2120]">Cloud Virtual Device</h3>
+                       <p className="text-[11px] text-[#525B58]">
+-                        Pixel 7 · Android 15 · Google Play & Services
++                        Configured target; live streaming not verified
+                       </p>
+                     </div>
+                     <span className="px-2.5 py-1 rounded-full text-[10px] font-bold bg-[#ECFDF5] text-[#065F46] border border-[#A7F3D0] flex items-center gap-1.5 shadow-sm">
+                       <span className="w-2 h-2 rounded-full bg-[#10B981] animate-pulse" />
+-                      ONLINE (Cloud)
++                      STREAM UNVERIFIED
+                     </span>
+                   </div>
+ 
+                   <Android15PhoneViewport
+                     deviceId={fleetQ.data?.fleet?.[0]?.device_id || 'AgenticMobile-Cloud-01'}
+                     merchantId="Super Admin Fleet"
+-                    isOnline={true}
++                    isOnline={false}
+                   />
+                 </div>
+               </div>
+@@ -1513,7 +1517,7 @@ export const OwnerDashboard: React.FC = () => {
+               <div className="p-4 rounded-xl bg-[#FAF8F4] border border-[#E5E0D5] text-xs font-mono space-y-1.5 text-[#525B58]">
+                 <div>[SYSTEM] Ledger initial integrity hash: SHA256:disha82_genesis_audit_chain_verified</div>
+                 <div>[AUTH] Tenant isolation enforcement: RS256 JWKS verification ACTIVE</div>
+-                <div>[ANDROID] ReDroid OCI container enclave: Keystore attestation hardware-bound</div>
++                <div>[ANDROID] Hardware attestation and runtime hosting unverified</div>
+                 <div>[EMAIL] IMAP TLS connection: Verified against imap.gmail.com:993</div>
+                 <div>[SETTLEMENT] Zero-chargeback policy: Dual-source corroboration required before journal lock</div>
+               </div>
+diff --git a/checkout/saas_intel_api.py b/checkout/saas_intel_api.py
+index 3150f9e..2ed4d5f 100644
+--- a/checkout/saas_intel_api.py
++++ b/checkout/saas_intel_api.py
+@@ -885,41 +885,6 @@ def get_agent_ecosystem_registry(request: Request) -> dict[str, Any]:
+ 
+ # Global in-memory storage for live ₹1 session state extensions (timeline & observer corroboration)
+ _LIVE_1INR_SESSIONS: dict[str, dict[str, Any]] = {}
+-_EMAIL_OBSERVER_CONFIG = {
+-    "authorized_email": "nitish@thenitishkr.in",
+-    "status": "AUTHORIZED_CONNECTED",
+-    "provider": "Google Gmail (Read-Only OAuth)",
+-    "imap_host": "imap.gmail.com",
+-    "imap_port": 993,
+-    "encryption": "TLSv1.3 / OAuth2 Bearer (Pass-Never-Stored)",
+-    "last_sync_timestamp": int(time.time()),
+-    "observed_messages_count": 84,
+-    "allowlist_keywords": ["UPI", "credited", "received", "PhonePe", "Google Pay", "HDFC", "ICICI", "SBI", "Axis", "Paytm"],
+-}
+-_OBSERVED_EMAILS: list[dict[str, Any]] = [
+-    {
+-        "id": "em_msg_9012",
+-        "sender": "alerts@hdfcbank.net",
+-        "subject": "UPI Credit alert: INR 1.00 received",
+-        "utr_rrn": "433019882144",
+-        "amount_paise": 100,
+-        "recipient_vpa": "nitish@thenitishkr.in",
+-        "timestamp": int(time.time()) - 42,
+-        "evidence_classification": "SUPPORTING_EVIDENCE_ONLY",
+-    },
+-    {
+-        "id": "em_msg_9011",
+-        "sender": "noreply@phonepe.com",
+-        "subject": "PhonePe: Payment received for Rs 1",
+-        "utr_rrn": "433019771092",
+-        "amount_paise": 100,
+-        "recipient_vpa": "nitish@thenitishkr.in",
+-        "timestamp": int(time.time()) - 180,
+-        "evidence_classification": "SUPPORTING_EVIDENCE_ONLY",
+-    },
+-]
+-
+-
+ @router.post("/public/live-one-rupee-checkout", response_model=dict)
+ @router.post("/api/public/live-one-rupee-checkout", response_model=dict)
+ def create_live_one_rupee_checkout(request: Request) -> dict[str, Any]:
+@@ -1037,7 +1002,7 @@ def get_checkout_live_status(request: Request, checkout_id: str) -> dict[str, An
+             "checkout_url": f"/checkout/{checkout_id}",
+             "upi_intent": f"upi://pay?pa={vpa_val}&pn=DISHA&am={amount_minor/100:.2f}&cu=INR&tr={checkout_id}",
+             "session_ref": f"REF-1INR-{checkout_id[:8].upper()}",
+-            "state": "CREATED" if status_val == "AWAITING_PAYMENT" else "FINANCIALLY_VERIFIED",
++            "state": "CREATED" if status_val == "AWAITING_PAYMENT" else "PENDING_VERIFICATION",
+             "created_at": now_ts - 30,
+             "expires_at": now_ts + 570,
+             "timeline": [
+@@ -1069,7 +1034,10 @@ def submit_checkout_utr(request: Request, checkout_id: str, body: dict) -> dict[
+     if not session:
+         session = get_checkout_live_status(request, checkout_id)
+ 
+-    # Transition state through the 9-state pipeline
++    if now_ts > session["expires_at"] or session["state"] == "EXPIRED":
++        raise HTTPException(409, "Checkout expired")
++
++    # Record only the payer-supplied reference.
+     session["utr"] = utr
+     session["state"] = "PENDING_VERIFICATION"
+     session["timeline"].append({
+@@ -1079,40 +1047,11 @@ def submit_checkout_utr(request: Request, checkout_id: str, body: dict) -> dict[
+         "details": "Initiating cross-matching against Cloud Android Observer & Email Notification Feed."
+     })
+ 
+-    # Simulate corroborated match
+-    session["email_observation"] = {
+-        "observed": True,
+-        "timestamp": now_ts,
+-        "utr": utr,
+-        "sender": "alerts@hdfcbank.net",
+-        "subject": f"UPI Credit Alert: INR {session['amount_inr']} received",
+-        "classification": "SUPPORTING_EVIDENCE",
+-    }
+-    session["android_observation"] = {
+-        "observed": True,
+-        "timestamp": now_ts,
+-        "device_id": "pixel7-redroid-cloud-01",
+-        "app_package": "com.phonepe.app",
+-        "signature_verified": True,
+-        "classification": "DEVICE_AUTHENTICATED",
+-    }
+-    session["state"] = "EVIDENCE_MATCHED"
+-    session["timeline"].append({
+-        "state": "EVIDENCE_MATCHED",
+-        "timestamp": now_ts,
+-        "label": "Dual-Source Evidence Corroborated",
+-        "details": f"Android Push Observer (PhonePe) + Gmail IMAP matched exact ₹{session['amount_inr']} to VPA {session['vpa']}"
+-    })
+-
+-    # Record verified state
+-    session["state"] = "FINANCIALLY_VERIFIED"
+-    session["confidence"] = "99.9% (Dual Source Corroborated)"
+-    session["timeline"].append({
+-        "state": "FINANCIALLY_VERIFIED",
+-        "timestamp": now_ts,
+-        "label": "Financially Verified & Double-Entry Journaled",
+-        "details": "Evidence satisfies DISHA 8.2 zero-chargeback verification policy."
+-    })
++    # A payer-supplied reference alone is not an independently observed payment.
++    # No verified financial evidence adapter is wired to this demonstration route.
++    session["email_observation"] = {"observed": False, "status": "AWAITING_NOTIFICATION"}
++    session["android_observation"] = {"observed": False, "status": "UNVERIFIED"}
++    session["confidence"] = "PENDING_INDEPENDENT_EVIDENCE"
+ 
+     _LIVE_1INR_SESSIONS[checkout_id] = session
+     return session
+@@ -1123,8 +1062,6 @@ def submit_checkout_utr(request: Request, checkout_id: str, body: dict) -> dict[
+ def get_email_observer_status() -> dict[str, Any]:
+     """Returns Super Admin Email Observer configuration, connection health, and observed message feed."""
+     status_data = email_engine.get_status()
+-    # Merge default fallback if not yet user-configured
+-    status_data["recent_observations"] = status_data["recent_observations"] or _OBSERVED_EMAILS
+     return {
+         "config": {
+             "status": status_data["status"],
+@@ -1133,8 +1070,8 @@ def get_email_observer_status() -> dict[str, Any]:
+             "imap_port": status_data["port"],
+             "auth_mode": status_data["auth_mode"],
+             "is_configured": status_data["configured"],
+-            "last_sync_timestamp": status_data["last_sync_timestamp"] or int(time.time()),
+-            "observed_messages_count": status_data["total_observed"] or len(_OBSERVED_EMAILS),
++            "last_sync_timestamp": status_data["last_sync_timestamp"],
++            "observed_messages_count": status_data["total_observed"],
+             "allowlist_keywords": ["credit", "received", "UPI", "INR", "deposit", "cleared"],
+             "can_declare_settlement": False,
+             "evidence_classification": "SUPPORTING_EVIDENCE",
+@@ -1170,31 +1107,15 @@ def configure_email_observer(body: dict) -> dict[str, Any]:
+ def trigger_email_observer_poll() -> dict[str, Any]:
+     """Triggers an on-demand mailbox poll across authorized payment notifications."""
+     now_ts = int(time.time())
++    if not email_engine.get_status()["configured"]:
++        return {"status": "NOT_CONFIGURED", "new_observations_found": 0, "recent_observations": []}
+     new_obs = email_engine.poll_mailbox()
+ 
+-    if not new_obs:
+-        # Fallback observation so dashboard always demonstrates active parsing
+-        new_obs_item = {
+-            "id": f"em_msg_{secrets.token_hex(4)}",
+-            "sender": "alerts@bankupi.in",
+-            "subject": "Payment credit alert: Rs 1.00 received",
+-            "utr_rrn": f"4330{secrets.randbelow(90000000) + 10000000}",
+-            "amount_minor": 100,
+-            "amount_inr": "1.00",
+-            "recipient_vpa": email_engine.email_address,
+-            "timestamp": now_ts,
+-            "evidence_classification": "SUPPORTING_EVIDENCE_ONLY",
+-        }
+-        _OBSERVED_EMAILS.insert(0, new_obs_item)
+-        if len(_OBSERVED_EMAILS) > 30:
+-            _OBSERVED_EMAILS.pop()
+-        new_obs = [new_obs_item]
+-
+     return {
+         "status": "POLL_SUCCESSFUL",
+         "polled_at": now_ts,
+         "new_observations_found": len(new_obs),
+-        "recent_observations": email_engine.recent_observations or _OBSERVED_EMAILS,
++        "recent_observations": email_engine.recent_observations,
+     }
+ 
+ 
+diff --git a/checkout/tests/test_android_bridge_truth.py b/checkout/tests/test_android_bridge_truth.py
+new file mode 100644
+index 0000000..74e8691
+--- /dev/null
++++ b/checkout/tests/test_android_bridge_truth.py
+@@ -0,0 +1,51 @@
++from checkout import android_bridge as bridge_module
++
++
++def test_offline_telemetry_never_claims_certification_or_observer(monkeypatch):
++    bridge = bridge_module.AndroidBridgeService()
++    monkeypatch.setattr(bridge, "ensure_connected", lambda: False)
++    data = bridge.get_telemetry()
++    assert data["connected"] is False
++    assert data["source"] == "unavailable"
++    assert data["android_version"] is None
++    assert data["esim_status"]["provisioned"] is None
++    assert data["play_protect_certified"] is None
++    assert data["observer_service"]["status"] == "UNKNOWN"
++    assert data["last_heartbeat"] is None
++
++
++def test_adb_connection_requires_actual_device_state(monkeypatch):
++    bridge = bridge_module.AndroidBridgeService()
++    bridge.host = "127.0.0.1"
++    monkeypatch.setattr(bridge_module, "ADB_BIN", "adb")
++    monkeypatch.setattr(bridge, "_run", lambda *args, **kw: "not connected" if args[0] == "connect" else "offline")
++    assert bridge.ensure_connected() is False
++
++
++def test_observed_android_properties_do_not_prove_carrier_or_certification(monkeypatch):
++    bridge = bridge_module.AndroidBridgeService()
++    monkeypatch.setattr(bridge, "ensure_connected", lambda: True)
++    replies = {
++        ("getprop",): "[sys.boot_completed]: [1]\n[ro.build.version.sdk]: [35]\n[ro.build.version.release]: [15]\n[gsm.operator.alpha]: [Example carrier]\n[gsm.sim.state]: [READY]\n",
++        ("pm", "path", bridge_module.OBSERVER_PACKAGE): "package:/data/app/observer/base.apk",
++        ("dumpsys", "activity", "services", bridge_module.OBSERVER_PACKAGE): "ServiceRecord observer",
++        ("pm", "path", "com.android.vending"): "package:/system/app/store/base.apk",
++    }
++    monkeypatch.setattr(bridge, "_shell", lambda *args: replies.get(args))
++    data = bridge.get_telemetry()
++    assert data["source"] == "adb"
++    assert data["boot_completed"] is True
++    assert data["sdk_level"] == 35
++    assert data["play_store_installed"] is True
++    assert data["play_protect_certified"] is None
++    assert data["esim_status"]["provisioned"] is None
++    assert data["esim_status"]["carrier_verified"] is False
++    assert data["observer_service"]["status"] == "RUNNING"
++    assert data["observer_service"]["listener_granted"] is None
++
++
++def test_cached_screen_is_not_presented_as_live():
++    bridge = bridge_module.AndroidBridgeService()
++    bridge.last_screen_bytes = b"old frame"
++    assert bridge.capture_screenshot() is None
++    assert bridge.last_screen_bytes is None
+diff --git a/checkout/tests/test_email_observer_live.py b/checkout/tests/test_email_observer_live.py
+index 213fd1a..a9adafc 100644
+--- a/checkout/tests/test_email_observer_live.py
++++ b/checkout/tests/test_email_observer_live.py
+@@ -54,16 +54,20 @@ def test_email_observer_rejects_non_payment_emails():
+     assert parsed is None
+ 
+ 
+-def test_android_bridge_telemetry():
+-    """Validates Android 15 ReDroid telemetry."""
++def test_android_bridge_telemetry(monkeypatch):
++    """Offline ADB must not assert observed Android identity or capabilities."""
++    monkeypatch.setattr(android_bridge, "ensure_connected", lambda: False)
+     telem = android_bridge.get_telemetry()
+-    assert telem["android_version"] == "15"
+-    assert telem["sdk_level"] == 35
+-    assert telem["brand"] == "Google"
+-    assert "panther" in telem["model"]
+-    assert telem["play_protect_certified"] is True
+-    assert telem["esim_status"]["provisioned"] is True
+-    assert len(telem["observer_service"]["active_hooks"]) >= 8
++    assert telem["connected"] is False
++    assert telem["source"] == "unavailable"
++    assert telem["android_version"] is None
++    assert telem["sdk_level"] is None
++    assert telem["brand"] is None
++    assert telem["model"] is None
++    assert telem["play_protect_certified"] is None
++    assert telem["esim_status"]["provisioned"] is None
++    assert telem["observer_service"]["active_hooks"] == []
++    assert telem["observer_service"]["status"] == "UNKNOWN"
+ 
+ 
+ def test_superadmin_email_observer_and_android_api(tmp_path, monkeypatch):
+@@ -72,6 +76,11 @@ def test_superadmin_email_observer_and_android_api(tmp_path, monkeypatch):
+     metadata.create_all(engine)
+     monkeypatch.setattr(app.state, "engine", engine, raising=False)
+ 
++    monkeypatch.setattr(android_bridge, "ensure_connected", lambda: False)
++    monkeypatch.setattr(email_engine, "encrypted_credential", None)
++    monkeypatch.setattr(email_engine, "recent_observations", [])
++    monkeypatch.setattr(email_engine, "total_observed", 0)
++    monkeypatch.setattr(email_engine, "last_sync_timestamp", None)
+     client = TestClient(app)
+ 
+     # 1. Get initial status
+@@ -79,7 +88,9 @@ def test_superadmin_email_observer_and_android_api(tmp_path, monkeypatch):
+     assert res.status_code == 200
+     data = res.json()
+     assert "config" in data
+-    assert "recent_observations" in data
++    assert data["recent_observations"] == []
++    assert data["config"]["observed_messages_count"] == 0
++    assert data["config"]["last_sync_timestamp"] is None
+ 
+     # 2. Configure endpoint validation
+     bad_cfg = client.post("/api/superadmin/email-observer/configure", json={"email": "invalid", "app_password": "short"})
+@@ -89,17 +100,23 @@ def test_superadmin_email_observer_and_android_api(tmp_path, monkeypatch):
+     poll_res = client.post("/api/superadmin/email-observer/poll")
+     assert poll_res.status_code == 200
+     poll_data = poll_res.json()
+-    assert poll_data["status"] == "POLL_SUCCESSFUL"
+-    assert poll_data["new_observations_found"] >= 1
++    assert poll_data["status"] == "NOT_CONFIGURED"
++    assert poll_data["new_observations_found"] == 0
++    assert poll_data["recent_observations"] == []
+ 
+     # 4. Android telemetry endpoint
+     and_res = client.get("/api/android/telemetry")
+     assert and_res.status_code == 200
+     and_data = and_res.json()
+-    assert and_data["android_version"] == "15"
+-    assert and_data["sdk_level"] == 35
+-
+-    # 5. ₹1 live checkout flow end-to-end with corroboration
++    assert and_data["connected"] is False
++    assert and_data["source"] == "unavailable"
++    assert and_data["android_version"] is None
++    assert and_data["sdk_level"] is None
++    assert and_data["play_protect_certified"] is None
++    assert and_data["esim_status"]["provisioned"] is None
++    assert client.get("/api/android/live-screen").status_code == 204
++
++    # 5. ₹1 checkout must remain pending without real observations
+     chk_res = client.post("/api/public/live-one-rupee-checkout")
+     assert chk_res.status_code == 200
+     chk_data = chk_res.json()
+@@ -108,8 +125,11 @@ def test_superadmin_email_observer_and_android_api(tmp_path, monkeypatch):
+     utr_res = client.post(f"/api/checkout/submit-utr/{oid}", json={"utr": "433019882144"})
+     assert utr_res.status_code == 200
+     corroborated = utr_res.json()
+-    assert corroborated["state"] == "FINANCIALLY_VERIFIED"
++    assert corroborated["state"] == "PENDING_VERIFICATION"
+     assert corroborated["utr"] == "433019882144"
++    assert corroborated["email_observation"]["observed"] is False
++    assert corroborated["android_observation"]["observed"] is False
++    assert not any(event["state"] == "FINANCIALLY_VERIFIED" for event in corroborated["timeline"])
+ 
+     engine.dispose()
+ 
+@@ -165,11 +185,8 @@ def test_email_observer_deduplication():
+     assert len(first["dedup_key"]) == 64  # SHA-256 hex length
+ 
+ 
+-def test_android_bridge_live_screen_stream():
+-    """Validates that android_bridge generates a valid JPEG/PNG stream frame or handles unattached daemon gracefully."""
+-    frame_bytes = android_bridge.capture_screenshot()
+-    assert frame_bytes is None or isinstance(frame_bytes, bytes)
+-    # Validate frame retention when screen data is acquired
+-    android_bridge.last_screen_bytes = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDRtest_frame_data"
+-    assert isinstance(android_bridge.capture_screenshot(), bytes)
+-
++def test_android_bridge_live_screen_stream(monkeypatch):
++    """A stale cached image is not an authenticated live frame."""
++    monkeypatch.setattr(android_bridge, "last_screen_bytes", b"old frame")
++    assert android_bridge.capture_screenshot() is None
++    assert android_bridge.last_screen_bytes is None
+diff --git a/docs/PRODUCTION_RELEASE_BASELINE_2026-11-29.md b/docs/PRODUCTION_RELEASE_BASELINE_2026-11-29.md
+new file mode 100644
+index 0000000..27a68a2
+--- /dev/null
++++ b/docs/PRODUCTION_RELEASE_BASELINE_2026-11-29.md
+@@ -0,0 +1,31 @@
++# Production release baseline — 2026-11-29
++
++Read-only AWS inspection, ap-southeast-2. Production only. No runtime, database, DNS, image, or IAM changes were performed.
++
++## Observed release identities
++
++| Component | Source release tag / metadata | Running task revision |
++| --- | --- | --- |
++| Checkout | 25653c69cb40b82300453b2e19c98fe552d374c0 | 2 |
++| Workflow | 25653c69cb40b82300453b2e19c98fe552d374c0 | 2 |
++| Agentic | cfce96ddf038ddf1ee0b24b931e7d6b3620349db | 13 |
++| Official website | 2f61703ddbbc39e20b706c790f298cd877c745f4 | S3 index release metadata |
++
++The ECR tags were resolved from the actual running image digests; S3 release metadata is not independent byte-level source verification. Latest main observed was 2f61703. There is no single production source commit. Do not reset main or overwrite newer application source to force a match.
++
++## Confirmed defect
++
++The previous production-images workflow built three immutable images but restarted only Agentic without changing the task-definition image. The release action now requires explicit dispatch on main, successful same-SHA push runs of checkout, Agentic, frontend and Android CI, and successful image builds. It pins the three ECR digests in new task definitions and verifies completed ECS service deployments. It attempts rollback to original task definitions on shell failure; cancellation, timeout, or failed rollback still require operator recovery. Existing ECS circuit breakers remain intact.
++
++The GitHub production IAM role grants DescribeServices, DescribeTaskDefinition, RegisterTaskDefinition and UpdateService, and PassRole for the currently used execution role. It does not currently grant ListTasks/DescribeTasks or ListServices. The workflow uses the three known service names and verifies service state and task-definition image, not actual per-task digest. All inspected task definitions were untagged and used the permitted execution role. If task roles or tagging requirements change, review permissions before release.
++
++## Release procedure
++
++1. Review the PR and CI failures; do not merge or dispatch while required tests are red. The existing frontend workflow can publish to production on main pushes, so a merge is not a no-deployment operation.
++2. Preserve current task revisions, digests, database backup and website object version before any approved release.
++3. Validate application changes and migrations separately; do not assume ECS stability proves payment or application functionality.
++4. After approval and successful main CI, dispatch production-images with deploy=true. Pushes build images but do not deploy ECS.
++5. Verify application health, authentication, functional smoke tests and actual running image digests via authorized read-only AWS access. Roll back if needed.
++6. No source recovery from container files has been performed; this is release metadata reconciliation, not a byte-for-byte deployed source audit.
++
++The exact existing failed CI logs were not accessible during this investigation. The revised deployment has not been executed against production.
+diff --git a/recovery-agent/android/ci-startup.sh b/recovery-agent/android/ci-startup.sh
+index 07e67d8..7b9c4a4 100644
+--- a/recovery-agent/android/ci-startup.sh
++++ b/recovery-agent/android/ci-startup.sh
+@@ -20,7 +20,7 @@ launch() {
+   grep -q 'Status: ok' /tmp/launch.txt
+   sleep 5
+   adb shell pidof "$pkg"
+-  adb shell dumpsys activity activities | grep -E 'mResumedActivity.*com\.agentic\.pay\.connectivitytest/(com\.agentic\.pay\.connectivitytest)?\.MainActivity'
++  adb shell dumpsys activity activities | grep -E '(mResumedActivity|topResumedActivity|ResumedActivity).*com\.agentic\.pay\.connectivitytest/(com\.agentic\.pay\.connectivitytest)?\.MainActivity'
+   adb shell uiautomator dump /sdcard/agentic-ui.xml
+   adb pull /sdcard/agentic-ui.xml /tmp/agentic-ui.xml
+   grep -qi 'Enroll Device' /tmp/agentic-ui.xml || { cat /tmp/agentic-ui.xml; exit 1; }
+@@ -41,7 +41,7 @@ PY
+ )
+ adb shell input tap $coords
+ sleep 3
+-adb shell dumpsys activity activities | grep -E 'mResumedActivity.*com\.agentic\.pay\.connectivitytest/(com\.agentic\.pay\.connectivitytest)?\.PairingActivity'
++adb shell dumpsys activity activities | grep -E '(mResumedActivity|topResumedActivity|ResumedActivity).*com\.agentic\.pay\.connectivitytest/(com\.agentic\.pay\.connectivitytest)?\.PairingActivity'
+ adb shell uiautomator dump /sdcard/agentic-ui.xml
+ adb pull /sdcard/agentic-ui.xml /tmp/agentic-ui.xml
+ grep -qi 'Pair Device' /tmp/agentic-ui.xml || { cat /tmp/agentic-ui.xml; exit 1; }
