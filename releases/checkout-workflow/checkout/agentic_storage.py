@@ -314,6 +314,23 @@ workers = Table(
     Column("updated_at", BigInteger, nullable=False),
 )
 
+worker_health = Table(
+    "ap_worker_health", metadata,
+    Column("id", String(48), primary_key=True),
+    Column("worker_id", String(48), ForeignKey("ap_workers.id"), nullable=False, index=True),
+    Column("merchant_id", String(32), ForeignKey("ap_merchants.id"), nullable=False),
+    Column("observed_at", BigInteger, nullable=False),
+    Column("is_online", Boolean, server_default=text("FALSE")),
+    Column("observer_connected", Boolean, server_default=text("FALSE")),
+    Column("upi_availability", String(16)),
+    Column("health_score", Float),
+    Column("active_checkouts", Integer, server_default=text("0")),
+    Column("pending_verifications", Integer, server_default=text("0")),
+    Column("verified_today", Integer, server_default=text("0")),
+    Column("avg_latency_ms", BigInteger),
+    Column("created_at", BigInteger, nullable=False),
+)
+
 device_upi_apps = Table(
     "ap_device_upi_apps", metadata,
     Column("id", String(48), primary_key=True),
@@ -440,7 +457,6 @@ def ensure_schema(engine):
             "ap_audit": {"order_id": "VARCHAR(48)", "detail": "TEXT"},
             "ap_merchants": {"email": "VARCHAR(254)", "callback_url": "VARCHAR(1024)"},
             "ap_orders": {"mode": "VARCHAR(4) DEFAULT 'P2P'", "upi_id": "VARCHAR(321)"},
-feat/agentic-pay-15-worker-orchestration
             "ap_worker_health": {
                 "worker_id": "VARCHAR(48)",
                 "merchant_id": "VARCHAR(32)",
@@ -468,51 +484,7 @@ feat/agentic-pay-15-worker-orchestration
                 "match_reason": "TEXT",
                 "created_at": "BIGINT",
             },
-            "ap_five_channel_observations": {
-                "credit_event_id": "VARCHAR(64)",
-                "order_id": "VARCHAR(48)",
-                "worker_id": "VARCHAR(48)",
-                "merchant_id": "VARCHAR(32)",
-                "channel": "VARCHAR(32)",
-                "device_id": "VARCHAR(64)",
-                "receiver_account_id": "VARCHAR(32)",
-                "receiver_vpa": "VARCHAR(321)",
-                "transaction_reference": "VARCHAR(128)",
-                "utr": "VARCHAR(128)",
-                "amount_paise": "INTEGER",
-                "currency": "VARCHAR(8)",
-                "transaction_direction": "VARCHAR(16)",
-                "transaction_status": "VARCHAR(32)",
-                "transaction_timestamp": "BIGINT",
-                "observation_timestamp": "BIGINT",
-                "evidence_digest": "VARCHAR(64)",
-                "provenance_status": "VARCHAR(32)",
-                "consumed": "BOOLEAN",
-                "created_at": "BIGINT",
-            },
-            "ap_benchmark_results": {
-                "benchmark_name": "VARCHAR(128)",
-                "test_scenario": "VARCHAR(128)",
-                "worker_count": "INTEGER",
-                "concurrent_orders": "INTEGER",
-                "same_amount_orders": "INTEGER",
-                "false_positive_rate": "FLOAT",
-                "false_negative_rate": "FLOAT",
-                "duplicate_credit_rate": "FLOAT",
-                "reference_collision_rate": "FLOAT",
-                "callback_duplication_rate": "FLOAT",
-                "p50_latency_ms": "BIGINT",
-                "p95_latency_ms": "BIGINT",
-                "p99_latency_ms": "BIGINT",
-                "verified_within_120s_pct": "FLOAT",
-                "worker_utilization_pct": "FLOAT",
-                "unmatched_credit_rate": "FLOAT",
-                "recovery_time_ms": "BIGINT",
-                "created_at": "BIGINT",
-            },
-
             "ap_callback_outbox": {"payload_json": "TEXT"},
- main
         }.items():
             if not inspector.has_table(table):
                 continue

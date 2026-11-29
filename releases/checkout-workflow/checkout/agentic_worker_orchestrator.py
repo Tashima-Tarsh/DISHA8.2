@@ -28,9 +28,9 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from checkout.agentic_storage import (
     accounts, agent_sessions, audit, callback_outbox, credit_events,
-    devices, five_channel_observations, merchants, orders,
-    payment_matches, settlement_states, shared_test_orders, workers,
-    worker_health, benchmark_results,
+    devices, merchants, orders,
+    settlement_states, shared_test_orders, workers,
+    worker_health,
 )
 from checkout.agentic_callback_service import get_callback_service
 

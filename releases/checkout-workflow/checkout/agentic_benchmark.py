@@ -34,11 +34,11 @@ from sqlalchemy import select, text
 
 from checkout.agentic_storage import (
     accounts, agent_sessions, audit, callback_outbox, credit_events,
-    devices, merchants, orders, payment_matches, settlement_states,
+    devices, merchants, orders, settlement_states,
     workers, make_engine,
 )
 from checkout.agentic_worker_orchestrator import WorkerOrchestrator
-from checkout.agentic_payment_matcher import PaymentMatcher, get_payment_matcher
+from checkout.agentic_payment_matcher import get_payment_matcher
 
 
 class BenchmarkRunner:
