@@ -442,7 +442,7 @@ def proof(sid: str, b: Proof, request: Request, authorization: Authorization = N
     with request.app.state.engine.begin() as connection:
         row = auth(connection, sid, authorization)
         require_active(row)
-        return {"result": "EVIDENCE_REJECTED", **view(auth(connection, sid, authorization))}
+        return {"result": "EVIDENCE_REJECTED", **view(row)}
 
 
 @app.get("/api/sessions/{sid}/events")
