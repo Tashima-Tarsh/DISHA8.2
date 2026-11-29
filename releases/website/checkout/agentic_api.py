@@ -121,7 +121,7 @@ def require_owner(request: Request, authorization: Token = None):
     if claims is not None:
         email = (claims.get("email") or "").strip().lower()
         role = (claims.get("role") or "").strip().lower()
-        if (SUPERADMIN_EMAIL and email == SUPERADMIN_EMAIL) or role == "superadmin":
+        if email == SUPERADMIN_EMAIL or role == "superadmin":
             return
         raise HTTPException(403, "Super Admin privileges required")
     if not secrets.compare_digest(digest(token), request.app.state.owner_token_hash):
