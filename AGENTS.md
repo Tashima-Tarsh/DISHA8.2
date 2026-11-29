@@ -21,4 +21,4 @@ One persistent environment: AWS PROD in ap-southeast-2. No Dev, UAT, staging or 
 
 Never commit production credentials, payment or mailbox contents, private signing keys or database dumps. Do not replace real device status with synthetic telemetry. Never convert simulated or payer-asserted payment evidence into a financially verified payment. Do not bypass security or application integrity checks.
 
-Until production cutover is independently verified, keep PROD_RELEASE_ENABLED unset or false. Never claim full synchronization or Android runtime availability based only on source import or passing tests.
+AWS deployment authority belongs only to DISHA8.2 main. Eligible deployed-source changes on main request a release after all CI jobs pass. Set the repository variable PROD_RELEASE_ENABLED=false to pause releases. Review production readiness before pushing changes; keep financial verification fail-closed and preserve rollback capability. Never claim full synchronization or Android runtime availability based only on source import, OIDC access or passing tests.
