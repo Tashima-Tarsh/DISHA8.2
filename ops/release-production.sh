@@ -137,7 +137,8 @@ for k in "${components[@]}"; do
   printf '%s: %s\n' "$k" "${digest[$k]}" >> "$GITHUB_STEP_SUMMARY"
 done
 # Validate the load balancer's actual target groups; both backends must be healthy.
-for target_group in "$PROD_CHECKOUT_TARGET_GROUP" "$PROD_AGENTIC_TARGET_GROUP"; do
+for k in checkout agentic; do
+  target_group=$(jq -er '.services[0].loadBalancers | if length == 1 then .[0].targetGroupArn else error("expected one production target group") end' "$work/$k.service.json")
   aws elbv2 describe-target-health --target-group-arn "$target_group" > "$work/target-health.json"
   jq -e '(.TargetHealthDescriptions|length)>0 and all(.TargetHealthDescriptions[]; .TargetHealth.State=="healthy")' "$work/target-health.json" >/dev/null
 done
