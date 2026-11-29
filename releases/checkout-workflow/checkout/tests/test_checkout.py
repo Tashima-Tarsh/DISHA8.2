@@ -93,6 +93,13 @@ def test_client_submitted_proof_is_always_rejected(client):
     assert response["financially_verified"] is False
 
 
+def test_proof_endpoint_rejects_missing_receipt(client):
+    _, path, headers = create(client)
+    response = client.post(path + "/proof", headers=headers, json={}).json()
+    assert response["result"] == "EVIDENCE_REJECTED"
+    assert response["financially_verified"] is False
+
+
 def test_expired_session(client):
     from checkout.storage import sessions
 
