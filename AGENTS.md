@@ -22,3 +22,7 @@ One persistent environment: AWS PROD in ap-southeast-2. No Dev, UAT, staging or 
 Never commit production credentials, payment or mailbox contents, private signing keys or database dumps. Do not replace real device status with synthetic telemetry. Never convert simulated or payer-asserted payment evidence into a financially verified payment. Do not bypass security or application integrity checks.
 
 AWS deployment authority belongs only to DISHA8.2 main. Eligible deployed-source changes on main request a release after all CI jobs pass. Set the repository variable PROD_RELEASE_ENABLED=false to pause releases. Review production readiness before pushing changes; keep financial verification fail-closed and preserve rollback capability. Never claim full synchronization or Android runtime availability based only on source import, OIDC access or passing tests.
+
+## Project tracking and documentation
+
+Every substantial change must create or reference a GitHub issue in DISHA8.2 before implementation. Update the issue with actual progress, related commits, validation and outstanding limitations. Close work only after acceptance criteria and any required production verification are satisfied. Use the master Projects board when connected. Maintain product documentation in docs/wiki and publish corresponding Wiki pages when native Wiki access is available. Keep the README product-facing. Public issues must contain only sanitized information. CI failures are tracked by the dedicated main CI issue workflow; do not disable checks to close issues.
