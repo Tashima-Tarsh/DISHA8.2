@@ -61,11 +61,17 @@ async def lifespan(app):
         if desired_vpa:
             try:
                 with engine.begin() as conn:
-                    conn.execute(
-                        accounts.update().where(
-                            accounts.c.vpa.in_(("superadmin@upi", "fixture@example", "nitish@thenitishkr.in"))
-                        ).values(vpa=desired_vpa)
-                    )
+                    existing = conn.scalar(select(accounts.c.id).where(accounts.c.vpa == desired_vpa).limit(1))
+                    if not existing:
+                        target_id = conn.scalar(
+                            select(accounts.c.id)
+                            .where(accounts.c.vpa.in_(("superadmin@upi", "fixture@example", "nitish@thenitishkr.in")))
+                            .limit(1)
+                        )
+                        if target_id:
+                            conn.execute(
+                                accounts.update().where(accounts.c.id == target_id).values(vpa=desired_vpa)
+                            )
             except Exception as e:
                 log.warning("VPA update skipped: %s", e)
         cutoff = os.environ.get("AGENTIC_TEST_EXPIRE_BEFORE", "")
@@ -103,6 +109,8 @@ app.add_middleware(
         "https://disha8-2.thenitishkr.in",
         "https://merchant.disha8-2.thenitishkr.in",
         "https://superadmin.disha8-2.thenitishkr.in",
+        "https://checkout.disha8-2.thenitishkr.in",
+        "https://status.disha8-2.thenitishkr.in",
         "http://localhost:3000",
         "http://localhost:5173",
     ],

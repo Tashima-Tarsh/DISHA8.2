@@ -34,7 +34,19 @@ cleanup() {
   trap - EXIT INT TERM
   if (( rc != 0 )); then
     set +e
-    echo "::error::Release failed. Restoring prior ECS revisions and website index objects."
+    echo "::error::Release failed with exit code $rc at line ${BASH_LINENO[0]:-unknown}. Command: ${BASH_COMMAND:-unknown}"
+    for k in "${components[@]}"; do
+      echo "::group::ECS events for ${service[$k]}"
+      aws ecs describe-services --cluster "$PROD_ECS_CLUSTER" --services "${service[$k]}" --query 'services[0].events[:6]' --output json || true
+      echo "::endgroup::"
+      stopped=$(aws ecs list-tasks --cluster "$PROD_ECS_CLUSTER" --service-name "${service[$k]}" --desired-status STOPPED --query 'taskArns[:2]' --output text || true)
+      if [[ -n "$stopped" && "$stopped" != "None" ]]; then
+        echo "::group::Stopped tasks for ${service[$k]}"
+        aws ecs describe-tasks --cluster "$PROD_ECS_CLUSTER" --tasks $stopped --query 'tasks[].{task:taskArn,reason:stoppedReason,stopCode:stopCode,containers:containers[].{name:name,exitCode:exitCode,reason:reason}}' --output json || true
+        echo "::endgroup::"
+      fi
+    done
+    echo "::error::Restoring prior ECS revisions and website index objects."
     for k in "${changed[@]}"; do
       aws ecs update-service --cluster "$PROD_ECS_CLUSTER" --service "${service[$k]}" --task-definition "${previous[$k]}" >/dev/null || echo "::error::ECS rollback update failed for $k"
     done
@@ -126,13 +138,24 @@ for k in "${components[@]}"; do
   current=$(aws ecs describe-services --cluster "$PROD_ECS_CLUSTER" --services "${service[$k]}" --query 'services[0].taskDefinition' --output text)
   [[ "$current" == "${previous[$k]}" ]]
   changed+=("$k")
+  echo "::notice::Updating service $k (${service[$k]}) to task definition ${revision[$k]}..."
   aws ecs update-service --cluster "$PROD_ECS_CLUSTER" --service "${service[$k]}" --task-definition "${revision[$k]}" >/dev/null
+  echo "::notice::Waiting for service $k (${service[$k]}) to become stable..."
   aws ecs wait services-stable --cluster "$PROD_ECS_CLUSTER" --services "${service[$k]}"
+  echo "::notice::Service $k is stable. Checking task running states..."
   aws ecs describe-services --cluster "$PROD_ECS_CLUSTER" --services "${service[$k]}" > "$work/$k.after.json"
   jq -e --arg td "${revision[$k]}" '.services[0] | .taskDefinition==$td and .runningCount==.desiredCount and .deployments[0].rolloutState=="COMPLETED"' "$work/$k.after.json" >/dev/null
-  mapfile -t tasks < <(aws ecs list-tasks --cluster "$PROD_ECS_CLUSTER" --service-name "${service[$k]}" --desired-status RUNNING --query 'taskArns[]' --output text | tr '\t' '\n')
-  (( ${#tasks[@]} > 0 ))
-  aws ecs describe-tasks --cluster "$PROD_ECS_CLUSTER" --tasks "${tasks[@]}" > "$work/$k.tasks.json"
+  # Wait up to 60s for older draining tasks to stop so running tasks match the new revision
+  for attempt in {1..12}; do
+    mapfile -t tasks < <(aws ecs list-tasks --cluster "$PROD_ECS_CLUSTER" --service-name "${service[$k]}" --desired-status RUNNING --query 'taskArns[]' --output text | tr '\t' '\n')
+    if (( ${#tasks[@]} > 0 )); then
+      aws ecs describe-tasks --cluster "$PROD_ECS_CLUSTER" --tasks "${tasks[@]}" > "$work/$k.tasks.json"
+      if jq -e --arg td "${revision[$k]}" --arg name "${container[$k]}" --arg digest "${digest[$k]}" '(.failures|length)==0 and (.tasks|length)>0 and all(.tasks[]; .taskDefinitionArn==$td and .lastStatus=="RUNNING" and any(.containers[]; .name==$name and .imageDigest==$digest and .lastStatus=="RUNNING"))' "$work/$k.tasks.json" >/dev/null 2>&1; then
+        break
+      fi
+    fi
+    sleep 5
+  done
   jq -e --arg td "${revision[$k]}" --arg name "${container[$k]}" --arg digest "${digest[$k]}" '(.failures|length)==0 and (.tasks|length)>0 and all(.tasks[]; .taskDefinitionArn==$td and .lastStatus=="RUNNING" and any(.containers[]; .name==$name and .imageDigest==$digest and .lastStatus=="RUNNING"))' "$work/$k.tasks.json" >/dev/null
   printf '%s: %s\n' "$k" "${digest[$k]}" >> "$GITHUB_STEP_SUMMARY"
 done
