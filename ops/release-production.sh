@@ -140,23 +140,46 @@ for k in "${components[@]}"; do
   changed+=("$k")
   echo "::notice::Updating service $k (${service[$k]}) to task definition ${revision[$k]}..."
   aws ecs update-service --cluster "$PROD_ECS_CLUSTER" --service "${service[$k]}" --task-definition "${revision[$k]}" >/dev/null
-  echo "::notice::Waiting for service $k (${service[$k]}) to become stable..."
-  aws ecs wait services-stable --cluster "$PROD_ECS_CLUSTER" --services "${service[$k]}"
-  echo "::notice::Service $k is stable. Checking task running states..."
-  aws ecs describe-services --cluster "$PROD_ECS_CLUSTER" --services "${service[$k]}" > "$work/$k.after.json"
-  jq -e --arg td "${revision[$k]}" '.services[0] | .taskDefinition==$td and .runningCount==.desiredCount and .deployments[0].rolloutState=="COMPLETED"' "$work/$k.after.json" >/dev/null
-  # Wait up to 60s for older draining tasks to stop so running tasks match the new revision
-  for attempt in {1..12}; do
-    mapfile -t tasks < <(aws ecs list-tasks --cluster "$PROD_ECS_CLUSTER" --service-name "${service[$k]}" --desired-status RUNNING --query 'taskArns[]' --output text | tr '\t' '\n')
-    if (( ${#tasks[@]} > 0 )); then
-      aws ecs describe-tasks --cluster "$PROD_ECS_CLUSTER" --tasks "${tasks[@]}" > "$work/$k.tasks.json"
-      if jq -e --arg td "${revision[$k]}" --arg name "${container[$k]}" --arg digest "${digest[$k]}" '(.failures|length)==0 and (.tasks|length)>0 and all(.tasks[]; .taskDefinitionArn==$td and .lastStatus=="RUNNING" and any(.containers[]; .name==$name and .imageDigest==$digest and .lastStatus=="RUNNING"))' "$work/$k.tasks.json" >/dev/null 2>&1; then
-        break
+  echo "::notice::Waiting for service $k to run the expected revision and image digest..."
+  stable=false
+  for ((attempt=1; attempt<=60; attempt++)); do
+    aws ecs describe-services --cluster "$PROD_ECS_CLUSTER" --services "${service[$k]}" > "$work/$k.after.json"
+    if jq -e --arg td "${revision[$k]}" '
+      any(.services[].deployments[]; .taskDefinition==$td and .rolloutState=="FAILED")
+    ' "$work/$k.after.json" >/dev/null; then
+      echo "::error::ECS marked the deployment for $k as failed."
+      exit 1
+    fi
+    if jq -e --arg td "${revision[$k]}" '
+      (.failures|length)==0 and (.services|length)==1 and
+      (.services[0] | .taskDefinition==$td and .desiredCount>0 and
+       .runningCount==.desiredCount and .pendingCount==0 and
+       (.deployments|length)==1 and
+       any(.deployments[]; .status=="PRIMARY" and .taskDefinition==$td and .rolloutState=="COMPLETED"))
+    ' "$work/$k.after.json" >/dev/null; then
+      desired=$(jq -er '.services[0].desiredCount' "$work/$k.after.json")
+      aws ecs list-tasks --cluster "$PROD_ECS_CLUSTER" --service-name "${service[$k]}" \
+        --desired-status RUNNING --query 'taskArns' --output json > "$work/$k.task-arns.json"
+      mapfile -t tasks < <(jq -r '.[]' "$work/$k.task-arns.json")
+      if (( ${#tasks[@]} == desired )); then
+        aws ecs describe-tasks --cluster "$PROD_ECS_CLUSTER" --tasks "${tasks[@]}" > "$work/$k.tasks.json"
+        if jq -e --arg td "${revision[$k]}" --arg name "${container[$k]}" --arg digest "${digest[$k]}" --argjson desired "$desired" '
+          (.failures|length)==0 and (.tasks|length)==$desired and
+          all(.tasks[]; .taskDefinitionArn==$td and .lastStatus=="RUNNING" and
+              .healthStatus!="UNHEALTHY" and
+              any(.containers[]; .name==$name and .imageDigest==$digest and .lastStatus=="RUNNING"))
+        ' "$work/$k.tasks.json" >/dev/null; then
+          stable=true
+          break
+        fi
       fi
     fi
-    sleep 5
+    if (( attempt < 60 )); then sleep 10; fi
   done
-  jq -e --arg td "${revision[$k]}" --arg name "${container[$k]}" --arg digest "${digest[$k]}" '(.failures|length)==0 and (.tasks|length)>0 and all(.tasks[]; .taskDefinitionArn==$td and .lastStatus=="RUNNING" and any(.containers[]; .name==$name and .imageDigest==$digest and .lastStatus=="RUNNING"))' "$work/$k.tasks.json" >/dev/null
+  if [[ "$stable" != true ]]; then
+    echo "::error::Service $k did not reach the expected revision, task count and image digest."
+    exit 1
+  fi
   printf '%s: %s\n' "$k" "${digest[$k]}" >> "$GITHUB_STEP_SUMMARY"
 done
 # Validate the load balancer's actual target groups; both backends must be healthy.
