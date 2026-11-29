@@ -1,10 +1,7 @@
 """Database setup shared by the application and migrations."""
 import os
 
-from sqlalchemy import (
-    BigInteger, Boolean, Column, ForeignKey, Index, Integer, MetaData, String, Table,
-    Text, create_engine,
-)
+from sqlalchemy import Boolean, Column, Index, Integer, MetaData, String, Table, create_engine
 from sqlalchemy.engine import URL
 
 
@@ -60,7 +57,7 @@ receipts = Table(
 # returns from their UPI app and reports what they observed (UTR, amount
 # from SMS/success screen). server_confirmed=True only when the server's
 # own evidence source (bank webhook / PSP confirmation) independently
-# matches — never from client-submitted UTR alone.
+# matches - never from client-submitted UTR alone.
 debit_evidence = Table(
     "checkout_debit_evidence", metadata,
     Column("sid", String(64), primary_key=True),
@@ -102,19 +99,4 @@ vpa_routes = Table(
     Column("priority", Integer, nullable=False),
     Column("enabled", Boolean, nullable=False),
     Index("ix_checkout_vpa_routes_match", "route_key", "mode", "enabled", "priority"),
-)
-
-# Registered receiver devices bound to one merchant and one agent.
-devices = Table(
-    "ap_devices", metadata,
-    Column("device_id", String(64), primary_key=True),
-    Column("merchant_id", ForeignKey("ap_merchants.id"), nullable=False, index=True),
-    Column("agent_id", String(32), nullable=False, index=True),
-    Column("public_key_pem", Text, nullable=False),
-    Column("state", String(32), nullable=False, server_default="ENROLLMENT_PENDING"),
-    Column("created", BigInteger, nullable=False),
-    Column("last_heartbeat", BigInteger, nullable=True),
-    Column("app_version", String(32), nullable=True),
-    Column("revoked_at", BigInteger, nullable=True),
-    Column("revoked_reason", String(64), nullable=True),
 )

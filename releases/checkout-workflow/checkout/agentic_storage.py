@@ -372,6 +372,7 @@ callback_outbox = Table(
     Column("callback_url", String(1024), nullable=False),
     Column("event_type", String(32), nullable=False),
     Column("payload_hash", String(64), nullable=False),
+    Column("payload_json", Text),
     Column("attempts", Integer, nullable=False, server_default="0"),
     Column("max_attempts", Integer, nullable=False, server_default="10"),
     Column("next_retry_at", BigInteger, nullable=False),
@@ -431,12 +432,15 @@ def expire_previous_uat_links(engine, *, merchant_id, cutoff, timestamp):
 def ensure_schema(engine):
     """Create missing tables and add backward-compatible columns."""
     with engine.begin() as connection:
+        if connection.dialect.name == "postgresql":
+            connection.execute(text("SELECT pg_advisory_xact_lock(69151541)"))
         metadata.create_all(connection)
         inspector = inspect(connection)
         for table, additions in {
             "ap_audit": {"order_id": "VARCHAR(48)", "detail": "TEXT"},
             "ap_merchants": {"email": "VARCHAR(254)", "callback_url": "VARCHAR(1024)"},
             "ap_orders": {"mode": "VARCHAR(4) DEFAULT 'P2P'", "upi_id": "VARCHAR(321)"},
+feat/agentic-pay-15-worker-orchestration
             "ap_worker_health": {
                 "worker_id": "VARCHAR(48)",
                 "merchant_id": "VARCHAR(32)",
@@ -506,6 +510,9 @@ def ensure_schema(engine):
                 "recovery_time_ms": "BIGINT",
                 "created_at": "BIGINT",
             },
+
+            "ap_callback_outbox": {"payload_json": "TEXT"},
+ main
         }.items():
             columns = {c["name"] for c in inspector.get_columns(table)}
             for name, definition in additions.items():
