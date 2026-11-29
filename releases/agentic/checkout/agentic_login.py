@@ -14,7 +14,7 @@ from sqlalchemy import BigInteger, Column, String, Table, select
 
 from checkout.agentic_storage import merchants, metadata
 
-EMAIL = "nitish@thenitishkr.in"
+EMAIL = os.getenv("SUPERADMIN_EMAIL", "").strip().lower()
 ORIGIN = "https://agenticpay.thenitishkr.in"
 COOKIE = "__Host-agentic_session"
 TTL = 8 * 60 * 60
@@ -55,7 +55,7 @@ class PasswordLogin:
             if len(self.failures) >= 10:
                 raise HTTPException(429, "Too many failed sign-ins. Try again later.")
             valid = hmac.compare_digest(self.hash(password), self.verifier)
-            if email.strip().lower() != EMAIL or not valid:
+            if not EMAIL or email.strip().lower() != EMAIL or not valid:
                 self.failures.append(now)
                 raise HTTPException(401, "Invalid email or password")
             self.failures.clear()
