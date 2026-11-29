@@ -8,6 +8,20 @@ on:
 permissions:
   contents: read
 jobs:
+  release-contract:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate release script and local source contexts
+        run: |
+          bash -n ops/release-production.sh
+          test -f releases/checkout-workflow/Dockerfile
+          test -f releases/checkout-workflow/Dockerfile.n8n
+          test -f releases/agentic/Dockerfile.agentic
+          test -s releases/website/checkout/frontend/package-lock.json
+          test -s LICENSE && test -s NOTICE
   checkout:
     runs-on: ubuntu-24.04
     defaults:
@@ -285,7 +299,7 @@ jobs:
   release:
     name: Publish tested main commit to AWS production
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'Tashima-Tarsh/DISHA8.2' && vars.PROD_RELEASE_ENABLED == 'true'
-    needs: [checkout, agentic-pay, n8n-queue, n8n-regular, website, android-candidate-contract, android-candidate-apk]
+    needs: [release-contract, checkout, agentic-pay, n8n-queue, n8n-regular, website, android-candidate-contract, android-candidate-apk]
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     environment: production
@@ -340,4 +354,6 @@ jobs:
           aws-region: ap-southeast-2
           allowed-account-ids: ${{ env.PROD_AWS_ACCOUNT }}
       - name: Release tested artifacts and verify production
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: bash ops/release-production.sh
