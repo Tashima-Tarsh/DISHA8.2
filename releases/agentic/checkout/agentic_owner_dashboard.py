@@ -34,6 +34,17 @@ def external_callback_status(conn):
     return "CONFIGURED"
 
 
+def first_party_callback_status():
+    destination = os.getenv("AGENTIC_TEST_CALLBACK_URL", "").strip()
+    if destination != "https://checkout.disha8-2.thenitishkr.in/api/callbacks/email-credit":
+        return "CONFIGURATION_REQUIRED"
+    try:
+        callback_endpoint(destination)
+    except ValueError:
+        return "CONFIGURATION_REQUIRED"
+    return "CONFIGURED"
+
+
 @router.get("/dashboard/{tab}")
 def dashboard(request: Request, tab: str):
     engine = request.app.state.engine
@@ -70,6 +81,7 @@ def dashboard(request: Request, tab: str):
                 jobs.c.retry_at).order_by(jobs.c.created.desc()))
             return {"rows": data, "external_callback_status": external_callback_status(conn),
                 "internal_checkout_requires_external_callback": False,
+                "first_party_callback_status": first_party_callback_status(),
                 "note": "n8n configuration: " + ("configured" if os.getenv("AGENTIC_N8N_WEBHOOK") and os.getenv("AGENTIC_N8N_TOKEN") else "not configured") + ". Job records do not prove external execution."}
         if tab == "requests":
             data = rows(conn, select(agent_sessions.c.agent_id, agent_sessions.c.state,
