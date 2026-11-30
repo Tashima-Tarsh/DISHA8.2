@@ -152,10 +152,11 @@ def test_manual_mailbox_probe_without_order(tmp_path, monkeypatch):
     with e.begin() as c:
         c.execute(merchants.insert().values(id=mid, name="test", token_hash="d"*64))
         c.execute(accounts.insert().values(id=aid, merchant_id=mid, vpa="test@bank", bank="bank", holder="test", account_cipher="fixture", mobile_cipher="fixture", last4="4784", account_type="PERSONAL"))
-        c.execute(email_test_config.insert().values(id=1, account_id=aid, mailbox="owner@gmail.com", sender="noreply@slice.bank.in", credential_cipher="fixture", version="v", status="CONNECTED_MONITORING"))
+        c.execute(email_test_config.insert().values(id=1, account_id=aid, mailbox="owner@gmail.com", sender="noreply@slice.bank.in", credential_cipher="fixture", version="v", status="CONNECTED_MONITORING", last_poll=int(time.time())))
     service = SimpleNamespace(state=SimpleNamespace(engine=e, account_cipher=SimpleNamespace(decrypt=lambda value: b"fixture")))
     seen = []
-    def connected(mailbox, password):
+    def connected(mailbox, password, sender):
+        assert sender == "noreply@slice.bank.in"
         seen.append(mailbox)
         return iter(())
     monkeypatch.setattr("checkout.email_test_pilot.messages", connected)
@@ -217,4 +218,107 @@ def test_rrn_only_is_durable_but_never_order_evidence(tmp_path):
         assert c.scalar(select(email_test_observations.c.order_id)) is None
         assert c.scalar(select(callback_outbox.c.id)) is None
         assert c.scalar(select(orders.c.status)) == "PENDING"
+    e.dispose()
+
+
+def test_slice_credit_with_balance_and_rejection_diagnostics(monkeypatch):
+    from collections import Counter
+    monkeypatch.setattr("checkout.email_test_pilot.dkim.DKIM.verify",lambda *a,**k: True)
+    msg=EmailMessage()
+    msg["From"]="noreply@slice.bank.in"
+    msg["To"]="owner@gmail.com"
+    msg["Date"]=formatdate(usegmt=True)
+    msg["Subject"]="Transaction alert"
+    msg["DKIM-Signature"]="d=slice.bank.in; h=from:to:date:subject; b=fixture"
+    msg.set_content("<p>UPI account XXXX4784 credited with INR 1.00.</p><p>RRN: 123456789012</p><p>Updated balance: INR 567.89</p>",subtype="html")
+    counts=Counter()
+    parsed=parse_verified_message(msg.as_bytes(),"owner@gmail.com","noreply@slice.bank.in","test@bank","4784",counts)
+    assert parsed["amount_minor"]==100 and parsed["reference"]=="123456789012"
+    assert set(parsed)=={"reference","order_reference","amount_minor","sent_at","message_digest"}
+    assert parsed["order_reference"] is None
+    assert parse_verified_message(msg.as_bytes(),"owner@gmail.com","noreply@slice.bank.in","test@bank","9999",counts) is None
+    assert counts=={"receiving_account_mismatch":1}
+
+
+def test_idle_poll_recovers_credit_after_checkout_expiry(tmp_path,monkeypatch):
+    from types import SimpleNamespace
+    from checkout.agentic_storage import email_unassigned_credits
+    from checkout.email_test_pilot import poll_once
+    e=create_engine("sqlite:///"+str(tmp_path/"recovery.db"))
+    metadata.create_all(e)
+    mid,aid,oid="a"*32,"b"*32,"c"*48
+    t=int(time.time())
+    with e.begin() as c:
+        c.execute(merchants.insert().values(id=mid,name="test",token_hash="d"*64))
+        c.execute(accounts.insert().values(id=aid,merchant_id=mid,vpa="test@bank",bank="bank",holder="test",account_cipher="fixture",mobile_cipher="fixture",last4="4784",account_type="PERSONAL"))
+        c.execute(email_test_config.insert().values(id=1,account_id=aid,mailbox="owner@gmail.com",sender="noreply@slice.bank.in",credential_cipher="fixture",version="v",status="CONNECTED_MONITORING",last_poll=t-61))
+        c.execute(orders.insert().values(id=oid,merchant_id=mid,account_id=aid,amount_minor=100,created=t-200,expires=t-80,status="PENDING"))
+        c.execute(email_test_orders.insert().values(order_id=oid,account_id=aid,config_version="v"))
+    service=SimpleNamespace(state=SimpleNamespace(engine=e,account_cipher=SimpleNamespace(decrypt=lambda value:b"fixture")))
+    monkeypatch.setattr("checkout.email_test_pilot.messages",lambda *a:iter([b"fixture"]))
+    monkeypatch.setattr("checkout.email_test_pilot.parse_verified_message",lambda *a:dict(reference="123456789012",order_reference=None,amount_minor=100,sent_at=t-10,message_digest="e"*64))
+    assert poll_once(service)==1
+    assert poll_once(service)==0
+    with e.connect() as c:
+        assert c.scalar(select(email_unassigned_credits.c.reference))=="123456789012"
+        assert c.scalar(select(email_test_observations.c.order_id)) is None
+        assert c.scalar(select(callback_outbox.c.id)) is None
+    e.dispose()
+
+
+def test_rrn_only_first_party_callback_without_order(tmp_path,monkeypatch):
+    import json
+    from checkout.agentic_storage import email_credit_callbacks, email_unassigned_credits
+    from checkout.email_test_pilot import record_unassigned_credit, queue_credit_tests, dispatch_credit_test
+    e=create_engine("sqlite:///"+str(tmp_path/"credit-callback.db"))
+    metadata.create_all(e)
+    monkeypatch.setattr(app.state,"engine",e,raising=False)
+    url="https://checkout.disha8-2.thenitishkr.in/api/callbacks/credit"
+    monkeypatch.setenv("AGENTIC_TEST_CALLBACK_URL",url)
+    monkeypatch.setenv("AGENTIC_CALLBACK_ALLOWED_URLS",url)
+    mid,aid="a"*32,"b"*32
+    t=int(time.time())
+    cfg=dict(id=1,account_id=aid,mailbox="owner@gmail.com",sender="noreply@slice.bank.in",credential_cipher="fixture",version="v",status="CONNECTED_MONITORING")
+    parsed=dict(reference="123456789012",order_reference=None,amount_minor=100,sent_at=t,message_digest="e"*64)
+    with e.begin() as c:
+        c.execute(merchants.insert().values(id=mid,name="test",token_hash="d"*64))
+        c.execute(accounts.insert().values(id=aid,merchant_id=mid,vpa="test@bank",bank="bank",holder="test",account_cipher="fixture",mobile_cipher="fixture",last4="4784",account_type="PERSONAL"))
+        c.execute(email_test_config.insert().values(**cfg))
+        assert record_unassigned_credit(c,cfg,parsed,t)
+        assert record_unassigned_credit(c,cfg,{**parsed,"reference":"987654321098","message_digest":"f"*64,"amount_minor":200},t)
+        assert record_unassigned_credit(c,cfg,{**parsed,"reference":"111111111111","message_digest":"1"*64,"sent_at":t-86401},t)
+        queue_credit_tests(c,cfg,t)
+        queue_credit_tests(c,cfg,t)
+        job=c.execute(select(email_credit_callbacks)).mappings().one()
+        assert job["reference"]==parsed["reference"]
+        assert c.scalar(select(orders.c.id)) is None
+        assert c.scalar(select(callback_outbox.c.id)) is None
+    sent=[]
+    def fail_once(row,endpoint):
+        sent.append(row)
+        raise OSError("fixture")
+    monkeypatch.setattr("checkout.email_test_pilot.send_callback",fail_once)
+    with e.begin() as c:
+        dispatch_credit_test(c,t)
+        retry=c.execute(select(email_credit_callbacks)).mappings().one()
+        assert retry["attempts"]==1 and retry["delivered_at"] is None
+        assert retry["next_retry_at"]==t+5
+    client=TestClient(app)
+    row=sent[0]
+    headers={"Idempotency-Key":row["id"],"X-Disha-Event":row["event_type"],"Content-Type":"application/json"}
+    payload=json.loads(row["payload_json"])
+    assert payload=={"event_type":"CREDIT_RECEIVED","rrn":parsed["reference"],"amount_minor":100,"currency":"INR","timestamp":t,"order_status":"UNMATCHED","financially_verified":False}
+    assert client.post("/api/callbacks/credit",content=row["payload_json"],headers=headers).status_code==204
+    assert client.post("/api/callbacks/credit",content=row["payload_json"],headers=headers).status_code==204
+    assert client.post("/api/callbacks/credit",content="{}",headers=headers).status_code==404
+    assert client.post("/api/callbacks/credit",content=row["payload_json"],headers={**headers,"Idempotency-Key":"cb_"+"0"*44}).status_code==404
+    assert client.post("/api/callbacks/credit",content=row["payload_json"],headers={**headers,"X-Disha-Order":"c"*48}).status_code==404
+    monkeypatch.setattr("checkout.email_test_pilot.send_callback",lambda row,endpoint:sent.append(row))
+    with e.begin() as c:
+        dispatch_credit_test(c,t+5)
+        dispatch_credit_test(c,t+6)
+        assert c.scalar(select(email_credit_callbacks.c.delivered_at))==t+5
+        assert c.scalar(select(email_test_observations.c.order_id)) is None
+        assert c.scalar(select(evidence_consumption.c.order_id)) is None
+    assert len(sent)==2
     e.dispose()
