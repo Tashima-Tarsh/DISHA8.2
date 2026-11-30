@@ -2,6 +2,7 @@
 import asyncio
 import hashlib
 import imaplib
+import json
 import logging
 import os
 import re
@@ -20,13 +21,15 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, Field, SecretStr
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
-from checkout.agentic_api import ORDER_ID, Token, require_owner, enqueue_callback, callback_endpoint, dispatch_callback
-from checkout.agentic_storage import accounts, merchants, orders, email_test_config, email_test_orders, email_test_observations, email_unassigned_credits, callback_outbox, audit
+from checkout.agentic_api import ORDER_ID, Token, require_owner, enqueue_callback, callback_endpoint, dispatch_callback, send_callback
+from checkout.agentic_storage import accounts, merchants, orders, email_test_config, email_test_orders, email_test_observations, email_unassigned_credits, email_credit_callbacks, callback_outbox, audit
 
 router = APIRouter(prefix="/api")
 log = logging.getLogger(__name__)
 HOST = "imap.gmail.com"
 EVENT = "EMAIL_CREDIT_OBSERVED"
+CREDIT_EVENT = "CREDIT_RECEIVED"
+CREDIT_TEST_URL = "https://checkout.disha8-2.thenitishkr.in/api/callbacks/credit"
 POLL_LOCK = Lock()
 IDLE_POLL_SECONDS = 60
 
@@ -207,6 +210,77 @@ def record_unassigned_credit(conn,cfg,parsed,now):
     return True
 
 
+def credit_payload(credit):
+    """Stable account-level notification: no balance, checkout ID or settlement claim."""
+    return json.dumps({"event_type":CREDIT_EVENT,"rrn":credit["reference"],
+                       "amount_minor":credit["amount_minor"],"currency":"INR",
+                       "timestamp":credit["sent_at"],"order_status":"UNMATCHED",
+                       "financially_verified":False},sort_keys=True)
+
+
+def queue_credit_tests(conn,cfg,now):
+    """Recover recent genuine ₹1 credits for the configured test account only."""
+    destination=os.getenv("AGENTIC_TEST_CALLBACK_URL","").strip()
+    if destination!=CREDIT_TEST_URL:
+        return
+    try:
+        callback_endpoint(destination)
+    except ValueError:
+        return
+    live=conn.execute(select(email_test_config).where(email_test_config.c.id==1).with_for_update()).mappings().first()
+    if not live or live["version"]!=cfg["version"]:
+        return
+    rows=conn.execute(select(email_unassigned_credits).where(
+        email_unassigned_credits.c.account_id==live["account_id"],
+        email_unassigned_credits.c.config_version==live["version"],
+        email_unassigned_credits.c.amount_minor==100,
+        email_unassigned_credits.c.sent_at>=now-86400,
+        email_unassigned_credits.c.sent_at<=now,
+        ~select(email_credit_callbacks.c.reference).where(
+            email_credit_callbacks.c.reference==email_unassigned_credits.c.reference).exists()
+    ).order_by(email_unassigned_credits.c.sent_at).limit(20)).mappings().all()
+    for credit in rows:
+        try:
+            with conn.begin_nested():
+                conn.execute(email_credit_callbacks.insert().values(
+                    reference=credit["reference"],id="cb_"+secrets.token_hex(22),
+                    created_at=now,next_retry_at=now))
+        except IntegrityError:
+            continue
+
+
+def dispatch_credit_test(conn,now):
+    job=conn.execute(select(email_credit_callbacks).where(
+        email_credit_callbacks.c.delivered_at.is_(None),
+        email_credit_callbacks.c.dead_lettered_at.is_(None),
+        email_credit_callbacks.c.next_retry_at<=now
+    ).order_by(email_credit_callbacks.c.next_retry_at).limit(1).with_for_update(skip_locked=True)).mappings().first()
+    if not job:
+        return
+    credit=conn.execute(select(email_unassigned_credits).where(
+        email_unassigned_credits.c.reference==job["reference"])).mappings().first()
+    cfg=conn.execute(select(email_test_config).where(email_test_config.c.id==1)).mappings().first()
+    attempts=job["attempts"]+1
+    values={"attempts":attempts}
+    try:
+        destination=os.getenv("AGENTIC_TEST_CALLBACK_URL","").strip()
+        if destination!=CREDIT_TEST_URL or not credit or not cfg or credit["account_id"]!=cfg["account_id"] or credit["config_version"]!=cfg["version"] or credit["amount_minor"]!=100:
+            raise ValueError("Credit test no longer authorized")
+        send_callback({"id":job["id"],"event_type":CREDIT_EVENT,"order_id":"",
+                       "payload_json":credit_payload(credit)},callback_endpoint(destination))
+    except ValueError:
+        values["dead_lettered_at"]=now
+    except Exception:
+        if attempts>=10:
+            values["dead_lettered_at"]=now
+        else:
+            values["next_retry_at"]=now+min(5*2**(attempts-1),300)
+    else:
+        values["delivered_at"]=now
+    conn.execute(email_credit_callbacks.update().where(email_credit_callbacks.c.reference==job["reference"]).values(**values))
+    log.info("Credit test callback %s", "delivered" if "delivered_at" in values else "failed" if "dead_lettered_at" in values else "retry")
+
+
 def match_observation(conn,cfg,parsed,now):
     account=conn.execute(select(accounts).where(accounts.c.id==cfg["account_id"]).with_for_update()).mappings().first()
     live=conn.execute(select(email_test_config).where(email_test_config.c.id==1).with_for_update()).mappings().first()
@@ -280,6 +354,10 @@ def poll_once(app, check_mailbox=False):
             with engine.begin() as conn:
                 conn.execute(email_test_config.update().where(email_test_config.c.id==1,email_test_config.c.version==cfg["version"]).values(status=status,last_poll=int(time.time())))
         with engine.begin() as conn:
+            queue_credit_tests(conn,cfg,int(time.time()))
+        with engine.begin() as conn:
+            dispatch_credit_test(conn,int(time.time()))
+        with engine.begin() as conn:
             row=conn.execute(select(callback_outbox).where(callback_outbox.c.event_type==EVENT,callback_outbox.c.delivered_at.is_(None),callback_outbox.c.dead_lettered_at.is_(None),callback_outbox.c.next_retry_at<=int(time.time())).limit(1).with_for_update(skip_locked=True)).mappings().first()
             if row:
                 dispatch_callback(conn,row,int(time.time()))
@@ -340,6 +418,10 @@ def mailbox_status(request:Request,authorization:Token=None):
             recent=[dict(utr_rrn=x["reference"],rrn=x["reference"],amount_minor=x["amount_minor"],timestamp=x["observed_at"],sender=cfg["sender"],recipient_vpa=vpa,evidence_classification="SUPPORTING_EVIDENCE_ONLY") for x in conn.execute(select(email_test_observations).where(email_test_observations.c.account_id==cfg["account_id"]).order_by(email_test_observations.c.observed_at.desc()).limit(20)).mappings()]
             recent.extend(dict(utr_rrn=x["reference"],rrn=x["reference"],amount_minor=x["amount_minor"],timestamp=x["observed_at"],sender=cfg["sender"],recipient_vpa=vpa,evidence_classification="UNASSIGNED_BANK_CREDIT") for x in conn.execute(select(email_unassigned_credits).where(email_unassigned_credits.c.account_id==cfg["account_id"],email_unassigned_credits.c.config_version==cfg["version"]).order_by(email_unassigned_credits.c.observed_at.desc()).limit(20)).mappings())
             recent=sorted(recent,key=lambda x:x["timestamp"],reverse=True)[:20]
+            for item in recent:
+                if item["evidence_classification"]=="UNASSIGNED_BANK_CREDIT":
+                    job=conn.execute(select(email_credit_callbacks).where(email_credit_callbacks.c.reference==item["rrn"])).mappings().first()
+                    item["callback_status"]="NOT_QUEUED" if not job else "DELIVERED" if job["delivered_at"] is not None else "FAILED" if job["dead_lettered_at"] is not None else "PENDING"
         return {"config":{"status":cfg["status"] if cfg else "NOT_CONFIGURED","is_configured":bool(cfg),"authorized_email":cfg["mailbox"] if cfg else None,"bank_sender":cfg["sender"] if cfg else None,"receiving_vpa":vpa,"last_sync_timestamp":cfg["last_poll"] if cfg else None,"observed_messages_count":len(recent),"provider":"Gmail IMAP read-only access","can_declare_settlement":False},"recent_observations":recent,"active_1inr_sessions":[]}
 
 @router.post("/superadmin/email-observer/poll")
@@ -360,9 +442,11 @@ async def receive_checkout_callback(request: Request):
         raise HTTPException(404, "Callback unavailable")
     callback_id = request.headers.get("Idempotency-Key", "")
     order_id = request.headers.get("X-Disha-Order", "")
+    event_type=request.headers.get("X-Disha-Event")
     if (not re.fullmatch(r"cb_[0-9a-f]{44}", callback_id)
-            or not ORDER_ID.fullmatch(order_id)
-            or request.headers.get("X-Disha-Event") != EVENT
+            or event_type not in {EVENT,CREDIT_EVENT}
+            or (event_type==EVENT and not ORDER_ID.fullmatch(order_id))
+            or (event_type==CREDIT_EVENT and order_id)
             or request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/json"):
         raise HTTPException(404, "Callback unavailable")
     body = bytearray()
@@ -371,6 +455,18 @@ async def receive_checkout_callback(request: Request):
             raise HTTPException(413, "Callback too large")
         body.extend(chunk)
     with request.app.state.engine.connect() as conn:
+        if event_type==CREDIT_EVENT:
+            job=conn.execute(select(email_credit_callbacks).where(
+                email_credit_callbacks.c.id==callback_id,
+                email_credit_callbacks.c.dead_lettered_at.is_(None))).mappings().first()
+            credit=conn.execute(select(email_unassigned_credits).where(
+                email_unassigned_credits.c.reference==job["reference"])).mappings().first() if job else None
+            cfg=conn.execute(select(email_test_config).where(email_test_config.c.id==1)).mappings().first()
+            if (not credit or not cfg or credit["account_id"]!=cfg["account_id"]
+                    or credit["config_version"]!=cfg["version"] or credit["amount_minor"]!=100
+                    or not secrets.compare_digest(credit_payload(credit).encode(),bytes(body))):
+                raise HTTPException(404,"Callback unavailable")
+            return Response(status_code=204)
         row = conn.execute(select(callback_outbox).where(
             callback_outbox.c.id == callback_id,
             callback_outbox.c.order_id == order_id,
