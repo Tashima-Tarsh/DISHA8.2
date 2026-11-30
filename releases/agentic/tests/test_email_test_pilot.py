@@ -5,7 +5,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, select
 from checkout.agentic_app import app
 from checkout.agentic_storage import metadata, accounts, merchants, orders, amount_reservations, email_test_config, email_test_orders, email_test_observations, evidence_consumption, callback_outbox
-from checkout.email_test_pilot import parse_verified_message, match_observation
+from checkout.email_test_pilot import parse_verified_message, match_observation, payment_reference
 
 def test_signed_credit_parser(monkeypatch):
     monkeypatch.setattr("checkout.email_test_pilot.dkim.verify",lambda *a,**k: True)
@@ -15,9 +15,13 @@ def test_signed_credit_parser(monkeypatch):
     msg["Date"]=formatdate(usegmt=True)
     msg["Subject"]="UPI credit"
     msg["DKIM-Signature"]="d=bank.example; h=from:to:date:subject; b=fixture"
-    msg.set_content("UPI account XXXX1234 credited with INR 1.00. RRN: 123456789012.")
+    msg.set_content("UPI account XXXX1234 credited with INR 1.00. RRN: 123456789012.\nRemarks: "+payment_reference("c"*48))
     p=parse_verified_message(msg.as_bytes(),"owner@gmail.com","alert@bank.example","test@bank","1234")
     assert p["reference"]=="123456789012" and p["amount_minor"]==100
+    assert p["order_reference"]==payment_reference("c"*48)
+    msg.set_content("UPI account XXXX1234 credited with INR 1.00. RRN: 123456789012.")
+    assert parse_verified_message(msg.as_bytes(),"owner@gmail.com","alert@bank.example","test@bank","1234") is None
+    msg.set_content("UPI account XXXX1234 credited with INR 1.00. RRN: 123456789012.\nRemarks: "+payment_reference("c"*48))
     assert parse_verified_message(msg.as_bytes(),"owner@gmail.com","alert@bank.example","test@bank","9999") is None
     monkeypatch.setattr("checkout.email_test_pilot.dkim.verify",lambda *a,**k: False)
     assert parse_verified_message(msg.as_bytes(),"owner@gmail.com","alert@bank.example","test@bank","1234") is None
@@ -37,18 +41,26 @@ def test_durable_rrn_and_no_financial_settlement(tmp_path,monkeypatch):
         c.execute(email_test_config.insert().values(**cfg))
         c.execute(orders.insert().values(id=oid,merchant_id=mid,account_id=aid,amount_minor=100,created=t-5,expires=t+115,status="PENDING"))
         c.execute(email_test_orders.insert().values(order_id=oid,account_id=aid,config_version="v"))
-        c.execute(amount_reservations.insert().values(order_id=oid,account_id=aid,payable_minor=100))
-        p=dict(reference="123456789012",amount_minor=100,sent_at=t,message_digest="e"*64)
+        other="f"*48
+        c.execute(orders.insert().values(id=other,merchant_id=mid,account_id=aid,amount_minor=100,created=t-5,expires=t+115,status="PENDING"))
+        c.execute(email_test_orders.insert().values(order_id=other,account_id=aid,config_version="v"))
+        p=dict(reference="123456789012",order_reference=payment_reference(oid),amount_minor=100,sent_at=t,message_digest="e"*64)
+        assert not match_observation(c,cfg,{**p,"order_reference":payment_reference("0"*48)},t)
+        assert not match_observation(c,cfg,{k:v for k,v in p.items() if k!="order_reference"},t)
         assert not match_observation(c,cfg,{**p,"sent_at":t-6},t)
         assert not match_observation(c,cfg,{**p,"amount_minor":101},t)
         assert match_observation(c,cfg,p,t)
         assert not match_observation(c,cfg,p,t)
-        assert c.scalar(select(orders.c.status))=="PENDING"
+        assert set(c.scalars(select(orders.c.status)))=={"PENDING"}
+        assert c.scalar(select(email_test_observations.c.order_id))==oid
+        assert not match_observation(c,cfg,{**p,"order_reference":payment_reference(other)},t)
         assert c.scalar(select(evidence_consumption.c.order_id)) is None
         assert '"rrn": "123456789012"' in c.scalar(select(callback_outbox.c.payload_json))
     client=TestClient(app)
     data=client.get("/api/checkout/"+oid+"/email-observation").json()
     assert data["rrn"]=="123456789012" and data["financially_verified"] is False
+    assert data["payment_reference"]==payment_reference(oid)
+    assert client.get("/api/checkout/"+other+"/email-observation").json()["observed"] is False
     assert client.get("/api/superadmin/email-observer/status").status_code==401
     assert client.post("/api/superadmin/email-observer/poll").status_code==401
     assert client.post("/api/checkout/submit-utr/"+oid,json={"utr":"123456789012"}).status_code==410
