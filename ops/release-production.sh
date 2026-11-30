@@ -96,6 +96,39 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
+# A duplicate request for a fully verified, still-live release is read-only.
+# Do not replace an immutable tag with a fresh, non-reproducible image build.
+# Incomplete releases still require the original tested artifacts.
+release_tag="prod-$GITHUB_SHA"
+if gh release view "$release_tag" --repo "$GITHUB_REPOSITORY" --json body --jq .body > "$work/prior-release.md" 2>/dev/null; then
+  [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$release_tag" --jq '.object.sha')" == "$GITHUB_SHA" ]]
+  grep -Fx "Commit: \`$GITHUB_SHA\`" "$work/prior-release.md" >/dev/null
+  for k in "${components[@]}"; do
+    aws ecs describe-services --cluster "$PROD_ECS_CLUSTER" --services "${service[$k]}" > "$work/$k.duplicate.json"
+    jq -e '(.failures|length)==0 and (.services|length)==1 and (.services[0] | .desiredCount>0 and .runningCount==.desiredCount and .pendingCount==0 and (.deployments|length)==1 and .deployments[0].rolloutState=="COMPLETED")' "$work/$k.duplicate.json" >/dev/null
+    td=$(jq -er '.services[0].taskDefinition' "$work/$k.duplicate.json")
+    live_digest=$(aws ecr describe-images --repository-name "${repo[$k]}" --image-ids "imageTag=$GITHUB_SHA" --query 'imageDetails[0].imageDigest' --output text)
+    [[ "$live_digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+    grep -Fx "| $k | ${td##*:} | \`$live_digest\` |" "$work/prior-release.md" >/dev/null
+    aws ecs describe-task-definition --task-definition "$td" > "$work/$k.duplicate-task.json"
+    jq -e --arg name "${container[$k]}" --arg image "$registry/${repo[$k]}@$live_digest" '([.taskDefinition.containerDefinitions[] | select(.name==$name and .image==$image)]|length)==1' "$work/$k.duplicate-task.json" >/dev/null
+    aws ecs list-tasks --cluster "$PROD_ECS_CLUSTER" --service-name "${service[$k]}" --desired-status RUNNING --query taskArns --output json > "$work/$k.duplicate-arns.json"
+    mapfile -t duplicate_tasks < <(jq -r '.[]' "$work/$k.duplicate-arns.json")
+    (( ${#duplicate_tasks[@]} > 0 ))
+    aws ecs describe-tasks --cluster "$PROD_ECS_CLUSTER" --tasks "${duplicate_tasks[@]}" > "$work/$k.duplicate-running.json"
+    desired=$(jq -er '.services[0].desiredCount' "$work/$k.duplicate.json")
+    jq -e --arg td "$td" --arg name "${container[$k]}" --arg digest "$live_digest" --argjson desired "$desired" '(.failures|length)==0 and (.tasks|length)==$desired and all(.tasks[]; .taskDefinitionArn==$td and .lastStatus=="RUNNING" and .healthStatus!="UNHEALTHY" and any(.containers[]; .name==$name and .imageDigest==$digest and .lastStatus=="RUNNING"))' "$work/$k.duplicate-running.json" >/dev/null
+  done
+  for key in "${keys[@]}"; do
+    [[ "$(aws s3api head-object --bucket "$PROD_WEBSITE_BUCKET" --key "$key" --query Metadata.release --output text)" == "$GITHUB_SHA" ]]
+  done
+  bash ops/verify-production.sh
+  [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')" == "$GITHUB_SHA" ]]
+  cp "$work/prior-release.md" "$RUNNER_TEMP/production-release.md"
+  printf '\nAlready verified release %s is live; no deployment or image replacement performed.\n' "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+  exit 0
+fi
+
 test -s release-artifacts/website/index.html
 test -d release-artifacts/website/assets
 test -s release-artifacts/react-app/index.html
@@ -137,7 +170,10 @@ for k in "${components[@]}"; do
   aws ecr batch-get-image --repository-name "${repo[$k]}" --image-ids "imageTag=$GITHUB_SHA" > "$work/$k.existing.json"
   if jq -e '(.images|length)==1' "$work/$k.existing.json" >/dev/null; then
     existing_id=$(jq -er '.images[0].imageManifest | fromjson | .config.digest' "$work/$k.existing.json")
-    [[ "$existing_id" == "$local_id" ]]
+    if [[ "$existing_id" != "$local_id" ]]; then
+      echo "::error::Immutable image already exists for this commit but differs from this build. If the release is incomplete, retry failed jobs in the original CI run to reuse its tested artifacts; do not overwrite the image."
+      exit 1
+    fi
   else
     jq -e '(.failures|length)==1 and .failures[0].failureCode=="ImageNotFound"' "$work/$k.existing.json" >/dev/null
     docker tag "${local_image[$k]}" "$image"
