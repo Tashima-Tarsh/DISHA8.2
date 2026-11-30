@@ -290,3 +290,12 @@ def test_agentic_router_is_not_mounted_on_legacy_checkout(client):
     paths = {route.path for route in client.app.routes}
     assert "/api/checkout/{order_id}/verify" not in paths
     assert "/api/checkout/{order_id}/txn-event" not in paths
+
+
+def test_retired_browser_ui_cannot_be_enabled(client):
+    for path, expected in (("/", "/agenticcheckouttest"), ("/admin", "/superadmin-login"), ("/agentic/dashboard", "/agent-portal")):
+        response = client.get(path, follow_redirects=False)
+        assert response.status_code == 307
+        assert response.headers["location"] == "https://disha8-2.thenitishkr.in" + expected
+    for path in ("/pdep-lab/", "/static/payment.html", "/react-ui/assets/"):
+        assert client.get(path).status_code == 404

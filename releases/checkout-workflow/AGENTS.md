@@ -1,6 +1,6 @@
 # DISHA 8.2 engineering rules
 
-Follow the root AGENTS.md and docs/react-only-production.md. This directory is the remaining checkout/workflow compatibility build context, not the Agentic backend or customer-facing React frontend. Do not extend its legacy PDEP UI or authentication. Retire it only after replacing its active production API/workflow dependencies and validating the release.
+Follow the root AGENTS.md and docs/react-only-production.md. This directory is the remaining checkout/workflow compatibility build context, not the Agentic backend or customer-facing React frontend. The PDEP research protocol, lab and bundled HTML startup are retired. The remaining session API is compatibility-only: retain existing database and signing/auth contracts until the active port-8081 service is migrated. Do not extend them or use them for Agentic features. Retire it only after replacing its active production API/workflow dependencies and validating the release.
 
 ## Component boundaries
 
