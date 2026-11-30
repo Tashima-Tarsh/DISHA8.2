@@ -316,17 +316,23 @@ def match_observation(conn,cfg,parsed,now):
             enqueue_callback(conn,order["id"],order["merchant_id"],url,EVENT,{"order_id":order["id"],"amount_minor":parsed["amount_minor"],"rrn":parsed["reference"],"reference":parsed["reference"],"payment_reference":payment_reference(order["id"]),"financially_verified":False,"status":"PENDING"},now)
     return True
 
-def poll_once(app, check_mailbox=False):
+def poll_once(app, check_mailbox=False, report=None):
     if not POLL_LOCK.acquire(blocking=False):
+        if report is not None:
+            report.update(status="POLL_BUSY", counts={})
         return 0
     try:
         engine=app.state.engine
         with engine.connect() as conn:
             cfg=conn.execute(select(email_test_config).where(email_test_config.c.id==1)).mappings().first()
             if not cfg:
+                if report is not None:
+                    report.update(status="NOT_CONFIGURED",counts={})
                 return 0
             acc=conn.execute(select(accounts).where(accounts.c.id==cfg["account_id"])).mappings().first()
             if not acc:
+                if report is not None:
+                    report.update(status="RECEIVING_ACCOUNT_NOT_FOUND",counts={})
                 return 0
             active=conn.scalar(select(orders.c.id).join(email_test_orders,email_test_orders.c.order_id==orders.c.id).where(email_test_orders.c.config_version==cfg["version"],orders.c.expires>int(time.time()),orders.c.status.in_(["AWAITING_PAYMENT","PENDING"]),~select(email_test_observations.c.order_id).where(email_test_observations.c.order_id==orders.c.id).exists()).limit(1))
         count=0
@@ -349,8 +355,10 @@ def poll_once(app, check_mailbox=False):
                 status="POLL_FAILED"
                 log.warning("Email observation polling failed")
             # Only aggregate rejection counts; never log raw messages, RRN or balances.
-            if active or check_mailbox or count or status=="POLL_FAILED":
-                log.info("Email observer scan status=%s new=%d counts=%s",status,count,dict(diagnostics))
+            if report is not None:
+                report.update(status=status,counts=dict(diagnostics))
+            if check_mailbox or count or status=="POLL_FAILED":
+                log.warning("Email observer scan status=%s new=%d counts=%s",status,count,dict(diagnostics))
             with engine.begin() as conn:
                 conn.execute(email_test_config.update().where(email_test_config.c.id==1,email_test_config.c.version==cfg["version"]).values(status=status,last_poll=int(time.time())))
         with engine.begin() as conn:
@@ -427,8 +435,9 @@ def mailbox_status(request:Request,authorization:Token=None):
 @router.post("/superadmin/email-observer/poll")
 def manual_poll(request:Request,authorization:Token=None):
     owner(request,authorization)
-    count=poll_once(request.app,check_mailbox=True)
-    return {"new_observations_found":count,**mailbox_status(request,authorization)}
+    report={}
+    count=poll_once(request.app,check_mailbox=True,report=report)
+    return {"new_observations_found":count,"scan":report,**mailbox_status(request,authorization)}
 
 @router.post("/callbacks/credit", status_code=204)
 async def receive_checkout_callback(request: Request):
