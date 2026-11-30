@@ -88,16 +88,27 @@ def parse_verified_message(raw, mailbox, sender, vpa, last4):
         return None
     try:
         msg = BytesParser(policy=policy.default).parsebytes(raw)
-        if any(len(msg.get_all(h, [])) != 1 for h in ("From","To","Date","Subject","DKIM-Signature")):
+        if any(len(msg.get_all(h, [])) != 1 for h in ("From","To","Date","Subject")):
             return None
         if parseaddr(msg["From"])[1].lower()!=sender or parseaddr(msg["To"])[1].lower()!=mailbox:
             return None
-        tags = dict((p.split("=",1)[0].strip().lower(),p.split("=",1)[1].strip()) for p in str(msg["DKIM-Signature"]).split(";") if "=" in p)
-        if tags.get("d","").lower()!=sender.rsplit("@",1)[1] or "l" in tags:
+        signatures=msg.get_all("DKIM-Signature", [])
+        if not 1<=len(signatures)<=5:
             return None
-        if not {"from","to","date","subject"}.issubset({x.strip().lower() for x in tags.get("h","").split(":")}):
-            return None
-        if not dkim.verify(raw, timeout=5):
+        verified=False
+        for idx, signature in enumerate(signatures):
+            tags = dict((p.split("=",1)[0].strip().lower(),p.split("=",1)[1].strip()) for p in str(signature).split(";") if "=" in p)
+            if tags.get("d","").lower()!=sender.rsplit("@",1)[1] or "l" in tags:
+                continue
+            if not {"from","to","date","subject"}.issubset({x.strip().lower() for x in tags.get("h","").split(":")}):
+                continue
+            try:
+                if dkim.DKIM(raw, timeout=5).verify(idx=idx):
+                    verified=True
+                    break
+            except Exception:
+                continue
+        if not verified:
             return None
         date=parsedate_to_datetime(str(msg["Date"]))
         if date.tzinfo is None:
