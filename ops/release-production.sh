@@ -5,6 +5,26 @@ umask 077
 : "${GITHUB_SHA:?}" "${PROD_AWS_ACCOUNT:?}" "${PROD_ECS_CLUSTER:?}" "${PROD_WEBSITE_BUCKET:?}" "${PROD_WEBSITE_DISTRIBUTION:?}"
 [[ "$GITHUB_SHA" =~ ^[a-f0-9]{40}$ ]]
 [[ "$(aws sts get-caller-identity --query Account --output text)" == "$PROD_AWS_ACCOUNT" ]]
+# An unset variable preserves the deployed allowlist; never allow wildcards.
+if [[ -n "${PROD_CALLBACK_ALLOWED_URLS:-}" ]]; then
+  python3 - <<'PY'
+import os
+from urllib.parse import urlsplit
+for value in os.environ["PROD_CALLBACK_ALLOWED_URLS"].split(","):
+    value = value.strip()
+    try:
+        url = urlsplit(value)
+        valid = (url.scheme == "https" and bool(url.hostname) and
+                 url.username is None and url.password is None and
+                 url.port in (None, 443) and not url.fragment and
+                 not any(ord(c) <= 32 or ord(c) >= 127 for c in value) and
+                 "*" not in value and chr(92) not in value)
+    except ValueError:
+        valid = False
+    if not valid:
+        raise SystemExit("Invalid production callback destination")
+PY
+fi
 registry="$PROD_AWS_ACCOUNT.dkr.ecr.$AWS_REGION.amazonaws.com"
 work=$(mktemp -d)
 components=(agentic checkout workflow)
@@ -124,9 +144,9 @@ for k in "${components[@]}"; do
   aws ecr batch-get-image --repository-name "${repo[$k]}" --image-ids "imageDigest=${digest[$k]}" > "$work/$k.published.json"
   [[ "$(jq -er '.images[0].imageManifest | fromjson | .config.digest' "$work/$k.published.json")" == "$local_id" ]]
   pin="$registry/${repo[$k]}@${digest[$k]}"
-  jq --arg name "${container[$k]}" --arg image "$pin" '
+  jq --arg name "${container[$k]}" --arg image "$pin" --arg callbacks "${PROD_CALLBACK_ALLOWED_URLS:-}" '
     . as $original | .taskDefinition |
-    .containerDefinitions |= map(if .name==$name then .image=$image | (if $name=="agentic" then .entryPoint=["python","-m","checkout.production_entrypoint"] | .command=[] else . end) else . end) |
+    .containerDefinitions |= map(if .name==$name then .image=$image | (if $name=="agentic" then .entryPoint=["python","-m","checkout.production_entrypoint"] | .command=[] | (if $callbacks != "" then .environment = ((.environment // [] | map(select(.name!="AGENTIC_CALLBACK_ALLOWED_URLS"))) + [{name:"AGENTIC_CALLBACK_ALLOWED_URLS",value:$callbacks}]) else . end) else . end) else . end) |
     del(.taskDefinitionArn,.revision,.status,.requiresAttributes,.compatibilities,.registeredAt,.registeredBy,.deregisteredAt) |
     if ($original.tags // [] | length)>0 then .tags=$original.tags else . end
   ' "$work/$k.original.json" > "$work/$k.register.json"
