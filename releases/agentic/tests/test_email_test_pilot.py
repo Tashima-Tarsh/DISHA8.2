@@ -32,7 +32,7 @@ def test_durable_rrn_and_no_financial_settlement(tmp_path,monkeypatch):
     monkeypatch.setattr(app.state,"engine",e,raising=False)
     t=int(time.time())
     mid,aid,oid="a"*32,"b"*32,"c"*48
-    url="https://checkout.disha8-2.thenitishkr.in/api/callbacks/email-credit"
+    url="https://checkout.disha8-2.thenitishkr.in/api/callbacks/credit"
     monkeypatch.setenv("AGENTIC_TEST_CALLBACK_URL",url)
     monkeypatch.setenv("AGENTIC_CALLBACK_ALLOWED_URLS",url)
     cfg=dict(id=1,account_id=aid,mailbox="owner@gmail.com",sender="alert@bank.example",credential_cipher="fixture",version="v",status="CONNECTED_MONITORING")
@@ -62,7 +62,7 @@ def test_durable_rrn_and_no_financial_settlement(tmp_path,monkeypatch):
         row=c.execute(select(callback_outbox)).mappings().one()
         assert row["callback_url"] == url
     headers={"Idempotency-Key":row["id"],"X-Disha-Event":"EMAIL_CREDIT_OBSERVED","X-Disha-Order":oid,"Content-Type":"application/json"}
-    endpoint="/api/callbacks/email-credit"
+    endpoint="/api/callbacks/credit"
     assert client.post(endpoint,content=row["payload_json"],headers=headers).status_code==204
     assert client.post(endpoint,content=row["payload_json"],headers=headers).status_code==204
     assert client.post(endpoint,content="{}",headers=headers).status_code==404
