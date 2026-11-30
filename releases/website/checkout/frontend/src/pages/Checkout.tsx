@@ -2,7 +2,7 @@ import React, { useState, useEffect, useCallback, useRef } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import { motion, AnimatePresence } from 'framer-motion'
 import QRCode from 'qrcode'
-import { Check, Copy, ShieldAlert, Lock, Sparkles, Smartphone, Mail, ArrowUpRight, CheckCircle2, Activity } from 'lucide-react'
+import { Check, Copy, ShieldAlert, Lock, Sparkles, Smartphone, ArrowUpRight } from 'lucide-react'
 
 import { API_ORIGIN } from '../lib/api'
 import { formatINR } from '../lib/format'
@@ -15,7 +15,10 @@ interface CheckoutPayload {
   expires: number
   upi_id: string
   status: string
-  upi_intent?: string
+  mode?: 'P2P' | 'P2M'
+  account_type?: 'PERSONAL' | 'MERCHANT'
+  upi_qr?: string
+  upi_intent?: string | null
   utr?: string | null
   settlement?: { satisfied?: boolean; state?: string; reason?: string }
 }
@@ -59,6 +62,8 @@ export const Checkout: React.FC = () => {
   const [verifyingDevice, setVerifyingDevice] = useState(false)
   const [qrDataUrl, setQrDataUrl] = useState('')
   const [copied, setCopied] = useState(false)
+  const [linkCopied, setLinkCopied] = useState(false)
+  const [linkError, setLinkError] = useState('')
   const [startingTest, setStartingTest] = useState(false)
   const chimePlayedRef = useRef(false)
 
@@ -152,22 +157,18 @@ export const Checkout: React.FC = () => {
     fetchOrder()
   }, [fetchOrder])
 
-  // Generate dynamic UPI QR whenever order loads
+  // One server-generated QR payload; no client-side merchant impersonation.
   useEffect(() => {
-    if (!order?.upi_id || !order?.amount_minor) return
-    const amountRupees = (order.amount_minor / 100).toFixed(2)
-    const upiUri = order.upi_intent || `upi://pay?pa=${encodeURIComponent(order.upi_id)}&pn=${encodeURIComponent(
-      'DISHA 8.2 Technologies'
-    )}&am=${amountRupees}&cu=INR&tr=${encodeURIComponent(order.id)}&tn=DISHA%208.2%20Payment`
-    
-    QRCode.toDataURL(upiUri, {
+    setQrDataUrl('')
+    if (!order?.upi_qr || !order.upi_qr.startsWith('upi://pay?')) return
+    let active = true
+    QRCode.toDataURL(order.upi_qr, {
       width: 240,
       margin: 1,
       color: { dark: '#1C2120', light: '#FFFFFF' },
-    })
-      .then(setQrDataUrl)
-      .catch(() => {})
-  }, [order])
+    }).then(url => { if (active) setQrDataUrl(url) }).catch(() => {})
+    return () => { active = false }
+  }, [order?.upi_qr])
 
   // Stage 3: Silent background verification polling while in payment stage
   useEffect(() => {
@@ -214,7 +215,21 @@ export const Checkout: React.FC = () => {
     }
   }
 
-  const upiIntentUri = order?.upi_intent || (order?.upi_id ? `upi://pay?pa=${encodeURIComponent(order.upi_id)}&pn=DISHA8.2&am=${((order.amount_minor) / 100).toFixed(2)}&cu=INR&tr=${encodeURIComponent(order.id)}&tn=DISHA8.2%20Payment` : '#')
+  const upiIntentUri = order?.mode === 'P2M' && order?.account_type === 'MERCHANT' &&
+    order.upi_intent?.startsWith('upi://pay?') ? order.upi_intent : null
+
+  const checkoutUrl = orderId ? new URL('/checkout/' + encodeURIComponent(orderId), 'https://disha8-2.thenitishkr.in').href : ''
+  const handleCopyCheckoutLink = async () => {
+    if (!checkoutUrl) return
+    setLinkError('')
+    try {
+      await navigator.clipboard.writeText(checkoutUrl)
+      setLinkCopied(true)
+      setTimeout(() => setLinkCopied(false), 2200)
+    } catch {
+      setLinkError('Unable to copy automatically. Copy the checkout link below.')
+    }
+  }
 
   return (
     <div
@@ -303,7 +318,7 @@ export const Checkout: React.FC = () => {
                   />
                 ) : (
                   <div className="w-48 h-48 flex items-center justify-center text-xs text-[#525B58]">
-                    Generating QR…
+                    {order.upi_qr ? 'Generating QR…' : 'QR unavailable; use the UPI ID.'}
                   </div>
                 )}
                 <div className="text-[10px] text-[#525B58] mt-1.5 font-medium">
@@ -311,15 +326,17 @@ export const Checkout: React.FC = () => {
                 </div>
               </div>
 
-              {/* Primary Mobile App Deep Link */}
-              <a
+              {/* Direct app payment only for registered merchant orders. */}
+              {upiIntentUri ? <a
                 href={upiIntentUri}
                 className="w-full py-3.5 px-4 rounded-2xl text-xs font-bold bg-[#065F46] hover:bg-[#08785C] text-white shadow-md shadow-[#065F46]/20 transition-all inline-flex items-center justify-center gap-2"
               >
                 <Smartphone className="w-4 h-4" />
-                <span>Pay via UPI App (Mobile Link)</span>
+                <span>Pay via UPI App</span>
                 <ArrowUpRight className="w-3.5 h-3.5" />
-              </a>
+              </a> : (
+                <p className="text-xs text-[#525B58]">Scan this QR using your UPI app, or copy the UPI ID and enter the exact amount.</p>
+              )}
 
               {/* Copy UPI ID */}
               <button
@@ -340,24 +357,19 @@ export const Checkout: React.FC = () => {
                 )}
               </button>
 
-              {/* Dual-Source Live Observation Status */}
-              <div className="p-3 rounded-xl bg-white border border-[#E5E0D5] text-left space-y-1.5 text-[10px]">
-                <div className="font-bold text-[#525B58] uppercase tracking-wider text-[9px]">
-                  Dual-Source Observation Engine Status
-                </div>
-                <div className="flex items-center justify-between">
-                  <span className="flex items-center gap-1.5 text-[#525B58]">
-                    <Smartphone className="w-3 h-3 text-[#065F46]" /> Cloud Android 15 Observer
-                  </span>
-                  <span className="font-semibold text-[#065F46]">Not independently verified</span>
-                </div>
-                <div className="flex items-center justify-between">
-                  <span className="flex items-center gap-1.5 text-[#525B58]">
-                    <Mail className="w-3 h-3 text-[#065F46]" /> Gmail IMAP Observer
-                  </span>
-                  <span className="font-semibold text-[#065F46]">Not independently verified</span>
-                </div>
-              </div>
+              <button
+                type="button"
+                onClick={handleCopyCheckoutLink}
+                className="w-full py-2.5 px-4 rounded-xl text-xs font-semibold bg-white border border-[#E5E0D5] text-[#1C2120] inline-flex items-center justify-center gap-2"
+              >
+                {linkCopied ? <Check className="w-4 h-4 text-[#065F46]" /> : <Copy className="w-4 h-4" />}
+                {linkCopied ? 'Checkout Link Copied' : 'Copy Checkout Link'}
+              </button>
+              {linkError && <div className="text-xs text-[#525B58]">
+                <p>{linkError}</p>
+                <input aria-label="Checkout link" readOnly value={checkoutUrl} onFocus={event => event.currentTarget.select()} className="w-full text-xs border rounded p-2" />
+              </div>}
+              <p className="text-[11px] text-[#525B58]">Waiting for payment confirmation automatically.</p>
             </motion.div>
           )}
 

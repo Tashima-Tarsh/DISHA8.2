@@ -14,7 +14,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Annotated, Literal
 from http.client import HTTPException as HTTPExceptionFromClient, HTTPSConnection
 from ipaddress import ip_address
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlencode, urlsplit
 
 from cryptography.fernet import Fernet
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
@@ -499,6 +499,19 @@ def require_open_checkout(order):
         raise HTTPException(410, "Checkout closed")
 
 
+def checkout_payment_links(vpa, holder, amount_minor, order_id, mode, account_type, mcc):
+    """Keep personal QR payments separate from registered merchant app intents."""
+    params = {"pa": vpa, "pn": holder or vpa,
+              "am": f"{amount_minor // 100}.{amount_minor % 100:02d}", "cu": "INR"}
+    merchant_intent = mode == "P2M" and account_type == "MERCHANT"
+    if merchant_intent:
+        params["tr"] = order_id
+        if mcc and re.fullmatch(r"[0-9]{4}", mcc):
+            params["mc"] = mcc
+    uri = "upi://pay?" + urlencode(params, quote_via=quote)
+    return {"upi_qr": uri, "upi_intent": uri if merchant_intent else None}
+
+
 @router.get("/checkout/{order_id}")
 def checkout_info(request: Request, order_id: str):
     with request.app.state.engine.connect() as conn:
@@ -514,12 +527,12 @@ def checkout_info(request: Request, order_id: str):
         ))
         if not vpa or vpa in ("superadmin@upi", "fixture@example", "nitish@thenitishkr.in"):
             vpa = os.getenv("AGENTIC_RECEIVING_UPI", "9082843142@slc")
-        account_type = conn.scalar(select(accounts.c.account_type).where(
+        account_details = conn.execute(select(accounts.c.account_type, accounts.c.mcc, accounts.c.holder).where(
             accounts.c.id == order["account_id"], accounts.c.merchant_id == order["merchant_id"],
-        ))
-        mcc = conn.scalar(select(accounts.c.mcc).where(
-            accounts.c.id == order["account_id"], accounts.c.merchant_id == order["merchant_id"],
-        ))
+        )).first()
+        account_type = account_details.account_type if account_details else None
+        mcc = account_details.mcc if account_details else None
+        holder = account_details.holder if account_details else None
         payable = conn.scalar(select(amount_reservations.c.payable_minor).where(
             amount_reservations.c.order_id == order_id,
             amount_reservations.c.account_id == order["account_id"]))
@@ -527,7 +540,9 @@ def checkout_info(request: Request, order_id: str):
                 "original_minor": order["amount_minor"],
                 "discount_minor": order["amount_minor"]-payable if payable is not None else 0,
                 "expires": order["expires"], "upi_id": vpa, "status": order["status"],
-                "account_type": account_type, "mcc": mcc}
+                "account_type": account_type, "mcc": mcc, "mode": order["mode"]}
+        result.update(checkout_payment_links(vpa, holder, result["amount_minor"], order_id,
+                                             order["mode"], account_type, mcc))
         current = dict(order, payable_minor=result["amount_minor"], upi_id=vpa)
         result["settlement"] = get_settlement(conn, current)
         if result["settlement"].get("satisfied") and order["status"] == "PAID":
