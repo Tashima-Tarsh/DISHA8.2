@@ -35,7 +35,7 @@ def test_p2p_qr_and_authorization(client):
     assert params["cu"] == ["INR"]
     assert "tr" in params and 1 <= len(params["tr"][0]) <= 35
     assert "tn" in params and params["tn"][0].startswith("ORD-")
-    assert "mc" in params and params["mc"][0] == "5411"
+    assert not {"mc", "tid", "mode"}.intersection(params)
     assert "url" in params and "/api/cb?sid=" in params["url"][0]
     assert session["token"] not in session["payment_uri"]
     assert client.get(path, params={"token": session["token"]}).status_code == 401
@@ -58,7 +58,7 @@ def test_personal_payment_uri_escapes_name_and_ignores_stale_mcc():
                        "name": "A & B + Café", "amount": 100, "mcc": "5411"})
     assert payment_uri == (
         "intent://pay?pa=person%40upi&pn=A%20%26%20B%20%2B%20Caf%C3%A9&am=1.00&cu=INR"
-        "&tn=ORD-ernal-100&mc=5411#Intent;scheme=upi;end"
+        "&tn=ORD-ernal-100#Intent;scheme=upi;end"
     )
 
 
@@ -218,7 +218,7 @@ def test_p2p_direct_does_not_require_route_or_mcc(client):
     data = result.json()
     assert data["vpa"] == "recipient@upi"
     assert data["mcc"] is None
-    assert "mc=5411" in data["payment_uri"]
+    assert not {"mc", "tid", "mode"}.intersection(parse_qs(urlsplit(data["payment_uri"]).query))
     assert data["financially_verified"] is False
 
 
@@ -264,7 +264,9 @@ def test_qr_encoder_receives_exact_payment_uri(client, monkeypatch, mode, mcc):
     assert payloads == [session["payment_uri"]]
     assert session["token"] not in payloads[0]
     params = parse_qs(urlsplit(payloads[0]).query)
-    assert params.get("mc") == (["5411"] if mode == "P2P" or mcc else [mcc])
+    assert params.get("mc") == (None if mode == "P2P" else [mcc or "5411"])
+    if mode == "P2P":
+        assert not {"mc", "tid", "mode"}.intersection(params)
 
 
 def test_legacy_verification_request_is_authenticated_and_unverified(client):
