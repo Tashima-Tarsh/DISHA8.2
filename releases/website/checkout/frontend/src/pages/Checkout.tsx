@@ -416,7 +416,7 @@ export const Checkout: React.FC = () => {
             >
               <div className="flex items-center justify-center gap-1.5 text-xs font-bold text-[#065F46]">
                 <Sparkles className="w-3.5 h-3.5" />
-                DISHA 8.2 Payment Confirmation
+                DISHA 8.2 Bank Credit Observed
               </div>
 
               <div className="w-14 h-14 mx-auto rounded-full bg-[#065F46] text-white flex items-center justify-center shadow-lg shadow-[#065F46]/30">
@@ -425,7 +425,7 @@ export const Checkout: React.FC = () => {
 
               <h2 className="text-xl font-extrabold text-[#1C2120] tracking-tight">Payment Received</h2>
               <p className="text-xs text-[#065F46] font-semibold">
-                Bank credit received. Your transaction reference has been recorded.
+                Bank credit matched to this session.
               </p>
 
               <div className="text-[clamp(1.5rem,4vw,1.75rem)] font-extrabold text-[#065F46] tracking-tight"
@@ -462,7 +462,7 @@ export const Checkout: React.FC = () => {
                 <div className="flex items-center justify-between py-1.5">
                   <span className="flex items-center gap-1.5 text-[#065F46] font-semibold">
                     <Check className="w-3.5 h-3.5" />
-                    {daace.state === 'CLOSED' ? 'DAACE Closed' : 'Credit Matched'}
+                    DAACE lifecycle
                   </span>
                   <span className="font-mono text-[#1C2120]">✓</span>
                 </div>
