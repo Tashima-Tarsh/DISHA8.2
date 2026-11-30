@@ -130,6 +130,17 @@ email_unassigned_credits = Table(
     Column("sent_at", BigInteger, nullable=False),
     Column("observed_at", BigInteger, nullable=False),
 )
+# First-party bank-credit test callbacks are separate from order callbacks.
+email_credit_callbacks = Table(
+    "ap_email_credit_callbacks", metadata,
+    Column("reference", ForeignKey("ap_email_unassigned_credits.reference"), primary_key=True),
+    Column("id", String(48), nullable=False, unique=True),
+    Column("created_at", BigInteger, nullable=False),
+    Column("attempts", Integer, nullable=False, server_default="0"),
+    Column("next_retry_at", BigInteger, nullable=False),
+    Column("delivered_at", BigInteger),
+    Column("dead_lettered_at", BigInteger),
+)
 # Only an independently authenticated source may eventually consume this ledger.
 # No public or worker ingestion endpoint is enabled by this schema.
 evidence_consumption = Table(
