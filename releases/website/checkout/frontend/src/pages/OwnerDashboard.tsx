@@ -138,7 +138,7 @@ export const OwnerDashboard: React.FC = () => {
 
   const callbackQ = useQuery({
     queryKey: ['sa-external-callback'],
-    queryFn: () => apiRequest<{ external_callback_status: 'NOT_REQUIRED' | 'CONFIGURATION_REQUIRED' | 'CONFIGURED' }>('/owner/dashboard/integrations', getToken),
+    queryFn: () => apiRequest<{ external_callback_status: 'NOT_REQUIRED' | 'CONFIGURATION_REQUIRED' | 'CONFIGURED'; first_party_callback_status?: 'CONFIGURATION_REQUIRED' | 'CONFIGURED' }>('/owner/dashboard/integrations', getToken),
     enabled: isAuthorized && tab === 'n8n',
   })
 
@@ -1102,6 +1102,8 @@ export const OwnerDashboard: React.FC = () => {
                 </div>
 
                 <div className="rounded-xl border border-[#E5E0D5] p-4 text-xs text-[#1C2120]">
+                  <div className="font-bold">Checkout callback allowlist</div>
+                  <div className="mt-1 mb-3">{callbackQ.isError ? 'Status unavailable' : callbackQ.data?.first_party_callback_status === 'CONFIGURED' ? 'Configured — delivery not yet verified' : callbackQ.data?.first_party_callback_status === 'CONFIGURATION_REQUIRED' ? 'Configuration required' : 'Checking configuration…'}</div>
                   <div className="font-bold">External merchant callbacks</div>
                   <div className="mt-1">{callbackQ.isError ? 'Status unavailable' : callbackQ.data?.external_callback_status === 'NOT_REQUIRED' ? 'Not required — no external destination registered' : callbackQ.data?.external_callback_status === 'CONFIGURED' ? 'Destination configured — delivery not yet verified' : callbackQ.data?.external_callback_status === 'CONFIGURATION_REQUIRED' ? 'Configuration required for registered external destinations' : 'Checking configuration…'}</div>
                   <p className="mt-1 text-[#525B58]">Internal checkout and receipt status do not require an external webhook.</p>
