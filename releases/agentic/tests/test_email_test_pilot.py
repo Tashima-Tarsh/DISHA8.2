@@ -330,3 +330,23 @@ def test_rrn_only_first_party_callback_without_order(tmp_path,monkeypatch):
         assert c.scalar(select(evidence_consumption.c.order_id)) is None
     assert len(sent)==2
     e.dispose()
+
+
+def test_slice_received_alert_with_masked_account_and_table_rrn(monkeypatch):
+    # Reproduce the reported Slice wording, with invented payer, RRN and balance.
+    # This tests extraction only; real DKIM verification needs the original message.
+    from collections import Counter
+    monkeypatch.setattr("checkout.email_test_pilot.dkim.DKIM.verify",lambda *a,**k: True)
+    msg=EmailMessage()
+    msg["From"]="SLICE SMALL FINANCE BANK LIMITED <noreply@slice.bank.in>"
+    msg["To"]="owner@gmail.com"
+    msg["Date"]=formatdate(usegmt=True)
+    msg["Subject"]="Received ₹1 in your slice account"
+    msg["DKIM-Signature"]="d=slice.bank.in; h=from:to:date:subject; b=fixture"
+    msg.set_content("<p>Hi Test,</p><p>You have received ₹1 via UPI in your slice bank account xx4784. Avl. Bal. ₹999.99</p><table><tr><td>Transaction date</td><td>30-Nov-26</td></tr><tr><td>From</td><td>Test Payer</td></tr><tr><td>RRN</td><td>123456789012</td></tr></table><p>Best,<br>Team slice<br>Digital safety tips</p>",subtype="html")
+    counts=Counter()
+    parsed=parse_verified_message(msg.as_bytes(),"owner@gmail.com","noreply@slice.bank.in","test@bank","4784",counts)
+    assert parsed and parsed["amount_minor"]==100 and parsed["reference"]=="123456789012"
+    assert parsed["order_reference"] is None
+    assert set(parsed)=={"reference","order_reference","amount_minor","sent_at","message_digest"}
+    assert not counts
