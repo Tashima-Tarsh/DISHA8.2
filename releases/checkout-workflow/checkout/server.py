@@ -146,15 +146,15 @@ def uri(row):
     tr = row.get("tr") or ""
     callback = row.get("callback") or ""
     tn = f"ORD-{row['id'][3:11]}-{row['amount']}"
-    mc = row.get("mcc") or "5411"
     params = dict(
         pa=row["vpa"],
         pn=row["name"],
         am=f"{rupees}.{paise:02}",
         cu="INR",
         tn=tn,
-        mc=mc,
     )
+    if row.get("mode") == "P2M":
+        params["mc"] = row.get("mcc") or "5411"
     if tr:
         params["tr"] = tr
     if callback:
