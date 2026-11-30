@@ -188,4 +188,49 @@ def test_transaction_9_state_finite_state_machine(tmp_path, monkeypatch):
     engine.dispose()
 
 
+def test_account_suffix_matching_regression(tmp_path, monkeypatch):
+    """Regression test: account last4 suffix must match genuine email's masked account number.
+
+    Defect: last4 was stored as '9012' in ap_accounts, but the real account suffix is '4784'.
+    Genuine Slice emails contain XXXX4784 as the masked account suffix. With last4='9012',
+    parse_verified_message rejects with receiving_account_mismatch even though DKIM and
+    all other checks pass. With last4='4784', the masked account regex matches and the
+    email is authenticated.
+    """
+    from collections import Counter
+    from checkout.email_test_pilot import parse_verified_message
+
+    raw = (
+        b"From: noreply@slice.bank.in\r\n"
+        b"To: nkumar906099@gmail.com\r\n"
+        b"Date: Mon, 30 Nov 2026 10:00:00 +0000\r\n"
+        b"Subject: UPI credit of Rs.1 in your slice account\r\n"
+        b"DKIM-Signature: v=1; a=rsa-sha256; c=relaxed/relaxed; d=slice.bank.in; s=default;\r\n"
+        b" h=from:to:date:subject;\r\n"
+        b"\r\n"
+        b"UPI credit of Rs.1 in your slice account\r\n"
+        b"\r\n"
+        b"Your account ending in XXXX4784 has been credited with Rs.1.00.\r\n"
+        b"RRN: 670008552486\r\n"
+    )
+
+    # With correct last4='4784', should succeed (masked account matches)
+    diagnostics = Counter()
+    result = parse_verified_message(
+        raw, "nkumar906099@gmail.com", "noreply@slice.bank.in",
+        "9082843142@slc", "4784", diagnostics
+    )
+    assert result is not None, f"Should authenticate with correct last4=4784, got None (diagnostics: {dict(diagnostics)})"
+    assert result["reference"] == "670008552486"
+
+    # With wrong last4='9012', should reject for account mismatch
+    diagnostics2 = Counter()
+    result2 = parse_verified_message(
+        raw, "nkumar906099@gmail.com", "noreply@slice.bank.in",
+        "9082843142@slc", "9012", diagnostics2
+    )
+    assert result2 is None, f"Should reject with wrong last4=9012, got result: {result2}"
+    assert "receiving_account_mismatch" in diagnostics2
+
+
 
