@@ -11,6 +11,7 @@ All monetary amounts are integer paise. All timestamps are Unix seconds
 from __future__ import annotations
 
 import hashlib
+import os
 import secrets
 import time
 from typing import Optional
@@ -597,6 +598,25 @@ def certify_daace(
     evidence_digest = hashlib.sha256(
         f"{daace_id}:{instance['bank_rrn']}:{instance['bank_credit_timestamp']}".encode()
     ).hexdigest()
+
+    # AWS KMS asymmetric signing (fail-closed when a KMS key is configured).
+    kms_key_id = os.environ.get("AGENTIC_KMS_KEY_ID")
+    if kms_key_id:
+        try:
+            import boto3  # optional dependency; installed when KMS signing is required
+            kms = boto3.client("kms", region_name=os.environ.get("AWS_REGION", "ap-southeast-2"))
+            signed = kms.sign(
+                KeyId=kms_key_id,
+                Message=canonical_payload.encode(),
+                MessageType="DIGEST",
+                SigningAlgorithm="RSASSA_PSS_SHA_256",
+            )
+            signature = signed["Signature"].hex()
+            key_id = signed["KeyId"]
+        except ImportError:
+            raise DaaceError("KMS key configured but boto3 is not installed")
+        except Exception as exc:
+            raise DaaceError(f"KMS signing failed: {exc}") from None
 
     conn.execute(
         daace_certificates.insert().values(

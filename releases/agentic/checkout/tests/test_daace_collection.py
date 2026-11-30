@@ -5,6 +5,7 @@ DAACE identity/lifecycle, browser signals, deterministic bank-evidence
 matching, certification, and VPA reuse after closure.
 """
 import hashlib
+import os
 import time
 
 from fastapi.testclient import TestClient
@@ -21,8 +22,17 @@ from checkout.agentic_storage import (
 )
 
 
+def _engine(tmp_path):
+    url = os.environ.get("AGENTIC_DATABASE_URL")
+    if url:
+        if url.startswith(("postgres://", "postgresql://")):
+            url = "postgresql+psycopg://" + url.split("://", 1)[1]
+        return create_engine(url, pool_pre_ping=True)
+    return create_engine("sqlite:///" + str(tmp_path / "daace.db"))
+
+
 def _setup(tmp_path):
-    engine = create_engine("sqlite:///" + str(tmp_path / "daace.db"))
+    engine = _engine(tmp_path)
     metadata.create_all(engine)
     now_ts = int(time.time())
     m_id = "m" * 32

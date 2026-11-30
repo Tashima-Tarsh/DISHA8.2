@@ -23,6 +23,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from checkout.agentic_api import ORDER_ID, Token, require_owner, enqueue_callback, callback_endpoint, dispatch_callback, send_callback
 from checkout.agentic_storage import accounts, merchants, orders, email_test_config, email_test_orders, email_test_observations, email_unassigned_credits, email_credit_callbacks, callback_outbox, audit
+from checkout import agentic_daace
 from checkout.agentic_test_checkout import TEST_AMOUNTS_MINOR
 
 router = APIRouter(prefix="/api")
@@ -317,6 +318,62 @@ def match_observation(conn,cfg,parsed,now):
             enqueue_callback(conn,order["id"],order["merchant_id"],url,EVENT,{"order_id":order["id"],"amount_minor":parsed["amount_minor"],"rrn":parsed["reference"],"reference":parsed["reference"],"payment_reference":payment_reference(order["id"]),"financially_verified":False,"status":"PENDING"},now)
     return True
 
+
+def feed_daace_evidence(engine, cfg, parsed, now):
+    """Feed authenticated bank credit evidence into DAACE and attempt match/certify/close.
+
+    Runs automatically inside the email observer poll loop. Never fabricates
+    evidence: only credits that pass DKIM + sender/account/amount/RRN validation
+    are ingested, and certification requires a deterministic DAACE-to-RRN match.
+    """
+    account_id = cfg["account_id"]
+    event_id = parsed["message_digest"]
+    try:
+        with engine.begin() as conn:
+            ev = agentic_daace.ingest_bank_evidence(
+                conn,
+                event_id=event_id,
+                account_id=account_id,
+                amount_paise=parsed["amount_minor"],
+                currency="INR",
+                rrn=parsed["reference"],
+                bank_credit_timestamp=parsed["sent_at"],
+                observer_ingestion_timestamp=now,
+                evidence_digest=parsed["message_digest"],
+            )
+    except agentic_daace.DaaceError:
+        return False
+    if ev.get("state") == "duplicate":
+        return False
+
+    match = None
+    try:
+        with engine.begin() as conn:
+            match = agentic_daace.attempt_deterministic_match(conn, ev["evidence_id"])
+    except agentic_daace.DaaceError:
+        return False
+    if match is None:
+        return False
+
+    daace_id = match["daace_id"]
+    try:
+        with engine.begin() as conn:
+            agentic_daace.certify_daace(
+                conn,
+                daace_id=daace_id,
+                signature="email-observer-cert",
+                key_id="email-observer-key",
+            )
+            agentic_daace.close_daace(
+                conn,
+                daace_id=daace_id,
+                terminal_state="CLOSED",
+            )
+    except agentic_daace.DaaceError:
+        return False
+    return True
+
+
 def poll_once(app, check_mailbox=False, report=None):
     if not POLL_LOCK.acquire(blocking=False):
         if report is not None:
@@ -352,6 +409,11 @@ def poll_once(app, check_mailbox=False, report=None):
                                 count+=int(record_unassigned_credit(conn,cfg,p,int(time.time())))
                             elif active:
                                 count+=int(match_observation(conn,cfg,p,int(time.time())))
+                        try:
+                            if feed_daace_evidence(engine,cfg,p,int(time.time())):
+                                count+=1
+                        except Exception:
+                            log.warning("DAACE evidence feeding failed")
             except Exception:
                 status="POLL_FAILED"
                 log.warning("Email observation polling failed")

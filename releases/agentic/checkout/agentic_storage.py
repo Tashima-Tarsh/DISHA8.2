@@ -616,10 +616,15 @@ def ensure_schema(engine):
             "ap_audit": {"order_id": "VARCHAR(48)", "detail": "TEXT"},
             "ap_merchants": {"email": "VARCHAR(254)", "callback_url": "VARCHAR(1024)"},
             "ap_orders": {"mode": "VARCHAR(4) DEFAULT 'P2P'", "upi_id": "VARCHAR(321)"},
-            "ap_callback_outbox": {"payload_json": "TEXT"},
+            "ap_callback_outbox": {"payload_json": "TEXT", "daace_id": "VARCHAR(48)"},
             "ap_email_test_observations": {"order_reference": "VARCHAR(35)"},
         }.items():
             columns = {c["name"] for c in inspector.get_columns(table)}
             for name, definition in additions.items():
                 if name not in columns:
                     connection.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {definition}"))
+        # Allow callback_outbox rows to reference either a P2P order or a DAACE instance.
+        if connection.dialect.name == "postgresql":
+            connection.execute(
+                text("ALTER TABLE ap_callback_outbox ALTER COLUMN order_id DROP NOT NULL")
+            )

@@ -31,7 +31,7 @@ from checkout.agentic_storage import (
     shared_test_orders, devices, pairing_codes, device_credentials, device_observations,
     device_heartbeats, credit_events, daily_issuance, subscriptions, upi_health,
     upi_ledger, upi_rotation_log, workers, device_upi_apps, automation_config,
-    auto_checkout,
+    auto_checkout, daace_resource_ownership,
 )
 
 from checkout.config import ENVIRONMENT, BASE_DOMAIN, get_all_urls
@@ -1257,27 +1257,43 @@ CALLBACK_BASE_DELAY_SECONDS = 5
 CALLBACK_TIMEOUT_SECONDS = 5
 
 
-def enqueue_callback(conn, order_id, merchant_id, callback_url, event_type, payload, now):
-    # Serialize enqueues for this order on PostgreSQL, including legacy outbox rows.
-    order = conn.scalar(
-        select(orders.c.id).where(orders.c.id == order_id, orders.c.merchant_id == merchant_id)
-        .with_for_update()
-    )
-    if order is None:
-        raise ValueError("Callback order does not belong to the merchant")
-    existing = conn.scalar(
-        select(callback_outbox.c.id).where(
-            callback_outbox.c.merchant_id == merchant_id,
-            callback_outbox.c.order_id == order_id,
-            callback_outbox.c.event_type == event_type,
-        ).order_by(callback_outbox.c.created_at, callback_outbox.c.id).limit(1)
-    )
+def enqueue_callback(conn, order_id, merchant_id, callback_url, event_type, payload, now, daace_id=None):
+    # Serialize enqueues for this order or DAACE instance on PostgreSQL.
+    if daace_id is not None:
+        owner = conn.scalar(
+            select(daace_resource_ownership.c.account_id).where(
+                daace_resource_ownership.c.current_daace_id == daace_id
+            ).with_for_update()
+        )
+        if owner is None:
+            raise ValueError("DAACE callback target does not exist or is not active")
+        existing = conn.scalar(
+            select(callback_outbox.c.id).where(
+                callback_outbox.c.merchant_id == merchant_id,
+                callback_outbox.c.daace_id == daace_id,
+                callback_outbox.c.event_type == event_type,
+            ).order_by(callback_outbox.c.created_at, callback_outbox.c.id).limit(1)
+        )
+    else:
+        order = conn.scalar(
+            select(orders.c.id).where(orders.c.id == order_id, orders.c.merchant_id == merchant_id)
+            .with_for_update()
+        )
+        if order is None:
+            raise ValueError("Callback order does not belong to the merchant")
+        existing = conn.scalar(
+            select(callback_outbox.c.id).where(
+                callback_outbox.c.merchant_id == merchant_id,
+                callback_outbox.c.order_id == order_id,
+                callback_outbox.c.event_type == event_type,
+            ).order_by(callback_outbox.c.created_at, callback_outbox.c.id).limit(1)
+        )
     if existing is not None:
         return existing
     body = json.dumps({**payload, "event_type": event_type, "timestamp": now}, sort_keys=True)
     callback_id = "cb_" + secrets.token_hex(22)
     conn.execute(callback_outbox.insert().values(
-        id=callback_id, order_id=order_id, merchant_id=merchant_id,
+        id=callback_id, order_id=order_id, daace_id=daace_id, merchant_id=merchant_id,
         callback_url=callback_url, event_type=event_type, payload_hash=digest(body),
         payload_json=body, attempts=0, max_attempts=CALLBACK_MAX_ATTEMPTS,
         next_retry_at=now, created_at=now,
@@ -2957,6 +2973,35 @@ def daace_certify(request: Request, identity: Merchant, daace_id: str, item: Daa
                 key_id=item.key_id,
                 schema_version=item.schema_version,
             )
+            # Enqueue authenticated DAACE callback through the transactional outbox.
+            callback_url = conn.execute(
+                select(merchants.c.callback_url).where(merchants.c.id == identity)
+            ).scalar()
+            if callback_url:
+                try:
+                    endpoint = callback_endpoint(callback_url)
+                    enqueue_callback(
+                        conn,
+                        order_id=None,
+                        merchant_id=identity,
+                        callback_url=endpoint.geturl(),
+                        event_type="DAACE_CERTIFIED",
+                        payload={
+                            "daace_id": daace_id,
+                            "certificate_id": result["certificate_id"],
+                            "amount_paise": result["amount_paise"],
+                            "currency": result["currency"],
+                            "rrn": result["rrn"],
+                            "bank_credit_timestamp": result["bank_credit_timestamp"],
+                            "collection_duration_seconds": result["collection_duration_seconds"],
+                            "certified_at": result["certified_at"],
+                            "evidence_digest": result.get("evidence_digest"),
+                        },
+                        now=now(),
+                        daace_id=daace_id,
+                    )
+                except ValueError:
+                    pass  # Callback URL not approved; certification still succeeds.
     except agentic_daace.NotFound as exc:
         raise HTTPException(404, str(exc)) from None
     except agentic_daace.InvalidTransition as exc:
