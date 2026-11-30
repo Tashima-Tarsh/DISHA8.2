@@ -63,6 +63,7 @@ export const Checkout: React.FC = () => {
   const [qrDataUrl, setQrDataUrl] = useState('')
   const [copied, setCopied] = useState(false)
   const [linkCopied, setLinkCopied] = useState(false)
+  const [referenceCopied, setReferenceCopied] = useState(false)
   const [linkError, setLinkError] = useState('')
   const [startingTest, setStartingTest] = useState(false)
   const chimePlayedRef = useRef(false)
@@ -218,6 +219,17 @@ export const Checkout: React.FC = () => {
   const upiIntentUri = order?.mode === 'P2M' && order?.account_type === 'MERCHANT' &&
     order.upi_intent?.startsWith('upi://pay?') ? order.upi_intent : null
 
+  const handleCopyReference = async () => {
+    if (!orderId) return
+    try {
+      await navigator.clipboard.writeText(orderId)
+      setReferenceCopied(true)
+      setTimeout(() => setReferenceCopied(false), 2200)
+    } catch {
+      setLinkError('Unable to copy automatically. Select the order reference below.')
+    }
+  }
+
   const checkoutUrl = orderId ? new URL('/checkout/' + encodeURIComponent(orderId), 'https://disha8-2.thenitishkr.in').href : ''
   const handleCopyCheckoutLink = async () => {
     if (!checkoutUrl) return
@@ -369,7 +381,16 @@ export const Checkout: React.FC = () => {
                 <p>{linkError}</p>
                 <input aria-label="Checkout link" readOnly value={checkoutUrl} onFocus={event => event.currentTarget.select()} className="w-full text-xs border rounded p-2" />
               </div>}
-              <p className="text-[11px] text-[#525B58]">Waiting for payment confirmation automatically.</p>
+              <div className="text-left text-[11px] text-[#525B58]">
+                <label htmlFor="payment-order-reference" className="font-semibold">Order reference</label>
+                <div className="flex items-center gap-2">
+                  <input id="payment-order-reference" readOnly value={order.id} onFocus={event => event.currentTarget.select()} className="min-w-0 flex-1 rounded border bg-white px-2 py-1 font-mono" />
+                  <button type="button" onClick={handleCopyReference} className="shrink-0 rounded border bg-white px-2 py-1" aria-label="Copy order reference">
+                    {referenceCopied ? 'Copied' : 'Copy'}
+                  </button>
+                </div>
+              </div>
+              <p className="text-[11px] text-[#525B58]">Pay the exact displayed amount. Waiting for payment confirmation automatically.</p>
             </motion.div>
           )}
 

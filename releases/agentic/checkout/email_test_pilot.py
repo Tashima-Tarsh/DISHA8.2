@@ -15,7 +15,7 @@ from threading import Lock
 import dkim
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field, SecretStr
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from checkout.agentic_api import ORDER_ID, Token, require_owner, enqueue_callback, callback_endpoint, dispatch_callback
 from checkout.agentic_storage import accounts, merchants, orders, amount_reservations, email_test_config, email_test_orders, email_test_observations, callback_outbox, audit
@@ -126,6 +126,17 @@ def match_observation(conn,cfg,parsed,now):
     if len(rows)!=1:
         return False
     order=rows[0]
+    # A shared or non-pilot checkout can have the same payable amount.
+    # Do not attribute a credit if any other order was eligible when it was sent.
+    conflicting = conn.scalar(select(orders.c.id).outerjoin(
+        amount_reservations, amount_reservations.c.order_id == orders.c.id
+    ).where(
+        orders.c.account_id == account["id"], orders.c.id != order["id"],
+        func.coalesce(amount_reservations.c.payable_minor, orders.c.amount_minor) == parsed["amount_minor"],
+        orders.c.created <= parsed["sent_at"], orders.c.expires > parsed["sent_at"],
+    ).limit(1))
+    if conflicting:
+        return False
     try:
         with conn.begin_nested():
             conn.execute(email_test_observations.insert().values(order_id=order["id"],account_id=account["id"],observed_at=now,**parsed))

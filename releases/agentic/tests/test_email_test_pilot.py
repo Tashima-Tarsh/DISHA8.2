@@ -41,9 +41,26 @@ def test_durable_rrn_and_no_financial_settlement(tmp_path,monkeypatch):
         p=dict(reference="123456789012",amount_minor=100,sent_at=t,message_digest="e"*64)
         assert not match_observation(c,cfg,{**p,"sent_at":t-6},t)
         assert not match_observation(c,cfg,{**p,"amount_minor":101},t)
+        other="1"*48
+        c.execute(orders.insert().values(id=other,merchant_id=mid,account_id=aid,
+            amount_minor=100,created=t-4,expires=t+116,status="AWAITING_PAYMENT"))
+        assert not match_observation(c,cfg,p,t)
+        assert c.scalar(select(email_test_observations.c.order_id)) is None
+        # Even if a competing order closes later, the credit was ambiguous when sent.
+        c.execute(orders.update().where(orders.c.id==other).values(status="EXPIRED"))
+        assert not match_observation(c,cfg,p,t)
+        c.execute(orders.update().where(orders.c.id==other).values(created=t+1))
         assert match_observation(c,cfg,p,t)
         assert not match_observation(c,cfg,p,t)
-        assert c.scalar(select(orders.c.status))=="PENDING"
+        # Reusing the same bank RRN for a different eligible amount must also fail.
+        second="2"*48
+        c.execute(orders.insert().values(id=second,merchant_id=mid,account_id=aid,
+            amount_minor=101,created=t-5,expires=t+115,status="PENDING"))
+        c.execute(email_test_orders.insert().values(order_id=second,account_id=aid,config_version="v"))
+        c.execute(amount_reservations.insert().values(order_id=second,account_id=aid,payable_minor=101))
+        assert not match_observation(c,cfg,{**p,"amount_minor":101,"message_digest":"f"*64},t)
+        assert list(c.scalars(select(email_test_observations.c.order_id)))==[oid]
+        assert c.scalar(select(orders.c.status).where(orders.c.id==oid))=="PENDING"
         assert c.scalar(select(evidence_consumption.c.order_id)) is None
         assert '"rrn": "123456789012"' in c.scalar(select(callback_outbox.c.payload_json))
     client=TestClient(app)
