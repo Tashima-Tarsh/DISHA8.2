@@ -1,17 +1,20 @@
 import React, { useState, useEffect } from 'react'
+import { useParams } from 'react-router-dom'
+import { API_ORIGIN } from '../lib/api'
 
 export const Receipt: React.FC = () => {
+  const { orderId: routeOrderId } = useParams<{orderId: string}>()
   const [session, setSession] = useState<any>(null)
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search)
-    const orderId = params.get('order')
+    const orderId = routeOrderId || params.get('order')
     if (orderId) {
-      fetch(`/api/sessions/${orderId}`)
+      fetch(`${API_ORIGIN}/api/sessions/${encodeURIComponent(orderId)}`)
         .then(r => { if (!r.ok) throw new Error('Receipt unavailable'); return r.json() })
         .then(data => setSession(data)).catch(() => setSession(null))
     }
-  }, [])
+  }, [routeOrderId])
 
   if (!session || session.financially_verified !== true) {
     return (
@@ -78,7 +81,7 @@ export const Receipt: React.FC = () => {
             <div className="detail-value" style={{"fontWeight":"700","color":"var(--disha-ink)","fontFamily":"monospace"}}>{session.rrn || 'Unavailable'}</div>
           </div>
           <div className="detail-row" style={{"display":"flex","justifyContent":"space-between","padding":"0.75rem 0","borderBottom":"1px solid rgba(25,61,48,0.06)"}}>
-            <div className="detail-label" style={{"color":"var(--disha-muted)","fontSize":"0.875rem"}}>Internal transaction ID</div>
+            <div className="detail-label" style={{"color":"var(--disha-muted)","fontSize":"0.875rem"}}>Unique payment reference</div>
             <div className="detail-value" style={{"fontWeight":"700","color":"var(--disha-ink)","fontFamily":"monospace"}}>{session.id || '—'}</div>
           </div>
           <div className="detail-row" style={{"display":"flex","justifyContent":"space-between","padding":"0.75rem 0"}}>
@@ -91,8 +94,7 @@ export const Receipt: React.FC = () => {
 
         <div className="receipt-footer">
           <div className="footer-text">
-            <div style={{"fontWeight":"700","color":"var(--disha-ink)"}}>This receipt confirms that a debit of ₹{((session.amount_paise || 0)/100).toFixed(2)} was observed and verified by the DISHA agentic payment protocol.</div>
-            <div style={{"fontSize":"0.8125rem","color":"var(--disha-muted)","marginTop":"0.5rem"}}>Screenshots and UTR entry are not accepted as debit evidence. Verification is confirmed only when the server matches the payment.</div>
+            <div style={{"fontWeight":"700","color":"var(--disha-ink)"}}>Thank you for your payment.</div>
           </div>
           <div className="footer-seal">
             <div style={{"width":"36px","height":"36px","borderRadius":"50%","background":"#08785C","display":"flex","placeItems":"center","color":"#fff","fontWeight":"800","fontSize":"0.9rem"}}>✓</div>
