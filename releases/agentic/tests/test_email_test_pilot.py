@@ -161,7 +161,15 @@ def test_manual_mailbox_probe_without_order(tmp_path, monkeypatch):
         return iter(())
     monkeypatch.setattr("checkout.email_test_pilot.messages", connected)
     assert poll_once(service) == 0 and not seen
-    assert poll_once(service, check_mailbox=True) == 0 and seen == ["owner@gmail.com"]
+    report={}
+    assert poll_once(service, check_mailbox=True, report=report) == 0 and seen == ["owner@gmail.com"]
+    assert report == {"status":"CONNECTED_MONITORING","counts":{}}
+    from checkout.email_test_pilot import POLL_LOCK
+    with POLL_LOCK:
+        busy={}
+        assert poll_once(service,check_mailbox=True,report=busy)==0
+        assert busy=={"status":"POLL_BUSY","counts":{}}
+    assert seen==["owner@gmail.com"]
     with e.connect() as c:
         assert c.scalar(select(email_test_config.c.last_poll)) is not None
     def failed(*args):
