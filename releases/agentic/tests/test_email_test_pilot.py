@@ -61,6 +61,28 @@ def test_durable_rrn_and_no_financial_settlement(tmp_path,monkeypatch):
     assert data["rrn"]=="123456789012" and data["financially_verified"] is False
     assert data["payment_reference"]==payment_reference(oid)
     assert client.get("/api/checkout/"+other+"/email-observation").json()["observed"] is False
+    assert data["observed_at"] == t
+    # Pre-migration observations have no independently correlated order reference.
+    with e.begin() as c:
+        c.execute(email_test_observations.insert().values(
+            order_id=other, account_id=aid, reference="987654321098",
+            amount_minor=100, message_digest="1"*64, sent_at=t, observed_at=t))
+    historical=client.get("/api/checkout/"+other+"/email-observation").json()
+    assert historical["observed"] is False and historical["rrn"] is None
+    assert historical["financially_verified"] is False
+    from checkout.agentic_api import dispatch_callback
+    sent=[]
+    monkeypatch.setattr("checkout.agentic_api.send_callback",lambda *args: sent.append(args))
+    with e.begin() as c:
+        row=c.execute(select(callback_outbox)).mappings().one()
+        assert dispatch_callback(c,row,t) is True
+        assert len(sent)==1
+        # Simulate a legacy callback whose observation was never exact-matched.
+        c.execute(email_test_observations.update().where(
+            email_test_observations.c.order_id==oid).values(order_reference=None))
+        assert dispatch_callback(c,row,t) is None
+        assert len(sent)==1
+
     assert client.get("/api/superadmin/email-observer/status").status_code==401
     assert client.post("/api/superadmin/email-observer/poll").status_code==401
     assert client.post("/api/checkout/submit-utr/"+oid,json={"utr":"123456789012"}).status_code==410
