@@ -4,16 +4,21 @@ Powered by DishaNitish Technologies Pvt Ltd.
 
 This repository is the canonical source for future DISHA 8.2 work. Do not fetch or depend on the historical checkout repository for builds, tests or releases.
 
-## Component ownership
+## Canonical components — mandatory boundaries
 
-- releases/checkout-workflow/: checkout backend, its bundled frontend, database migrations, n8n workflow and container builds.
-- releases/agentic/: Agentic Pay backend and its runtime tests.
-- releases/website/checkout/frontend/: official website and portal frontend.
-- releases/website/recovery-agent/: candidate Android observer, APK and cloud-agent source.
-- ops/release-production.sh: controlled AWS deployment.
-- .github/workflows/production-ci.yml: canonical CI and gated main release.
+- **Agentic backend:** `releases/agentic/checkout/`. Start only through `checkout.production_entrypoint` → `checkout.agentic_app:app`. Build with `releases/agentic/Dockerfile.agentic` (default Dockerfile is identical).
+- **Only customer-facing frontend:** `releases/website/checkout/frontend/` — existing React website, checkout, receipt and portals. Preserve Clerk authentication, React design and public URLs.
+- **Android candidate:** `releases/website/recovery-agent/`. Do not alter it for web callback repairs.
+- **Checkout/workflow compatibility:** `releases/checkout-workflow/` supports the existing separate checkout and n8n release contract. Never use it to implement the Agentic checkout, email observer, Super Admin or merchant portal. Its obsolete research protocol and bundled UI are removed; preserve existing compatibility API, credentials, migration history and n8n. Do not remove the active service until dependencies are migrated and tests pass.
+- **Deployment:** `ops/release-production.sh` and `.github/workflows/production-ci.yml` govern canonical releases. Do not rewrite authentication or infrastructure to repair a feature.
 
-The directories are separate production build contexts recovered from different deployed source revisions. SOURCE_REVISION is provenance, not an instruction to fetch old code. Shared code changes must be explicitly reviewed across affected build contexts; do not assume changing a website component updates a separately built backend frontend.
+The retired PDEP server, standalone HTML portals, PDEP demo startup, and legacy token login are not valid implementations of the Agentic React product. Do not restore them from archives, historical revisions or other release directories.
+
+## Email checkout contract
+
+Use the existing Agentic email observer and dedicated observation schema. Preserve cryptographic email authentication, credit-only semantics, exact decimal amount, receiving-account binding, genuine RRN and replay protection. Do not invent a replacement table or weaken authentication. Preserve existing VPA and ownership during authorized account-number correction; derive the suffix from the actual bank account number. The React checkout consumes the deployed email-observation endpoint. HTTP 200 and ECS health are not proof of successful email matching or a payment.
+
+For a scoped repair, edit only the requested canonical components. Confirm the actual deployed source and endpoint before making changes. Never guess account IDs, tokens or credentials. Stop at a documented blocker instead of changing unrelated services. Report code changes, test results and deployment status separately.
 
 ## Release rules
 

@@ -4,3 +4,6 @@
 **/*.sqlite3
 **/__pycache__
 .venv
+# Compatibility API must not bundle the obsolete customer-facing frontend.
+checkout/frontend/
+pdep/

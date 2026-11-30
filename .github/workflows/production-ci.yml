@@ -110,35 +110,41 @@ jobs:
           echo "::add-mask::$key"
           printf 'PDEP_TR_KEY=%s\n' "$key" >> "$GITHUB_ENV"
       - run: python -m pytest -q
-      - run: python research/run_experiments.py
-      - run: node --test research/*.spec.mjs
-      - run: docker build -t pdep-checkout:test .
+      - run: docker build -t checkout-compat:test .
       - name: Verify production RDS CA bundle as runtime user
-        run: docker run --rm --entrypoint python pdep-checkout:test -c "import ssl; ctx = ssl.create_default_context(cafile='/opt/disha/rds-ca.pem'); assert ctx.cert_store_stats()['x509_ca'] > 0"
-      - run: docker run --detach --network host --env DATABASE_URL --env PDEP_TR_KEY --env DISHA_ENABLE_RESEARCH_UI=1 --name pdep pdep-checkout:test
+        run: docker run --rm --entrypoint python checkout-compat:test -c "import ssl; ctx = ssl.create_default_context(cafile='/opt/disha/rds-ca.pem'); assert ctx.cert_store_stats()['x509_ca'] > 0"
+      - run: docker run --detach --network host --env DATABASE_URL --env PDEP_TR_KEY --name checkout-compat checkout-compat:test
       - run: curl --fail --retry 20 --retry-all-errors --retry-delay 2 http://127.0.0.1:8080/healthz
-      - name: Run browser smoke and research checks
-        timeout-minutes: 8
+      - name: Verify retired UI stays unavailable and React redirects remain canonical
         run: |
-          docker run --rm --init --ipc host --network host \
-            -v "$PWD:/workspace" -w /workspace \
-            mcr.microsoft.com/playwright/python:v1.52.0-noble \
-            sh -ec 'python -m pip install --no-cache-dir playwright==1.52.0
-                     python tests/browser_smoke.py
-                     python research/browser_signal_lab.py
-                     python research/visibility_observation_lab.py
-                     python research/opaque_fetch_lab.py'
-      - if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: browser-signal-capabilities
-          path: |
-            releases/checkout-workflow/browser-signal-lab.json
-            releases/checkout-workflow/browser-visibility-negative-control.json
-          if-no-files-found: warn
+          python - <<'PY'
+          import urllib.request
+          import urllib.error
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, req, fp, code, msg, headers, newurl):
+                  return None
+          opener = urllib.request.build_opener(NoRedirect)
+          base = "http://127.0.0.1:8080"
+          site = "https://disha8-2.thenitishkr.in"
+          for path, expected in (("/", "/agenticcheckouttest"), ("/admin", "/superadmin-login"), ("/agentic/dashboard", "/agent-portal")):
+              try:
+                  opener.open(base + path, timeout=5)
+              except urllib.error.HTTPError as exc:
+                  assert exc.code in (302, 307, 308), (path, exc.code)
+                  assert exc.headers["Location"] == site + expected, path
+              else:
+                  raise AssertionError("Missing canonical redirect: " + path)
+          for path in ("/pdep-lab/", "/static/payment.html", "/react-ui/assets/"):
+              try:
+                  opener.open(base + path, timeout=5)
+              except urllib.error.HTTPError as exc:
+                  assert exc.code == 404, (path, exc.code)
+              else:
+                  raise AssertionError("Retired UI exposed: " + path)
+          PY
       - name: Save tested image for production release
         if: needs.release-contract.outputs.should_release == 'true'
-        run: docker save pdep-checkout:test | gzip -1 > "$RUNNER_TEMP/release-checkout.tar.gz"
+        run: docker save checkout-compat:test | gzip -1 > "$RUNNER_TEMP/release-checkout.tar.gz"
       - uses: actions/upload-artifact@v4
         if: needs.release-contract.outputs.should_release == 'true'
         with:
@@ -148,7 +154,7 @@ jobs:
           retention-days: 1
           compression-level: 0
       - if: failure()
-        run: docker inspect pdep >/dev/null 2>&1 && docker logs pdep || true
+        run: docker inspect checkout-compat >/dev/null 2>&1 && docker logs checkout-compat || true
 
   agentic-pay:
     needs: release-contract

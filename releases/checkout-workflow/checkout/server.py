@@ -69,16 +69,9 @@ async def lifespan(app):
         engine.dispose()
 
 
-app = FastAPI(title="PDEP research checkout", lifespan=lifespan)
-RESEARCH_UI = os.getenv("DISHA_ENABLE_RESEARCH_UI") == "1"
+app = FastAPI(title="DISHA checkout compatibility API", lifespan=lifespan)
 REACT_SITE = "https://disha8-2.thenitishkr.in"
-REACT_DIST = ROOT / "frontend" / "dist"
-if RESEARCH_UI and REACT_DIST.is_dir():
-    app.mount("/react-ui/assets", StaticFiles(directory=REACT_DIST / "assets"), name="react_assets")
-
-if RESEARCH_UI:
-    app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")
-    app.mount("/pdep-lab", StaticFiles(directory=ROOT / "static" / "pdep-lab", html=True), name="pdep-lab")
+# No browser research UI or bundled checkout frontend. Canonical React is hosted separately.
 app.include_router(admin_router)
 app.include_router(saas_router)
 app.include_router(recovery_router)
@@ -201,11 +194,7 @@ PUBLIC_SITE_PATHS = ("/about", "/why-disha", "/how-it-works", "/payment-safety",
 
 
 def public_site(request: Request):
-    if not RESEARCH_UI:
-        return RedirectResponse(REACT_SITE + request.url.path)
-    if request.url.hostname != PUBLIC_SITE_HOST or not (REACT_DIST / "index.html").is_file():
-        raise HTTPException(404, "Public website unavailable")
-    return FileResponse(REACT_DIST / "index.html", headers={"Cache-Control": "no-cache"})
+    return RedirectResponse(REACT_SITE + request.url.path)
 
 
 for public_path in PUBLIC_SITE_PATHS:
@@ -215,17 +204,11 @@ for public_path in PUBLIC_SITE_PATHS:
 
 @app.get("/", response_class=HTMLResponse)
 def home(request: Request):
-    if not RESEARCH_UI:
-        return RedirectResponse(REACT_SITE + '/agenticcheckouttest')
-    if request.url.hostname == PUBLIC_SITE_HOST and (REACT_DIST / "index.html").is_file():
-        return public_site(request)
-    return (ROOT / "static" / "payment.html").read_text(encoding="utf-8")
+    return RedirectResponse(REACT_SITE + "/agenticcheckouttest")
 
 @app.get("/admin", response_class=HTMLResponse)
 def admin_page():
-    if not RESEARCH_UI:
-        return RedirectResponse(REACT_SITE + '/superadmin-login')
-    return (ROOT / "static" / "admin.html").read_text(encoding="utf-8")
+    return RedirectResponse(REACT_SITE + "/superadmin-login")
 
 
 @app.post("/api/sessions", status_code=201)
@@ -904,7 +887,5 @@ def outgoing_payment(
 @app.get("/agentic/dashboard", response_class=HTMLResponse)
 def agentic_dashboard_page():
     """Agent monitoring dashboard - worker fleet overview."""
-    if not RESEARCH_UI:
-        return RedirectResponse(REACT_SITE + "/agent-portal")
-    return (ROOT / "static" / "agentic" / "dashboard.html").read_text(encoding="utf-8")
+    return RedirectResponse(REACT_SITE + "/agent-portal")
 

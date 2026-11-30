@@ -4,3 +4,7 @@
 **/*.sqlite3
 **/__pycache__
 .venv
+# Agentic API is JSON-only. React is built from releases/website.
+checkout/static/
+checkout/frontend/
+pdep/

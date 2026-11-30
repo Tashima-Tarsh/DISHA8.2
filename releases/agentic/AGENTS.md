@@ -1,43 +1,16 @@
-# Engineering rules
+# DISHA 8.2 engineering rules
 
-Develop an original P2P/P2M debit evidence protocol using testable hypotheses and Autoresearch-style keep/reject experiments. Treat the payer device as hostile. No screenshot, UTR, browser resume, or synthetic local signing may set financially_verified=true. MCC is optional P2M metadata, not debit evidence.
+Follow the root AGENTS.md and docs/react-only-production.md. The only Agentic backend entrypoint is checkout.production_entrypoint, which launches checkout.agentic_app:app. The canonical image is Dockerfile.agentic; the default Dockerfile must match it. No PDEP server, legacy HTML routes, legacy authentication or research UI may be introduced into this API.
 
-## Enterprise Hierarchy (Product Model)
+## Component boundaries
 
-Super Admin (Owner) → Merchant → Agent Mobile → UPI Accounts
-
-- **Super Admin**: Holds `PDEP_ADMIN_TOKEN` + `PDEP_ADMIN_IP_ALLOWLIST`. Assigns merchants, audits all activity.
-- **Merchant** (`ap_merchants`): Registered business/firm. Owns UPI accounts, sees only own orders/audit.
-- **Agent Mobile** (`ap_devices`, `ap_agent_sessions`): Registered Android device bound to one merchant and one agent_id. Registers merchant UPI + mobile. ₹70,000 daily collection cap per device.
-- **UPI Account** (`ap_accounts`): Encrypted VPA/bank/holder/mobile bound to a merchant. Designed for up to 15 per agent mobile.
-
-Research references:
-- https://github.com/karpathy/autoresearch
-- https://github.com/multica-ai/andrej-karpathy-skills
-- https://github.com/orchestra-research/AI-research-SKILLs
-- https://github.com/android/skills
-- https://github.com/vibhasdutta/loop-engineer
-
-## Frontend — Prism Enterprise Design System
-
-The checkout/SaaS frontend is vanilla HTML/CSS/JS (no React migration — existing FastAPI + static-file stack retained). All frontend assets live in `checkout/static/`.
-
-### Design system
-- `checkout/static/prism.css` — Prism Enterprise tokens: pearl/champagne/emerald/opal palette, liquid-glass materials (`prism-glass`, `pearl-glass`, `crystal-glass`, `emerald-glass`, `champagne-metal`, `opal-glass`), stat tiles, badges, tables, alerts, empty states, responsive breakpoints (320–2560px), reduced-motion support.
-- `checkout/static/prism.js` — Shared JS utilities: API client (`api()`), INR formatting (`inr()`), badge rendering (`badgeHtml()`), toast, page router (`showPage()`/`navLinkActive()`).
-
-### Portals (standalone HTML pages)
-- `checkout/static/owner-dashboard.html` — Super Admin control center: dashboard stat tiles, merchant/agent/transaction/receipt tables, Theme Studio, Checkout Studio, Receipt Studio, API keys, IP whitelist, audit logs.
-- `checkout/static/merchant-portal.html` — Merchant Portal: dashboard, create checkout, transactions, UPI accounts (max 15/device), receipts, branding, API keys.
-- `checkout/static/agent-portal.html` — Agent Portal: dashboard, active checkouts, refunds, history, device management, UPI app switcher (11 pre-installed apps), worker fleet (15 workers).
-- `checkout/static/checkout.html` — Customer Checkout (Prism Rupee): 2-action flow (device verification + copy UPI ID), unique order ID, 120s time-bound window, auto-verification polling, fail-closed (financially_verified stays 0 until server match).
-- `checkout/static/receipt.html` — Transaction Receipt (Prism Signature): ivory-paper design, UTR/RRN, SHA-256 audit trail, PDF download, copy UTR.
-
-### Security posture (preserved)
-- Payer device treated as hostile. No screenshot, UTR, browser resume, or synthetic local signing may set `financially_verified=true`.
-- Financially verified remains 0 until server-confirmed debit match.
-- MCC is optional P2M metadata, not debit evidence.
-- All auth via `PDEP_ADMIN_TOKEN` / device bearer tokens; tenant isolation enforced on backend.
+- Agentic backend: releases/agentic/checkout/.
+- Existing React website, checkout, receipts and portals: releases/website/checkout/frontend/.
+- Super Admin: existing authorized Agentic/Clerk authentication. Never introduce a separate legacy PDEP token login for React.
+- Preserve tenant isolation, receiving account identity and UPI ID. Never guess or expose credentials.
+- Email test observations must preserve authentic sender/signature checks, exact amount and receiving account binding, real RRN and duplicate protection. Never fabricate evidence or weaken verification.
+- No legacy PDEP or HTML fallback in the Agentic runtime. Do not modify unrelated release contexts to fix a callback.
+- Production changes require targeted validation and the root release contract. Preserve existing React design.
 
 <!-- BEGIN AWS Agent Toolkit rules -->
 # AWS Guidance for the new AWS experience
