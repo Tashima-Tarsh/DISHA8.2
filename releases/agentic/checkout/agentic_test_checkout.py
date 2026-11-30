@@ -118,7 +118,7 @@ def allocate_test(request: Request):
         cfg = conn.execute(select(email_test_config).where(email_test_config.c.id == 1).with_for_update()).mappings().first()
         if cfg and cfg["account_id"] != account:
             raise HTTPException(409, "Test configuration changed; retry")
-        if requested is not None and requested != 100 and not cfg:
+        if requested is not None and not cfg:
             raise HTTPException(409, "Additional amounts require the configured email test account")
         shared = bool(cfg) or os.getenv("AGENTIC_TEST_SHARED_AMOUNT", "1") == "1"
         if shared:
