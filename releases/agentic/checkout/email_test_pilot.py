@@ -13,6 +13,7 @@ from email import policy
 from email.parser import BytesParser
 from email.utils import parseaddr, parsedate_to_datetime
 from threading import Lock
+from html.parser import HTMLParser
 import dkim
 from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, Field, SecretStr
@@ -45,6 +46,42 @@ def owner(request, authorization):
         raise HTTPException(401, "Owner bearer authorization required")
     require_owner(request, authorization)
 
+class CreditHTMLText(HTMLParser):
+    """Extract visible bank-alert text without executing or fetching HTML."""
+    blocks = {"br", "p", "div", "tr", "td", "th", "li", "table", "hr"}
+    excluded = {"head", "script", "style", "template"}
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.parts = []
+        self.suppressed = []
+
+    def handle_starttag(self, tag, attrs):
+        if self.suppressed:
+            if tag not in {"br", "hr", "img", "input", "meta", "link", "wbr"}:
+                self.suppressed.append(tag)
+            return
+        attributes = dict(attrs)
+        if tag in self.excluded or "hidden" in attributes or attributes.get("aria-hidden") == "true" or re.search(r"display\s*:\s*none|visibility\s*:\s*hidden", attributes.get("style") or "", re.I):
+            if tag not in {"br", "hr", "img", "input", "meta", "link", "wbr"}:
+                self.suppressed.append(tag)
+            return
+        if tag in self.blocks:
+            self.parts.append(" ")
+
+    def handle_endtag(self, tag):
+        if self.suppressed:
+            if self.suppressed[-1] == tag:
+                self.suppressed.pop()
+            return
+        if tag in self.blocks:
+            self.parts.append(" ")
+
+    def handle_data(self, data):
+        if not self.suppressed:
+            self.parts.append(data)
+
+
 def parse_verified_message(raw, mailbox, sender, vpa, last4):
     """Require aligned DKIM, explicit credit, exact RRN, account and signed date."""
     if len(raw) > 256000:
@@ -65,12 +102,17 @@ def parse_verified_message(raw, mailbox, sender, vpa, last4):
         date=parsedate_to_datetime(str(msg["Date"]))
         if date.tzinfo is None:
             return None
-        part=msg.get_body(preferencelist=("plain",)) if msg.is_multipart() else msg
-        if part is None or part.get_content_type()!="text/plain":
+        part=msg.get_body(preferencelist=("plain","html")) if msg.is_multipart() else msg
+        if part is None or part.get_content_type() not in {"text/plain","text/html"}:
             return None
         body=part.get_content()
         if not isinstance(body,str) or len(body)>32000:
             return None
+        if part.get_content_type()=="text/html":
+            parser=CreditHTMLText()
+            parser.feed(body)
+            parser.close()
+            body="".join(parser.parts)
         text=str(msg["Subject"])+"\n"+body
         if not re.search(r"\bUPI\b",text,re.I) or re.search(r"\b(debited|debit|failed|reversed|refund|declined)\b",text,re.I):
             return None
@@ -157,7 +199,7 @@ def match_observation(conn,cfg,parsed,now):
             enqueue_callback(conn,order["id"],order["merchant_id"],url,EVENT,{"order_id":order["id"],"amount_minor":parsed["amount_minor"],"rrn":parsed["reference"],"reference":parsed["reference"],"payment_reference":payment_reference(order["id"]),"financially_verified":False,"status":"PENDING"},now)
     return True
 
-def poll_once(app):
+def poll_once(app, check_mailbox=False):
     if not POLL_LOCK.acquire(blocking=False):
         return 0
     try:
@@ -171,11 +213,14 @@ def poll_once(app):
                 return 0
             active=conn.scalar(select(orders.c.id).join(email_test_orders,email_test_orders.c.order_id==orders.c.id).where(email_test_orders.c.config_version==cfg["version"],orders.c.expires>int(time.time()),orders.c.status.in_(["AWAITING_PAYMENT","PENDING"]),~select(email_test_observations.c.order_id).where(email_test_observations.c.order_id==orders.c.id).exists()).limit(1))
         count=0
-        if active:
+        if active or check_mailbox:
             status="CONNECTED_MONITORING"
             try:
                 pwd=app.state.account_cipher.decrypt(cfg["credential_cipher"].encode()).decode()
-                for raw in messages(cfg["mailbox"],pwd):
+                if not active:
+                    with connect(cfg["mailbox"],pwd):
+                        pass
+                for raw in messages(cfg["mailbox"],pwd) if active else ():
                     p=parse_verified_message(raw,cfg["mailbox"],cfg["sender"],acc["vpa"],acc["last4"])
                     if p:
                         with engine.begin() as conn:
@@ -249,7 +294,7 @@ def mailbox_status(request:Request,authorization:Token=None):
 @router.post("/superadmin/email-observer/poll")
 def manual_poll(request:Request,authorization:Token=None):
     owner(request,authorization)
-    count=poll_once(request.app)
+    count=poll_once(request.app,check_mailbox=True)
     return {"new_observations_found":count,**mailbox_status(request,authorization)}
 
 @router.post("/callbacks/credit", status_code=204)
