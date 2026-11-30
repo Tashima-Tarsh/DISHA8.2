@@ -419,7 +419,8 @@ auto_checkout = Table(
 callback_outbox = Table(
     "ap_callback_outbox", metadata,
     Column("id", String(48), primary_key=True),
-    Column("order_id", String(48), ForeignKey("ap_orders.id"), nullable=False, index=True),
+    Column("order_id", String(48), ForeignKey("ap_orders.id"), nullable=True, index=True),
+    Column("daace_id", String(48), nullable=True),
     Column("merchant_id", String(32), ForeignKey("ap_merchants.id"), nullable=False, index=True),
     Column("callback_url", String(1024), nullable=False),
     Column("event_type", String(32), nullable=False),

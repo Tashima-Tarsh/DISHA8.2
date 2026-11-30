@@ -1337,7 +1337,7 @@ def send_callback(row, endpoint):
                 "Content-Type": "application/json",
                 "Idempotency-Key": row["id"],
                 "X-Disha-Event": row["event_type"],
-                "X-Disha-Order": row["order_id"],
+                "X-Disha-Order": row.get("daace_id") or row["order_id"] or "",
             })
             with connection.getresponse() as response:
                 if not 200 <= response.status < 300:
@@ -2908,32 +2908,8 @@ def daace_observe(request: Request, daace_id: str):
 
 @router.post("/daace/evidence", status_code=202)
 def daace_ingest_evidence(request: Request, identity: Merchant, item: DaaceEvidenceInput):
-    """Ingest an authenticated bank credit observation (email observer / webhook)."""
-    # Tenant isolation: evidence must reference an account owned by this merchant.
-    with request.app.state.engine.connect() as conn:
-        acct = conn.execute(
-            select(accounts.c.merchant_id).where(accounts.c.id == item.account_id)
-        ).scalar()
-    if acct is None or acct != identity:
-        raise HTTPException(403, "Bank evidence account is not owned by this merchant")
-
-    try:
-        with request.app.state.engine.begin() as conn:
-            result = agentic_daace.ingest_bank_evidence(
-                conn,
-                event_id=item.event_id,
-                account_id=item.account_id,
-                amount_paise=item.amount_paise,
-                currency=item.currency,
-                rrn=item.rrn,
-                bank_credit_timestamp=item.bank_credit_timestamp,
-                observer_ingestion_timestamp=item.observer_ingestion_timestamp,
-                evidence_digest=item.evidence_digest,
-            )
-    except agentic_daace.DaaceError as exc:
-        raise HTTPException(422, str(exc)) from None
-    return result
-
+    """Merchant-provided data is not authenticated bank evidence."""
+    raise HTTPException(410, "Bank credit evidence is accepted only from the verified server-side observer")
 
 @router.post("/daace/{daace_id}/match", status_code=202)
 def daace_match(request: Request, identity: Merchant, daace_id: str, item: DaaceMatchInput):

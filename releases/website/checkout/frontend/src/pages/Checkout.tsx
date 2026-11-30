@@ -106,7 +106,7 @@ export const Checkout: React.FC = () => {
         data = await allocated.json()
         if (!allocated.ok) throw new Error(data.detail || 'Could not allocate test checkout.')
       }
-      if (!/^\/checkout\/[0-9a-f]{48}$/.test(data.checkout_path)) throw new Error('Invalid checkout link.')
+      if (!/^\/checkout\/daace_[0-9a-f]{40}$/.test(data.checkout_path)) throw new Error('Invalid checkout link.')
       setStage('verify')
       setDaace(null)
       navigate(data.checkout_path, { replace: true })
@@ -142,15 +142,15 @@ export const Checkout: React.FC = () => {
       const data: DaaceInstance = await res.json()
       setDaace(data)
 
-      if (data.terminal || data.state === 'CLOSED' || data.state === 'TIMEOUT' || data.state === 'RECONCILIATION_REQUIRED') {
-        setStage('closed')
-        clearPoll()
-      } else if (data.state === 'CERTIFIED' || data.state === 'CREDIT_MATCHED' || data.bank_rrn) {
+      if (data.bank_rrn && (data.state === 'CERTIFIED' || data.state === 'CREDIT_MATCHED' || data.state === 'CLOSED')) {
         setStage('certified')
         if (!chimePlayedRef.current) {
           chimePlayedRef.current = true
           playSuccessChime()
         }
+        clearPoll()
+      } else if (data.terminal || data.state === 'CLOSED' || data.state === 'TIMEOUT' || data.state === 'RECONCILIATION_REQUIRED') {
+        setStage('closed')
         clearPoll()
       } else if (data.state === 'OBSERVING' || data.state === 'COPIED' || data.first_copy_at) {
         setStage('observing')
@@ -416,7 +416,7 @@ export const Checkout: React.FC = () => {
             >
               <div className="flex items-center justify-center gap-1.5 text-xs font-bold text-[#065F46]">
                 <Sparkles className="w-3.5 h-3.5" />
-                DISHA 8.2 Payment Verified
+                DISHA 8.2 Bank Credit Observed
               </div>
 
               <div className="w-14 h-14 mx-auto rounded-full bg-[#065F46] text-white flex items-center justify-center shadow-lg shadow-[#065F46]/30">
@@ -425,7 +425,7 @@ export const Checkout: React.FC = () => {
 
               <h2 className="text-xl font-extrabold text-[#1C2120] tracking-tight">Payment Received</h2>
               <p className="text-xs text-[#065F46] font-semibold">
-                Payment matched by the server
+                Bank credit matched to this session; settlement not independently verified.
               </p>
 
               <div className="text-[clamp(1.5rem,4vw,1.75rem)] font-extrabold text-[#065F46] tracking-tight"
@@ -462,7 +462,7 @@ export const Checkout: React.FC = () => {
                 <div className="flex items-center justify-between py-1.5">
                   <span className="flex items-center gap-1.5 text-[#065F46] font-semibold">
                     <Check className="w-3.5 h-3.5" />
-                    DAACE Closed
+                    DAACE lifecycle
                   </span>
                   <span className="font-mono text-[#1C2120]">✓</span>
                 </div>
@@ -484,9 +484,9 @@ export const Checkout: React.FC = () => {
               </div>
 
               <div className="bg-[#F0FDF4] border border-[#86EFAC]/50 rounded-2xl p-3 text-center">
-                <div className="text-[10px] uppercase tracking-widest text-[#3F6212] font-bold mb-1">Certified by DAACE</div>
+                <div className="text-[10px] uppercase tracking-widest text-[#3F6212] font-bold mb-1">DAACE certificate</div>
                 <div className="text-xs text-[#166534] font-semibold">
-                  {daace.certificate_id || 'certificate-issued'}
+                  {daace.certificate_id || 'Not issued'}
                 </div>
               </div>
 

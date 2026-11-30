@@ -85,11 +85,11 @@ export const Checkout: React.FC = () => {
       const data: DaaceInstance = await res.json()
       setDaace(data)
 
-      if (data.terminal || data.state === 'CLOSED' || data.state === 'TIMEOUT' || data.state === 'RECONCILIATION_REQUIRED') {
-        setStage('closed')
-        clearPoll()
-      } else if (data.state === 'CREDIT_MATCHED' || data.state === 'CERTIFIED' || data.bank_rrn) {
+      if (data.bank_rrn && (data.state === 'CERTIFIED' || data.state === 'CREDIT_MATCHED' || data.state === 'CLOSED')) {
         setStage('certified')
+        clearPoll()
+      } else if (data.terminal || data.state === 'CLOSED' || data.state === 'TIMEOUT' || data.state === 'RECONCILIATION_REQUIRED') {
+        setStage('closed')
         clearPoll()
       } else if (data.state === 'OBSERVING' || data.first_copy_at) {
         setStage('observing')
@@ -324,7 +324,7 @@ export const Checkout: React.FC = () => {
                 <div className="flex items-center justify-between py-2">
                   <span className="flex items-center gap-1.5 text-[#065F46] font-semibold">
                     <Check className="w-3.5 h-3.5" />
-                    DAACE Closed
+                    DAACE lifecycle
                   </span>
                   <span className="font-mono text-[#1C2120]">✓</span>
                 </div>
@@ -346,9 +346,9 @@ export const Checkout: React.FC = () => {
               </div>
 
               <div className="bg-[#F0FDF4] border border-[#86EFAC]/50 rounded-2xl p-3 text-center">
-                <div className="text-[10px] uppercase tracking-widest text-[#3F6212] font-bold mb-1">Certified by DAACE</div>
+                <div className="text-[10px] uppercase tracking-widest text-[#3F6212] font-bold mb-1">DAACE certificate</div>
                 <div className="text-xs text-[#166534] font-semibold">
-                  {daace.certificate_id || 'certificate-issued'}
+                  {daace.certificate_id || 'Not issued'}
                 </div>
               </div>
             </motion.div>

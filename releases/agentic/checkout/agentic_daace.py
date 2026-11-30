@@ -188,10 +188,12 @@ def create_daace(
     exclusive temporary ownership of the receiving account's VPA. All within
     a single PostgreSQL transaction (the caller holds the transaction).
     """
-    if amount_paise <= 0:
-        raise DaaceError("Requested amount must be positive")
+    if amount_paise <= 0 or currency != "INR":
+        raise DaaceError("Requested amount must be positive and denominated in INR")
 
-    _lock_account(conn, account_id)
+    account = _lock_account(conn, account_id)
+    if account["merchant_id"] != merchant_id:
+        raise NotFound("Receiving account not found for merchant")
 
     now_ts = now()
     window_start = now_ts - DAACE_ROLLING_WINDOW_SECONDS
@@ -226,7 +228,7 @@ def create_daace(
     if acct is None or acct["merchant_id"] != merchant_id:
         raise NotFound("Receiving account not found for merchant")
 
-    daace_id = "daace_" + secrets.token_hex(22)
+    daace_id = "daace_" + secrets.token_hex(20)
     public_identity = generate_public_identity()
     receiving_vpa = conn.execute(
         select(accounts.c.vpa).where(accounts.c.id == account_id)
@@ -463,6 +465,14 @@ def attempt_deterministic_match(conn: Connection, evidence_id: str) -> Optional[
         return None  # already consumed; do not double-consume
     if evidence["matched_daace_id"] is not None:
         return None  # already matched
+    _lock_account(conn, evidence["account_id"])
+    evidence = conn.execute(select(daace_bank_evidence).where(daace_bank_evidence.c.id == evidence_id).with_for_update()).mappings().first()
+    if not evidence or evidence["consumed"] or evidence["matched_daace_id"]:
+        return None
+    if evidence["currency"] != "INR" or not evidence["rrn"] or not __import__("re").fullmatch(r"[0-9]{12}", evidence["rrn"]):
+        return None
+    if evidence["bank_credit_timestamp"] > now() or evidence["observer_ingestion_timestamp"] < evidence["bank_credit_timestamp"]:
+        return None
 
     account_id = evidence["account_id"]
     amount_paise = evidence["amount_paise"]
@@ -521,7 +531,7 @@ def _commit_match(
         .values(matched_daace_id=daace_id, consumed=True)
     )
     # Insert match record.
-    match_id = "match_" + secrets.token_hex(22)
+    match_id = "match_" + secrets.token_hex(20)
     conn.execute(
         daace_matches.insert().values(
             id=match_id,
@@ -585,7 +595,7 @@ def certify_daace(
         raise DaaceError("No RRN bound to DAACE; cannot certify")
 
     now_ts = now()
-    certificate_id = "cert_" + secrets.token_hex(22)
+    certificate_id = "cert_" + secrets.token_hex(20)
     duration = None
     if instance["first_copy_at"] is not None and instance["bank_credit_timestamp"] is not None:
         duration = instance["bank_credit_timestamp"] - instance["first_copy_at"]
@@ -601,13 +611,15 @@ def certify_daace(
 
     # AWS KMS asymmetric signing (fail-closed when a KMS key is configured).
     kms_key_id = os.environ.get("AGENTIC_KMS_KEY_ID")
+    if not kms_key_id:
+        raise DaaceError("KMS signing key is not configured; observation is not a certificate")
     if kms_key_id:
         try:
             import boto3  # optional dependency; installed when KMS signing is required
             kms = boto3.client("kms", region_name=os.environ.get("AWS_REGION", "ap-southeast-2"))
             signed = kms.sign(
                 KeyId=kms_key_id,
-                Message=canonical_payload.encode(),
+                Message=bytes.fromhex(canonical_payload),
                 MessageType="DIGEST",
                 SigningAlgorithm="RSASSA_PSS_SHA_256",
             )
@@ -620,7 +632,7 @@ def certify_daace(
 
     conn.execute(
         daace_certificates.insert().values(
-            id="certrow_" + secrets.token_hex(22),
+            id="certrow_" + secrets.token_hex(20),
             daace_id=daace_id,
             certificate_id=certificate_id,
             schema_version=schema_version,
@@ -640,7 +652,7 @@ def certify_daace(
     conn.execute(
         daace_instances.update()
         .where(daace_instances.c.id == daace_id)
-        .values(state="CERTIFIED", updated_at=now_ts)
+        .values(state="CERTIFIED", certificate_id=certificate_id, updated_at=now_ts)
     )
     record_signal(conn, daace_id=daace_id, event="observation_completed")
 
@@ -721,7 +733,7 @@ def expire_timeouts(conn: Connection, *, now_ts: Optional[int] = None) -> list[d
         now_ts = now()
     due = conn.execute(
         select(daace_instances).where(
-            daace_instances.c.state == "OBSERVING",
+            daace_instances.c.state.in_(("COPIED", "OBSERVING")),
             daace_instances.c.observation_window_ends_at.is_not(None),
             daace_instances.c.observation_window_ends_at <= now_ts,
         )

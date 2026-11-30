@@ -222,7 +222,7 @@ def checkout_entry():
 @app.get("/checkout/{order_id}/diagnostics")
 @app.get("/checkout/{order_id}")
 def checkout(order_id: str):
-    if not ORDER_ID.fullmatch(order_id):
+    if not ORDER_ID.fullmatch(order_id) and not re.fullmatch(r"daace_[0-9a-f]{40}", order_id):
         raise HTTPException(404, "Order not found")
     return RedirectResponse(SITE + "/checkout/" + order_id)
 
