@@ -373,16 +373,19 @@ export function registerProtocolHandler() {
 
 export function buildUpiIntent(input) {
   const { pa, pn, am, tr, tn, mc, mode, orgid, sign, returnUrl } = input;
+  const merchant = input.account_type === 'MERCHANT' || input.payment_type === 'P2M';
   const params = new URLSearchParams();
   params.set('pa', pa);
   if (pn) params.set('pn', pn);
-  if (am) params.set('am', am);
+  if (am) { params.set('am', am); params.set('cu', 'INR'); }
   if (tr) params.set('tr', tr);
   if (tn) params.set('tn', tn);
-  if (mc) params.set('mc', mc);
-  if (mode) params.set('mode', mode);
-  if (orgid) params.set('orgid', orgid);
-  if (sign) params.set('sign', sign);
+  if (merchant) {
+    if (mc) params.set('mc', mc);
+    if (mode) params.set('mode', mode);
+    if (orgid) params.set('orgid', orgid);
+    if (sign) params.set('sign', sign);
+  }
   if (returnUrl) params.set('url', returnUrl);
   return `upi://pay?${params.toString()}`;
 }
