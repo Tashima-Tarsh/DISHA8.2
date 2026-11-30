@@ -25,6 +25,7 @@ from checkout.agentic_onboarding import router as onboarding_router
 from checkout.merchant_auth import router as merchant_auth_router
 from checkout.saas_intel_api import router as saas_intel_router
 from checkout.email_test_pilot import router as email_test_router, poll_loop
+from checkout import agentic_daace
 
 SITE = "https://disha8-2.thenitishkr.in"
 log = logging.getLogger(__name__)
@@ -39,6 +40,20 @@ async def dispatch_pending(engine, provider, stopped):
             log.error("Agentic Pay dispatch storage unavailable")
         try:
             await asyncio.wait_for(stopped.wait(), timeout=1)
+        except TimeoutError:
+            pass
+
+
+async def reap_daace_timeouts(engine, stopped):
+    """Reaper: close OBSERVING DAACE instances past their observation window."""
+    while not stopped.is_set():
+        try:
+            with engine.begin() as conn:
+                agentic_daace.expire_timeouts(conn)
+        except SQLAlchemyError:
+            log.error("DAACE timeout reaper storage unavailable")
+        try:
+            await asyncio.wait_for(stopped.wait(), timeout=5)
         except TimeoutError:
             pass
 
@@ -95,11 +110,13 @@ async def lifespan(app):
                 dispatch_pending(engine, N8nProvider(webhook, dispatch_token), stopped)
             )
         email_task = asyncio.create_task(poll_loop(app, stopped))
+        reaper_task = asyncio.create_task(reap_daace_timeouts(engine, stopped))
         try:
             yield
         finally:
             stopped.set()
             await email_task
+            await reaper_task
             if task is not None:
                 await task
     finally:

@@ -434,6 +434,130 @@ callback_outbox = Table(
     Column("dead_lettered_at", BigInteger, nullable=True),
 )
 
+# ============================================================================
+# DAACE — DISHA Adaptive Agent Collection Engine
+# Durable collection state. One DAACE identity per accepted payment request.
+# Receiving-resource ownership is PostgreSQL-enforced via row locking and the
+# daace_resource_ownership table (maximum one active owner per account).
+# ============================================================================
+
+DAACE_STATES = (
+    "CREATED", "RESERVED", "DISPATCHED", "COPIED", "OBSERVING",
+    "CREDIT_MATCHED", "CERTIFIED", "CLOSED", "TIMEOUT",
+    "RECONCILIATION_REQUIRED",
+)
+DAACE_TERMINAL_STATES = ("CLOSED", "TIMEOUT", "RECONCILIATION_REQUIRED")
+DAACE_OBSERVATION_WINDOW_SECONDS = 120
+DAACE_ROLLING_WINDOW_SECONDS = 86400
+DAACE_MAX_COLLECTION_PAISE = 7000000          # ₹70,000 per account per rolling 24h
+DAACE_MAX_SUCCESSFUL_PAYMENTS = 1000          # per account per rolling 24h
+
+daace_instances = Table(
+    "ap_daace_instances", metadata,
+    Column("id", String(48), primary_key=True),
+    Column("public_identity", String(64), unique=True, nullable=False, index=True),
+    Column("merchant_id", String(32), index=True, nullable=False),
+    Column("account_id", String(32), index=True, nullable=False),
+    Column("amount_paise", Integer, nullable=False),
+    Column("currency", String(8), nullable=False, server_default=text("'INR'")),
+    Column("state", String(32), nullable=False, server_default=text("'CREATED'")),
+    Column("receiving_vpa", String(321), nullable=False),
+    Column("fencing_token", BigInteger, nullable=False, server_default=text("0")),
+    Column("created_at", BigInteger, nullable=False),
+    Column("updated_at", BigInteger, nullable=False),
+    Column("closed_at", BigInteger, nullable=True),
+    Column("first_copy_at", BigInteger, nullable=True),
+    Column("observation_window_ends_at", BigInteger, nullable=True),
+    Column("bank_credit_timestamp", BigInteger, nullable=True),
+    Column("bank_rrn", String(128), nullable=True),
+    Column("amount_matched", Boolean, nullable=False, server_default=text("FALSE")),
+    Column("rrn_consumed", Boolean, nullable=False, server_default=text("FALSE")),
+    Column("certificate_id", String(48), nullable=True),
+    Column("terminal", Boolean, nullable=False, server_default=text("FALSE")),
+    ForeignKeyConstraint(["merchant_id", "account_id"], ["ap_accounts.merchant_id", "ap_accounts.id"]),
+)
+
+daace_resource_ownership = Table(
+    "ap_daace_resource_ownership", metadata,
+    Column("account_id", String(32), primary_key=True),
+    Column("current_daace_id", String(48), nullable=True, unique=True, index=True),
+    Column("fencing_token", BigInteger, nullable=False, server_default=text("0")),
+    Column("owned_at", BigInteger, nullable=True),
+    Column("released_at", BigInteger, nullable=True),
+    Column("account_id_fk", String(32), ForeignKey("ap_accounts.id"), nullable=False),
+)
+
+daace_signals = Table(
+    "ap_daace_signals", metadata,
+    Column("id", String(48), primary_key=True),
+    Column("daace_id", String(48), ForeignKey("ap_daace_instances.id"), nullable=False, index=True),
+    Column("event", String(32), nullable=False),
+    Column("client_ts", BigInteger, nullable=True),
+    Column("server_ts", BigInteger, nullable=False),
+    Column("created_at", BigInteger, nullable=False),
+)
+
+daace_reservations = Table(
+    "ap_daace_reservations", metadata,
+    Column("id", String(48), primary_key=True),
+    Column("daace_id", String(48), ForeignKey("ap_daace_instances.id"), nullable=False, unique=True, index=True),
+    Column("account_id", String(32), ForeignKey("ap_accounts.id"), nullable=False, index=True),
+    Column("amount_paise", Integer, nullable=False),
+    Column("state", String(32), nullable=False, server_default=text("'outstanding'")),
+    Column("created_at", BigInteger, nullable=False),
+    Column("released_at", BigInteger, nullable=True),
+)
+
+daace_bank_evidence = Table(
+    "ap_daace_bank_evidence", metadata,
+    Column("id", String(48), primary_key=True),
+    Column("event_id", String(64), unique=True, nullable=False, index=True),
+    Column("account_id", String(32), ForeignKey("ap_accounts.id"), nullable=False, index=True),
+    Column("amount_paise", Integer, nullable=False),
+    Column("currency", String(8), nullable=False, server_default=text("'INR'")),
+    Column("rrn", String(128), unique=True, nullable=True, index=True),
+    Column("bank_credit_timestamp", BigInteger, nullable=False),
+    Column("observer_ingestion_timestamp", BigInteger, nullable=False),
+    Column("evidence_digest", String(64), nullable=False),
+    Column("matched_daace_id", String(48), nullable=True, index=True),
+    Column("consumed", Boolean, nullable=False, server_default=text("FALSE")),
+    Column("created_at", BigInteger, nullable=False),
+)
+
+daace_matches = Table(
+    "ap_daace_matches", metadata,
+    Column("id", String(48), primary_key=True),
+    Column("daace_id", String(48), ForeignKey("ap_daace_instances.id"), nullable=False, index=True),
+    Column("bank_evidence_id", String(48), ForeignKey("ap_daace_bank_evidence.id"), nullable=False, unique=True, index=True),
+    Column("match_type", String(16), nullable=False),
+    Column("score", Float, nullable=True),
+    Column("amount_match", Boolean, nullable=False, server_default=text("FALSE")),
+    Column("account_match", Boolean, nullable=False, server_default=text("FALSE")),
+    Column("time_eligible", Boolean, nullable=False, server_default=text("FALSE")),
+    Column("rrn_unused", Boolean, nullable=False, server_default=text("FALSE")),
+    Column("ownership_valid", Boolean, nullable=False, server_default=text("FALSE")),
+    Column("evidence_authentic", Boolean, nullable=False, server_default=text("FALSE")),
+    Column("created_at", BigInteger, nullable=False),
+)
+
+daace_certificates = Table(
+    "ap_daace_certificates", metadata,
+    Column("id", String(48), primary_key=True),
+    Column("daace_id", String(48), ForeignKey("ap_daace_instances.id"), nullable=False, unique=True, index=True),
+    Column("certificate_id", String(64), unique=True, nullable=False, index=True),
+    Column("schema_version", String(16), nullable=False),
+    Column("amount_paise", Integer, nullable=False),
+    Column("currency", String(8), nullable=False, server_default=text("'INR'")),
+    Column("rrn", String(128), nullable=False),
+    Column("bank_credit_timestamp", BigInteger, nullable=False),
+    Column("collection_duration_seconds", Integer, nullable=True),
+    Column("evidence_digest", String(64), nullable=False),
+    Column("signature", Text, nullable=False),
+    Column("key_id", String(64), nullable=True),
+    Column("certified_at", BigInteger, nullable=False),
+    Column("canonical_payload", Text, nullable=False),
+)
+
 def isolated_database_url():
     configured = os.environ.get("AGENTIC_DATABASE_URL")
     if not configured:
