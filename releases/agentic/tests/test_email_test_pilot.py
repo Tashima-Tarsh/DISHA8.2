@@ -57,6 +57,22 @@ def test_durable_rrn_and_no_financial_settlement(tmp_path,monkeypatch):
         assert c.scalar(select(evidence_consumption.c.order_id)) is None
         assert '"rrn": "123456789012"' in c.scalar(select(callback_outbox.c.payload_json))
     client=TestClient(app)
+    first_party="https://checkout.disha8-2.thenitishkr.in/api/callbacks/email-credit"
+    monkeypatch.setenv("AGENTIC_TEST_CALLBACK_URL",first_party)
+    monkeypatch.setenv("AGENTIC_CALLBACK_ALLOWED_URLS",url+","+first_party)
+    with e.begin() as c:
+        row=c.execute(select(callback_outbox)).mappings().one()
+        c.execute(callback_outbox.update().where(callback_outbox.c.id==row["id"]).values(callback_url=first_party))
+    headers={"Idempotency-Key":row["id"],"X-Disha-Event":"EMAIL_CREDIT_OBSERVED","X-Disha-Order":oid,"Content-Type":"application/json"}
+    endpoint="/api/callbacks/email-credit"
+    assert client.post(endpoint,content=row["payload_json"],headers=headers).status_code==204
+    assert client.post(endpoint,content=row["payload_json"],headers=headers).status_code==204
+    assert client.post(endpoint,content="{}",headers=headers).status_code==404
+    assert client.post(endpoint,content=row["payload_json"],headers={**headers,"Idempotency-Key":"cb_"+"0"*44}).status_code==404
+    assert client.post(endpoint,content=row["payload_json"],headers={**headers,"X-Disha-Order":other}).status_code==404
+    with e.begin() as c:
+        assert set(c.scalars(select(orders.c.status)))=={"PENDING"}
+        assert c.scalar(select(evidence_consumption.c.order_id)) is None
     data=client.get("/api/checkout/"+oid+"/email-observation").json()
     assert data["rrn"]=="123456789012" and data["financially_verified"] is False
     assert data["payment_reference"]==payment_reference(oid)
