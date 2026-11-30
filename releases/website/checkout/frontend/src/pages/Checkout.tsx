@@ -22,6 +22,8 @@ interface CheckoutPayload {
   settlement?: { satisfied?: boolean; state?: string; reason?: string }
 }
 
+const TEST_AMOUNTS = [1, 100, 200, 400, 500, 1000, 1500, 2000] as const
+
 type CheckoutStage = 'verify' | 'pay' | 'celebrate' | 'unavailable' | 'expired' | 'email-observed' | 'email-pending'
 
 function playSuccessChime() {
@@ -73,12 +75,12 @@ export const Checkout: React.FC = () => {
     }
   }, [orderId])
 
-  const startTest = async () => {
+  const startTest = async (amount: number = 1) => {
     if (startingTest) return
     setStartingTest(true)
     setVerifyError('')
     try {
-      const url = API_ORIGIN + '/api/agenticcheckouttest'
+      const url = API_ORIGIN + '/api/agenticcheckouttest?amount_minor=' + (amount * 100)
       const bootstrap = await fetch(url, { credentials: 'include', cache: 'no-store' })
       if (!bootstrap.ok) {
         const error = await bootstrap.json().catch(() => ({}))
@@ -317,18 +319,18 @@ export const Checkout: React.FC = () => {
                 </div>
               </div>
 
-              {/* Merchant mobile intent; personal payments use QR or manual transfer. */}
-              {order.account_type === 'MERCHANT' && order.mcc && <a
+              {/* Merchant link or experimental personal email-test link. No merchant fields for personal VPA. */}
+              {((order.account_type === 'MERCHANT' && order.mcc) || (order.account_type === 'PERSONAL' && paymentReference)) && <a
                 href={upiIntentUri}
                 className="w-full py-3.5 px-4 rounded-2xl text-xs font-bold bg-[#065F46] hover:bg-[#08785C] text-white shadow-md shadow-[#065F46]/20 transition-all inline-flex items-center justify-center gap-2"
               >
                 <Smartphone className="w-4 h-4" />
-                <span>Pay via UPI App (Mobile Link)</span>
+                <span>{order.account_type === 'PERSONAL' ? 'Open UPI App (P2P test)' : 'Pay via UPI App (Mobile Link)'}</span>
                 <ArrowUpRight className="w-3.5 h-3.5" />
               </a>}
 
               <div className="text-xs text-[#525B58] break-all">Payment reference: <strong className="text-[#1C2120]">{paymentReference || order.id}</strong></div>
-              {order.account_type === 'PERSONAL' && paymentReference && <p className="text-[11px] text-[#525B58]">Scan the order QR to carry the payment reference. A plain UPI ID transfer may remain pending if the reference is missing.</p>}
+              {order.account_type === 'PERSONAL' && paymentReference && <p className="text-[11px] text-[#525B58]">If your UPI app rejects the personal payment link, use the QR or Copy UPI ID. App launch is not confirmation; a transfer may remain pending if the reference is missing.</p>}
               {/* Copy UPI ID */}
               <button
                 type="button"
@@ -430,14 +432,26 @@ export const Checkout: React.FC = () => {
               <p className="text-xs text-[#525B58] leading-relaxed">
                 {verifyError || 'This payment session is no longer active.'}
               </p>
-              <button
-                type="button"
-                onClick={startTest}
-                disabled={startingTest}
-                className="w-full py-3 rounded-xl bg-[#065F46] text-white text-xs font-bold hover:bg-[#08785C] transition-all"
-              >
-                {startingTest ? 'Opening checkout…' : 'Start Test Checkout'}
-              </button>
+              {!orderId ? (
+                <div className="space-y-2">
+                  <p className="text-xs font-semibold text-[#525B58]">Select a test payment amount</p>
+                  <div className="grid grid-cols-3 gap-2">
+                    {TEST_AMOUNTS.map(amount => (
+                      <button key={amount} type="button" disabled={startingTest}
+                        onClick={() => startTest(amount)}
+                        className="py-3 rounded-xl border border-[#A7F3D0] bg-white text-[#065F46] text-sm font-bold hover:bg-[#ECFDF5] disabled:opacity-60">
+                        {formatINR(amount * 100)}
+                      </button>
+                    ))}
+                  </div>
+                  {startingTest && <p className="text-xs text-[#525B58]" role="status">Opening checkout…</p>}
+                </div>
+              ) : (
+                <button type="button" onClick={() => navigate('/agenticcheckouttest')}
+                  className="w-full py-3 rounded-xl bg-[#065F46] text-white text-xs font-bold">
+                  Start another test checkout
+                </button>
+              )}
             </motion.div>
           )}
         </AnimatePresence>

@@ -17,6 +17,16 @@ COOKIE = "__Host-agentic_test_session"
 TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
 LOWER, UPPER = 100, 199
 MAX_NEW_PER_MINUTE = 5
+TEST_AMOUNTS_MINOR = frozenset({100, 10000, 20000, 40000, 50000, 100000, 150000, 200000})
+
+
+def requested_test_amount(request):
+    value = request.query_params.get("amount_minor")
+    if value is None:
+        return None
+    if not re.fullmatch(r"[0-9]{1,6}", value) or int(value) not in TEST_AMOUNTS_MINOR:
+        raise HTTPException(422, "Unsupported test amount")
+    return int(value)
 
 
 def auto_enabled():
@@ -60,13 +70,14 @@ def existing(conn, identity, account, oid):
 def open_test_checkout(request: Request):
     if not auto_enabled():
         raise HTTPException(404, "Test checkout disabled")
+    requested = requested_test_amount(request)
     token = request.cookies.get(COOKIE, "")
     with request.app.state.engine.connect() as conn:
         identity, account = scope(conn)
         if TOKEN.fullmatch(token):
             oid = order_id(request, token, identity, account)
             row = existing(conn, identity, account, oid)
-            if active(row, now()):
+            if active(row, now()) and (requested is None or row["amount_minor"] == requested):
                 return JSONResponse({"checkout_path": "/checkout/" + oid})
             # Preserve the session through retries before allocation.
             if row is not None:
@@ -88,6 +99,7 @@ def allocate_test(request: Request):
     token = request.cookies.get(COOKIE, "")
     if not TOKEN.fullmatch(token):
         raise HTTPException(403, "Open test checkout first")
+    requested = requested_test_amount(request)
     timestamp = now()
     with request.app.state.engine.begin() as conn:
         identity, account = scope(conn, lock=True)
@@ -96,6 +108,8 @@ def allocate_test(request: Request):
         if row is not None:
             if not active(row, timestamp):
                 raise HTTPException(410, "Open test checkout again")
+            if requested is not None and row["amount_minor"] != requested:
+                raise HTTPException(409, "Open the selected amount checkout again")
             return {"checkout_path": "/checkout/" + oid}
         recent = conn.scalar(select(func.count()).select_from(orders).where(
             orders.c.account_id == account, orders.c.created > timestamp - 60))
@@ -104,12 +118,14 @@ def allocate_test(request: Request):
         cfg = conn.execute(select(email_test_config).where(email_test_config.c.id == 1).with_for_update()).mappings().first()
         if cfg and cfg["account_id"] != account:
             raise HTTPException(409, "Test configuration changed; retry")
+        if requested is not None and not cfg:
+            raise HTTPException(409, "Additional amounts require the configured email test account")
         shared = bool(cfg) or os.getenv("AGENTIC_TEST_SHARED_AMOUNT", "1") == "1"
         if shared:
             configured = os.getenv("AGENTIC_TEST_AMOUNT_MINOR", "100")
             if configured != "100":
                 raise HTTPException(503, "Test amount configuration invalid")
-            payable = int(configured)
+            payable = requested if cfg and requested is not None else int(configured)
         else:
             payable = unused_payable(conn, account, LOWER, UPPER, ascending=True)
             if payable is None:

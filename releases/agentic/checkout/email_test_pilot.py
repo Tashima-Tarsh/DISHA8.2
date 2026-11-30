@@ -23,6 +23,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from checkout.agentic_api import ORDER_ID, Token, require_owner, enqueue_callback, callback_endpoint, dispatch_callback, send_callback
 from checkout.agentic_storage import accounts, merchants, orders, email_test_config, email_test_orders, email_test_observations, email_unassigned_credits, email_credit_callbacks, callback_outbox, audit
+from checkout.agentic_test_checkout import TEST_AMOUNTS_MINOR
 
 router = APIRouter(prefix="/api")
 log = logging.getLogger(__name__)
@@ -284,7 +285,7 @@ def dispatch_credit_test(conn,now):
 def match_observation(conn,cfg,parsed,now):
     account=conn.execute(select(accounts).where(accounts.c.id==cfg["account_id"]).with_for_update()).mappings().first()
     live=conn.execute(select(email_test_config).where(email_test_config.c.id==1).with_for_update()).mappings().first()
-    if not account or not live or live["version"]!=cfg["version"] or parsed["amount_minor"]!=100 or parsed["sent_at"]>now:
+    if not account or not live or live["version"]!=cfg["version"] or parsed["amount_minor"] not in TEST_AMOUNTS_MINOR or parsed["sent_at"]>now:
         return False
     if not re.fullmatch(r"D8P[0-9A-F]{32}", (parsed.get("order_reference") or "")):
         return False

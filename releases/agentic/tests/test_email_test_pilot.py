@@ -350,3 +350,56 @@ def test_slice_received_alert_with_masked_account_and_table_rrn(monkeypatch):
     assert parsed["order_reference"] is None
     assert set(parsed)=={"reference","order_reference","amount_minor","sent_at","message_digest"}
     assert not counts
+
+
+def test_selected_p2p_amounts_use_server_order_reference(tmp_path, monkeypatch):
+    from checkout.agentic_test_checkout import TEST_AMOUNTS_MINOR
+    from checkout.agentic_storage import shared_test_orders
+    e = create_engine("sqlite:///" + str(tmp_path / "selected-amount.db"))
+    metadata.create_all(e)
+    monkeypatch.setattr(app.state, "engine", e, raising=False)
+    monkeypatch.setattr(app.state, "owner_token_hash", "f"*64, raising=False)
+    monkeypatch.setenv("AGENTIC_TEST_AUTO", "1")
+    monkeypatch.setenv("AGENTIC_TEST_AMOUNT_MINOR", "100")
+    mid, aid = "a"*32, "b"*32
+    cfg = dict(id=1, account_id=aid, mailbox="owner@gmail.com", sender="alert@bank.example",
+               credential_cipher="fixture", version="v", status="CONNECTED_MONITORING")
+    origin = "https://disha8-2.thenitishkr.in"
+    with e.begin() as c:
+        c.execute(merchants.insert().values(id=mid, name="fixture", token_hash="d"*64))
+        c.execute(accounts.insert().values(id=aid, merchant_id=mid, vpa="fixture@example",
+            bank="fixture", holder="fixture", account_cipher="fixture", mobile_cipher="fixture",
+            last4="0000", account_type="PERSONAL"))
+        c.execute(email_test_config.insert().values(**cfg))
+    client = TestClient(app, base_url=origin)
+    monkeypatch.setattr("checkout.agentic_test_checkout.MAX_NEW_PER_MINUTE", 10)
+    endpoint = "/api/agenticcheckouttest"
+    assert client.get(endpoint+"?amount_minor=101").status_code == 422
+    seen = set()
+    for idx, amount in enumerate(sorted(TEST_AMOUNTS_MINOR)):
+        url = endpoint+"?amount_minor="+str(amount)
+        assert client.get(url).status_code == 200
+        result = client.post(url, headers={"origin":origin})
+        assert result.status_code == 200, result.text
+        path = result.json()["checkout_path"]
+        oid = path.rsplit("/",1)[-1]
+        assert oid not in seen
+        seen.add(oid)
+        assert client.post(url, headers={"origin":origin}).json()["checkout_path"] == path
+        with e.begin() as c:
+            order = c.execute(select(orders).where(orders.c.id==oid)).mappings().one()
+            assert order["amount_minor"] == amount
+            assert c.scalar(select(shared_test_orders.c.order_id).where(shared_test_orders.c.order_id==oid)) == oid
+            t = order["created"]
+            p = dict(reference=str(100000000000+idx), order_reference=payment_reference(oid),
+                     amount_minor=amount, sent_at=t, message_digest=("%064x" % (idx+1)))
+            assert not match_observation(c,cfg,{**p,"amount_minor":amount+1},t)
+            assert not match_observation(c,cfg,{**p,"order_reference":None},t)
+            assert match_observation(c,cfg,p,t)
+            assert not match_observation(c,cfg,p,t)
+        observed = client.get("/api"+path+"/email-observation").json()
+        assert observed["rrn"] == p["reference"]
+        assert observed["amount_minor"] == amount
+        assert observed["financially_verified"] is False
+    assert len(seen) == 8
+    e.dispose()
