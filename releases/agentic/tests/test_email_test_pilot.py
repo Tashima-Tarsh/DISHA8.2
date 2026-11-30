@@ -8,7 +8,7 @@ from checkout.agentic_storage import metadata, accounts, merchants, orders, amou
 from checkout.email_test_pilot import parse_verified_message, match_observation, payment_reference
 
 def test_signed_credit_parser(monkeypatch):
-    monkeypatch.setattr("checkout.email_test_pilot.dkim.verify",lambda *a,**k: True)
+    monkeypatch.setattr("checkout.email_test_pilot.dkim.DKIM.verify",lambda *a,**k: True)
     msg=EmailMessage()
     msg["From"]="alert@bank.example"
     msg["To"]="owner@gmail.com"
@@ -23,7 +23,7 @@ def test_signed_credit_parser(monkeypatch):
     assert parse_verified_message(msg.as_bytes(),"owner@gmail.com","alert@bank.example","test@bank","1234") is None
     msg.set_content("UPI account XXXX1234 credited with INR 1.00. RRN: 123456789012.\nRemarks: "+payment_reference("c"*48))
     assert parse_verified_message(msg.as_bytes(),"owner@gmail.com","alert@bank.example","test@bank","9999") is None
-    monkeypatch.setattr("checkout.email_test_pilot.dkim.verify",lambda *a,**k: False)
+    monkeypatch.setattr("checkout.email_test_pilot.dkim.DKIM.verify",lambda *a,**k: False)
     assert parse_verified_message(msg.as_bytes(),"owner@gmail.com","alert@bank.example","test@bank","1234") is None
 
 def test_durable_rrn_and_no_financial_settlement(tmp_path,monkeypatch):
@@ -122,7 +122,7 @@ def test_external_callback_configuration_is_optional(tmp_path, monkeypatch):
 
 
 def test_bank_html_credit_and_missing_reference(monkeypatch):
-    monkeypatch.setattr("checkout.email_test_pilot.dkim.verify", lambda *a, **k: True)
+    monkeypatch.setattr("checkout.email_test_pilot.dkim.DKIM.verify", lambda *a, **k: True)
     msg = EmailMessage()
     msg["From"] = "noreply@slice.bank.in"
     msg["To"] = "owner@gmail.com"
@@ -174,3 +174,25 @@ def test_manual_mailbox_probe_without_order(tmp_path, monkeypatch):
     with e.connect() as c:
         assert c.scalar(select(email_test_config.c.status)) == "POLL_FAILED"
     e.dispose()
+
+
+def test_multiple_signatures_require_verified_bank_signature(monkeypatch):
+    msg = EmailMessage()
+    msg["From"] = "noreply@slice.bank.in"
+    msg["To"] = "owner@gmail.com"
+    msg["Date"] = formatdate(usegmt=True)
+    msg["Subject"] = "UPI credit"
+    msg["DKIM-Signature"] = "d=mail-provider.example; h=from:to:date:subject; b=fixture"
+    msg["DKIM-Signature"] = "d=slice.bank.in; h=from:to:date:subject; b=fixture"
+    msg.set_content("<p>UPI account XXXX4784 credited with INR 1.00.</p><p>RRN: 123456789012</p><p>Remarks: "+payment_reference("c"*48)+"</p>", subtype="html")
+    attempted = []
+    def verify(self, idx=0):
+        attempted.append(idx)
+        return idx == 1
+    monkeypatch.setattr("checkout.email_test_pilot.dkim.DKIM.verify", verify)
+    assert parse_verified_message(msg.as_bytes(), "owner@gmail.com", "noreply@slice.bank.in", "test@bank", "4784")
+    assert attempted == [1]
+    monkeypatch.setattr("checkout.email_test_pilot.dkim.DKIM.verify", lambda self, idx=0: idx == 0)
+    assert parse_verified_message(msg.as_bytes(), "owner@gmail.com", "noreply@slice.bank.in", "test@bank", "4784") is None
+    msg.replace_header("DKIM-Signature", "d=slice.bank.in; h=from:to:date:subject; l=1; b=fixture")
+    assert parse_verified_message(msg.as_bytes(), "owner@gmail.com", "noreply@slice.bank.in", "test@bank", "4784") is None
