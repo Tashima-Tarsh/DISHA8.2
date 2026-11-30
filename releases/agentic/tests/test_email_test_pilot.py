@@ -264,3 +264,61 @@ def test_idle_poll_recovers_credit_after_checkout_expiry(tmp_path,monkeypatch):
         assert c.scalar(select(email_test_observations.c.order_id)) is None
         assert c.scalar(select(callback_outbox.c.id)) is None
     e.dispose()
+
+
+def test_rrn_only_first_party_callback_without_order(tmp_path,monkeypatch):
+    import json
+    from checkout.agentic_storage import email_credit_callbacks, email_unassigned_credits
+    from checkout.email_test_pilot import record_unassigned_credit, queue_credit_tests, dispatch_credit_test
+    e=create_engine("sqlite:///"+str(tmp_path/"credit-callback.db"))
+    metadata.create_all(e)
+    monkeypatch.setattr(app.state,"engine",e,raising=False)
+    url="https://checkout.disha8-2.thenitishkr.in/api/callbacks/credit"
+    monkeypatch.setenv("AGENTIC_TEST_CALLBACK_URL",url)
+    monkeypatch.setenv("AGENTIC_CALLBACK_ALLOWED_URLS",url)
+    mid,aid="a"*32,"b"*32
+    t=int(time.time())
+    cfg=dict(id=1,account_id=aid,mailbox="owner@gmail.com",sender="noreply@slice.bank.in",credential_cipher="fixture",version="v",status="CONNECTED_MONITORING")
+    parsed=dict(reference="123456789012",order_reference=None,amount_minor=100,sent_at=t,message_digest="e"*64)
+    with e.begin() as c:
+        c.execute(merchants.insert().values(id=mid,name="test",token_hash="d"*64))
+        c.execute(accounts.insert().values(id=aid,merchant_id=mid,vpa="test@bank",bank="bank",holder="test",account_cipher="fixture",mobile_cipher="fixture",last4="4784",account_type="PERSONAL"))
+        c.execute(email_test_config.insert().values(**cfg))
+        assert record_unassigned_credit(c,cfg,parsed,t)
+        assert record_unassigned_credit(c,cfg,{**parsed,"reference":"987654321098","message_digest":"f"*64,"amount_minor":200},t)
+        assert record_unassigned_credit(c,cfg,{**parsed,"reference":"111111111111","message_digest":"1"*64,"sent_at":t-86401},t)
+        queue_credit_tests(c,cfg,t)
+        queue_credit_tests(c,cfg,t)
+        job=c.execute(select(email_credit_callbacks)).mappings().one()
+        assert job["reference"]==parsed["reference"]
+        assert c.scalar(select(orders.c.id)) is None
+        assert c.scalar(select(callback_outbox.c.id)) is None
+    sent=[]
+    def fail_once(row,endpoint):
+        sent.append(row)
+        raise OSError("fixture")
+    monkeypatch.setattr("checkout.email_test_pilot.send_callback",fail_once)
+    with e.begin() as c:
+        dispatch_credit_test(c,t)
+        retry=c.execute(select(email_credit_callbacks)).mappings().one()
+        assert retry["attempts"]==1 and retry["delivered_at"] is None
+        assert retry["next_retry_at"]==t+5
+    client=TestClient(app)
+    row=sent[0]
+    headers={"Idempotency-Key":row["id"],"X-Disha-Event":row["event_type"],"Content-Type":"application/json"}
+    payload=json.loads(row["payload_json"])
+    assert payload=={"event_type":"CREDIT_RECEIVED","rrn":parsed["reference"],"amount_minor":100,"currency":"INR","timestamp":t,"order_status":"UNMATCHED","financially_verified":False}
+    assert client.post("/api/callbacks/credit",content=row["payload_json"],headers=headers).status_code==204
+    assert client.post("/api/callbacks/credit",content=row["payload_json"],headers=headers).status_code==204
+    assert client.post("/api/callbacks/credit",content="{}",headers=headers).status_code==404
+    assert client.post("/api/callbacks/credit",content=row["payload_json"],headers={**headers,"Idempotency-Key":"cb_"+"0"*44}).status_code==404
+    assert client.post("/api/callbacks/credit",content=row["payload_json"],headers={**headers,"X-Disha-Order":"c"*48}).status_code==404
+    monkeypatch.setattr("checkout.email_test_pilot.send_callback",lambda row,endpoint:sent.append(row))
+    with e.begin() as c:
+        dispatch_credit_test(c,t+5)
+        dispatch_credit_test(c,t+6)
+        assert c.scalar(select(email_credit_callbacks.c.delivered_at))==t+5
+        assert c.scalar(select(email_test_observations.c.order_id)) is None
+        assert c.scalar(select(evidence_consumption.c.order_id)) is None
+    assert len(sent)==2
+    e.dispose()
