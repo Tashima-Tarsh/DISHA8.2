@@ -32,11 +32,12 @@ def test_durable_rrn_and_no_financial_settlement(tmp_path,monkeypatch):
     monkeypatch.setattr(app.state,"engine",e,raising=False)
     t=int(time.time())
     mid,aid,oid="a"*32,"b"*32,"c"*48
-    url="https://merchant.example/callback"
+    url="https://checkout.disha8-2.thenitishkr.in/api/callbacks/credit"
+    monkeypatch.setenv("AGENTIC_TEST_CALLBACK_URL",url)
     monkeypatch.setenv("AGENTIC_CALLBACK_ALLOWED_URLS",url)
     cfg=dict(id=1,account_id=aid,mailbox="owner@gmail.com",sender="alert@bank.example",credential_cipher="fixture",version="v",status="CONNECTED_MONITORING")
     with e.begin() as c:
-        c.execute(merchants.insert().values(id=mid,name="test",token_hash="d"*64,callback_url=url))
+        c.execute(merchants.insert().values(id=mid,name="test",token_hash="d"*64))
         c.execute(accounts.insert().values(id=aid,merchant_id=mid,vpa="test@bank",bank="bank",holder="test",account_cipher="fixture",mobile_cipher="fixture",last4="1234",account_type="PERSONAL"))
         c.execute(email_test_config.insert().values(**cfg))
         c.execute(orders.insert().values(id=oid,merchant_id=mid,account_id=aid,amount_minor=100,created=t-5,expires=t+115,status="PENDING"))
@@ -57,6 +58,19 @@ def test_durable_rrn_and_no_financial_settlement(tmp_path,monkeypatch):
         assert c.scalar(select(evidence_consumption.c.order_id)) is None
         assert '"rrn": "123456789012"' in c.scalar(select(callback_outbox.c.payload_json))
     client=TestClient(app)
+    with e.begin() as c:
+        row=c.execute(select(callback_outbox)).mappings().one()
+        assert row["callback_url"] == url
+    headers={"Idempotency-Key":row["id"],"X-Disha-Event":"EMAIL_CREDIT_OBSERVED","X-Disha-Order":oid,"Content-Type":"application/json"}
+    endpoint="/api/callbacks/credit"
+    assert client.post(endpoint,content=row["payload_json"],headers=headers).status_code==204
+    assert client.post(endpoint,content=row["payload_json"],headers=headers).status_code==204
+    assert client.post(endpoint,content="{}",headers=headers).status_code==404
+    assert client.post(endpoint,content=row["payload_json"],headers={**headers,"Idempotency-Key":"cb_"+"0"*44}).status_code==404
+    assert client.post(endpoint,content=row["payload_json"],headers={**headers,"X-Disha-Order":other}).status_code==404
+    with e.begin() as c:
+        assert set(c.scalars(select(orders.c.status)))=={"PENDING"}
+        assert c.scalar(select(evidence_consumption.c.order_id)) is None
     data=client.get("/api/checkout/"+oid+"/email-observation").json()
     assert data["rrn"]=="123456789012" and data["financially_verified"] is False
     assert data["payment_reference"]==payment_reference(oid)

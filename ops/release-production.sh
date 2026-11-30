@@ -144,9 +144,9 @@ for k in "${components[@]}"; do
   aws ecr batch-get-image --repository-name "${repo[$k]}" --image-ids "imageDigest=${digest[$k]}" > "$work/$k.published.json"
   [[ "$(jq -er '.images[0].imageManifest | fromjson | .config.digest' "$work/$k.published.json")" == "$local_id" ]]
   pin="$registry/${repo[$k]}@${digest[$k]}"
-  jq --arg name "${container[$k]}" --arg image "$pin" --arg callbacks "${PROD_CALLBACK_ALLOWED_URLS:-}" '
+  jq --arg name "${container[$k]}" --arg image "$pin" --arg callbacks "${PROD_CALLBACK_ALLOWED_URLS:-}" --arg first_party "https://checkout.disha8-2.thenitishkr.in/api/callbacks/credit" '
     . as $original | .taskDefinition |
-    .containerDefinitions |= map(if .name==$name then .image=$image | (if $name=="agentic" then .entryPoint=["python","-m","checkout.production_entrypoint"] | .command=[] | (if $callbacks != "" then .environment = ((.environment // [] | map(select(.name!="AGENTIC_CALLBACK_ALLOWED_URLS"))) + [{name:"AGENTIC_CALLBACK_ALLOWED_URLS",value:$callbacks}]) else . end) else . end) else . end) |
+    .containerDefinitions |= map(if .name==$name then .image=$image | (if $name=="agentic" then .entryPoint=["python","-m","checkout.production_entrypoint"] | .command=[] | (.environment // []) as $old | (if $callbacks != "" then $callbacks else ([$old[] | select(.name=="AGENTIC_CALLBACK_ALLOWED_URLS") | .value][0] // "") end) as $approved | .environment = (($old | map(select(.name!="AGENTIC_CALLBACK_ALLOWED_URLS" and .name!="AGENTIC_TEST_CALLBACK_URL"))) + [{name:"AGENTIC_TEST_CALLBACK_URL",value:$first_party},{name:"AGENTIC_CALLBACK_ALLOWED_URLS",value:([$first_party] + ($approved | split(",") | map(select(length>0))) | unique | join(","))}]) else . end) else . end) |
     del(.taskDefinitionArn,.revision,.status,.requiresAttributes,.compatibilities,.registeredAt,.registeredBy,.deregisteredAt) |
     if ($original.tags // [] | length)>0 then .tags=$original.tags else . end
   ' "$work/$k.original.json" > "$work/$k.register.json"
