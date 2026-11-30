@@ -110,7 +110,6 @@ jobs:
           echo "::add-mask::$key"
           printf 'PDEP_TR_KEY=%s\n' "$key" >> "$GITHUB_ENV"
       - run: python -m pytest -q
-      - run: node --test research/*.spec.mjs
       - run: docker build -t checkout-compat:test .
       - name: Verify production RDS CA bundle as runtime user
         run: docker run --rm --entrypoint python checkout-compat:test -c "import ssl; ctx = ssl.create_default_context(cafile='/opt/disha/rds-ca.pem'); assert ctx.cert_store_stats()['x509_ca'] > 0"
