@@ -65,3 +65,21 @@ def test_durable_rrn_and_no_financial_settlement(tmp_path,monkeypatch):
     assert client.post("/api/superadmin/email-observer/poll").status_code==401
     assert client.post("/api/checkout/submit-utr/"+oid,json={"utr":"123456789012"}).status_code==410
     e.dispose()
+
+
+def test_external_callback_configuration_is_optional(tmp_path, monkeypatch):
+    from checkout.agentic_owner_dashboard import external_callback_status
+    e = create_engine("sqlite:///" + str(tmp_path / "callbacks.db"))
+    metadata.create_all(e)
+    monkeypatch.delenv("AGENTIC_CALLBACK_ALLOWED_URLS", raising=False)
+    url = "https://merchant.example/callback"
+    mid = "a" * 32
+    with e.begin() as c:
+        assert external_callback_status(c) == "NOT_REQUIRED"
+        c.execute(merchants.insert().values(id=mid, name="test", token_hash="d"*64, callback_url=url))
+        assert external_callback_status(c) == "CONFIGURATION_REQUIRED"
+        monkeypatch.setenv("AGENTIC_CALLBACK_ALLOWED_URLS", url)
+        assert external_callback_status(c) == "CONFIGURED"
+        monkeypatch.setenv("AGENTIC_CALLBACK_ALLOWED_URLS", "https://merchant.example/other")
+        assert external_callback_status(c) == "CONFIGURATION_REQUIRED"
+    e.dispose()
