@@ -959,15 +959,15 @@ export const OwnerDashboard: React.FC = () => {
                       </h4>
                       <div className="space-y-2">
                         {(emailObserverQ.data?.recent_observations || []).slice(0, 3).map((em: any) => (
-                          <div key={em.id} className="p-3 rounded-xl bg-[#FAF8F4] border border-[#E5E0D5] flex items-center justify-between text-xs">
+                          <div key={em.rrn} className="p-3 rounded-xl bg-[#FAF8F4] border border-[#E5E0D5] flex items-center justify-between text-xs">
                             <div>
-                              <div className="font-bold text-[#1C2120]">{em.subject}</div>
+                              <div className="font-bold text-[#1C2120]">{em.evidence_classification === "UNASSIGNED_BANK_CREDIT" ? "Bank credit — order not matched" : "Bank credit observation"}</div>
                               <div className="text-[10px] text-[#525B58] mt-0.5">
                                 Sender: <span className="font-mono">{em.sender}</span> · UTR: <span className="font-mono font-semibold text-[#065F46]">{em.utr_rrn}</span>
                               </div>
                             </div>
                             <span className="px-2 py-0.5 rounded bg-white border border-[#E5E0D5] text-[10px] font-mono font-semibold text-[#065F46]">
-                              ₹{(em.amount_paise / 100).toFixed(2)}
+                              ₹{(em.amount_minor / 100).toFixed(2)}
                             </span>
                           </div>
                         ))}
@@ -1455,16 +1455,16 @@ export const OwnerDashboard: React.FC = () => {
                   </h3>
                   <div className="space-y-2">
                     {(emailObserverQ.data?.recent_observations || []).map((obs: any) => (
-                      <div key={obs.id} className="p-3.5 rounded-xl bg-[#FAF8F4] border border-[#E5E0D5] flex items-center justify-between text-xs">
+                      <div key={obs.rrn} className="p-3.5 rounded-xl bg-[#FAF8F4] border border-[#E5E0D5] flex items-center justify-between text-xs">
                         <div>
-                          <div className="font-bold text-[#1C2120]">{obs.subject}</div>
+                          <div className="font-bold text-[#1C2120]">{obs.evidence_classification === "UNASSIGNED_BANK_CREDIT" ? "Bank credit — order not matched" : "Bank credit observation"}</div>
                           <div className="text-[10px] text-[#525B58] mt-0.5 font-mono">
                             Sender: {obs.sender} &bull; UTR: <strong className="text-[#065F46]">{obs.utr_rrn}</strong>
                           </div>
                         </div>
                         <div className="text-right">
                           <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-[#ECFDF5] text-[#065F46]">
-                            SUPPORTING EVIDENCE
+                            {obs.evidence_classification === "UNASSIGNED_BANK_CREDIT" ? "UNASSIGNED CREDIT" : "SUPPORTING EVIDENCE"}
                           </span>
                           <div className="text-[10px] text-[#525B58] mt-1">{formatDateTimeIN(obs.timestamp)}</div>
                         </div>

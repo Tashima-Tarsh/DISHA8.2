@@ -119,6 +119,17 @@ email_test_observations = Table(
     Column("sent_at", BigInteger, nullable=False),
     Column("observed_at", BigInteger, nullable=False),
 )
+# Bank-authenticated credits without a checkout reference are never order evidence.
+email_unassigned_credits = Table(
+    "ap_email_unassigned_credits", metadata,
+    Column("reference", String(12), primary_key=True),
+    Column("account_id", ForeignKey("ap_accounts.id"), nullable=False, index=True),
+    Column("config_version", String(64), nullable=False),
+    Column("amount_minor", Integer, nullable=False),
+    Column("message_digest", String(64), nullable=False, unique=True),
+    Column("sent_at", BigInteger, nullable=False),
+    Column("observed_at", BigInteger, nullable=False),
+)
 # Only an independently authenticated source may eventually consume this ledger.
 # No public or worker ingestion endpoint is enabled by this schema.
 evidence_consumption = Table(

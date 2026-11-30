@@ -111,6 +111,10 @@ for k in "${components[@]}"; do
   aws ecs describe-task-definition --task-definition "${previous[$k]}" --include TAGS > "$work/$k.original.json"
   jq -e --arg name "${container[$k]}" '[.taskDefinition.containerDefinitions[] | select(.name==$name)] | length==1' "$work/$k.original.json" >/dev/null
 done
+# Reuse only the existing workflow secret binding; no secret value is read.
+workflow_token_ref=$(jq -er '[.taskDefinition.containerDefinitions[] | select(.name=="workflow") | .secrets[] | select(.name=="AGENTIC_N8N_TOKEN") | .valueFrom] | if length==1 then .[0] else error("Missing unique workflow token binding") end' "$work/workflow.original.json")
+[[ "$workflow_token_ref" == "arn:aws:secretsmanager:$AWS_REGION:$PROD_AWS_ACCOUNT:secret:/disha8-2/production/runtime/workflow-token-"* ]]
+workflow_webhook="http://workflow.production.disha.internal:5678/webhook/agentic-pay-dispatch"
 # Back up index objects before changing any AWS runtime. Existing hashed assets
 # are retained. Missing SPA index objects can be restored by deleting new ones.
 for i in "${!keys[@]}"; do
@@ -144,9 +148,9 @@ for k in "${components[@]}"; do
   aws ecr batch-get-image --repository-name "${repo[$k]}" --image-ids "imageDigest=${digest[$k]}" > "$work/$k.published.json"
   [[ "$(jq -er '.images[0].imageManifest | fromjson | .config.digest' "$work/$k.published.json")" == "$local_id" ]]
   pin="$registry/${repo[$k]}@${digest[$k]}"
-  jq --arg name "${container[$k]}" --arg image "$pin" --arg callbacks "${PROD_CALLBACK_ALLOWED_URLS:-}" --arg first_party "https://checkout.disha8-2.thenitishkr.in/api/callbacks/credit" '
+  jq --arg name "${container[$k]}" --arg image "$pin" --arg callbacks "${PROD_CALLBACK_ALLOWED_URLS:-}" --arg first_party "https://checkout.disha8-2.thenitishkr.in/api/callbacks/credit" --arg workflow_webhook "$workflow_webhook" --arg workflow_token_ref "$workflow_token_ref" '
     . as $original | .taskDefinition |
-    .containerDefinitions |= map(if .name==$name then .image=$image | (if $name=="agentic" then .entryPoint=["python","-m","checkout.production_entrypoint"] | .command=[] | (.environment // []) as $old | (if $callbacks != "" then $callbacks else ([$old[] | select(.name=="AGENTIC_CALLBACK_ALLOWED_URLS") | .value][0] // "") end) as $approved | .environment = (($old | map(select(.name!="AGENTIC_CALLBACK_ALLOWED_URLS" and .name!="AGENTIC_TEST_CALLBACK_URL"))) + [{name:"AGENTIC_TEST_CALLBACK_URL",value:$first_party},{name:"AGENTIC_CALLBACK_ALLOWED_URLS",value:([$first_party] + ($approved | split(",") | map(select(length>0))) | unique | join(","))}]) else . end) else . end) |
+    .containerDefinitions |= map(if .name==$name then .image=$image | (if $name=="agentic" then .entryPoint=["python","-m","checkout.production_entrypoint"] | .command=[] | .environment = ((.environment // [] | map(select(.name!="AGENTIC_N8N_WEBHOOK" and .name!="AGENTIC_N8N_TOKEN"))) + [{name:"AGENTIC_N8N_WEBHOOK",value:$workflow_webhook}]) | .secrets = ((.secrets // [] | map(select(.name!="AGENTIC_N8N_TOKEN" and .name!="AGENTIC_N8N_WEBHOOK"))) + [{name:"AGENTIC_N8N_TOKEN",valueFrom:$workflow_token_ref}]) | (.environment // []) as $old | (if $callbacks != "" then $callbacks else ([$old[] | select(.name=="AGENTIC_CALLBACK_ALLOWED_URLS") | .value][0] // "") end) as $approved | .environment = (($old | map(select(.name!="AGENTIC_CALLBACK_ALLOWED_URLS" and .name!="AGENTIC_TEST_CALLBACK_URL"))) + [{name:"AGENTIC_TEST_CALLBACK_URL",value:$first_party},{name:"AGENTIC_CALLBACK_ALLOWED_URLS",value:([$first_party] + ($approved | split(",") | map(select(length>0))) | unique | join(","))}]) else . end) else . end) |
     del(.taskDefinitionArn,.revision,.status,.requiresAttributes,.compatibilities,.registeredAt,.registeredBy,.deregisteredAt) |
     if ($original.tags // [] | length)>0 then .tags=$original.tags else . end
   ' "$work/$k.original.json" > "$work/$k.register.json"

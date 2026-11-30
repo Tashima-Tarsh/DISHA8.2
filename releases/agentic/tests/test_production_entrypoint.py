@@ -22,3 +22,22 @@ def test_ci_url_and_existing_key_unchanged():
     original = env.copy()
     prepare_environment(env)
     assert env == original
+
+
+def test_production_n8n_dispatch_is_private_and_exact():
+    import pytest
+    from checkout.agentic_worker import N8nProvider
+
+    url = "http://workflow.production.disha.internal:5678/webhook/agentic-pay-dispatch"
+    token = "x" * 43
+    assert N8nProvider(url, token).url == url
+    for invalid in (
+        url.replace(":5678", ":5679"),
+        url.replace("workflow.production.disha.internal", "example.com"),
+        url + "?redirect=1",
+        url.replace("/agentic-pay-dispatch", "/other"),
+    ):
+        with pytest.raises(RuntimeError):
+            N8nProvider(invalid, token)
+    with pytest.raises(RuntimeError):
+        N8nProvider(url, "short")
