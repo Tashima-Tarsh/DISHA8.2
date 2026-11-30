@@ -114,6 +114,8 @@ email_test_observations = Table(
     Column("reference", String(12), nullable=False, unique=True),
     Column("amount_minor", Integer, nullable=False),
     Column("message_digest", String(64), nullable=False, unique=True),
+    # NULL on historical observations: never infer an exact reference retroactively.
+    Column("order_reference", String(35), nullable=True),
     Column("sent_at", BigInteger, nullable=False),
     Column("observed_at", BigInteger, nullable=False),
 )
@@ -469,6 +471,7 @@ def ensure_schema(engine):
             "ap_merchants": {"email": "VARCHAR(254)", "callback_url": "VARCHAR(1024)"},
             "ap_orders": {"mode": "VARCHAR(4) DEFAULT 'P2P'", "upi_id": "VARCHAR(321)"},
             "ap_callback_outbox": {"payload_json": "TEXT"},
+            "ap_email_test_observations": {"order_reference": "VARCHAR(35)"},
         }.items():
             columns = {c["name"] for c in inspector.get_columns(table)}
             for name, definition in additions.items():

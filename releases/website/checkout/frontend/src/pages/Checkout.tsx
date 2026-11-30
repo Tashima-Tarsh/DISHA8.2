@@ -2,7 +2,7 @@ import React, { useState, useEffect, useCallback, useRef } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import { motion, AnimatePresence } from 'framer-motion'
 import QRCode from 'qrcode'
-import { Check, Copy, ShieldAlert, Lock, Sparkles, Smartphone, Mail, ArrowUpRight, CheckCircle2, Activity } from 'lucide-react'
+import { Check, Copy, ShieldAlert, Lock, Sparkles, Smartphone, ArrowUpRight, CheckCircle2, Activity } from 'lucide-react'
 
 import { API_ORIGIN } from '../lib/api'
 import { formatINR } from '../lib/format'
@@ -15,6 +15,8 @@ interface CheckoutPayload {
   expires: number
   upi_id: string
   status: string
+  account_type?: string
+  mcc?: string
   upi_intent?: string
   utr?: string | null
   settlement?: { satisfied?: boolean; state?: string; reason?: string }
@@ -52,6 +54,7 @@ export const Checkout: React.FC = () => {
   const orderId = routeOrderId || queryOrderId || ''
 
   const [order, setOrder] = useState<CheckoutPayload | null>(null)
+  const [paymentReference, setPaymentReference] = useState('')
   const [emailResult, setEmailResult] = useState<{rrn: string; amount_minor: number} | null>(null)
   const [stage, setStage] = useState<CheckoutStage>('verify')
   const emblemVerified = false
@@ -104,6 +107,7 @@ export const Checkout: React.FC = () => {
       const emailResponse = await fetch(`${API_ORIGIN}/api/checkout/${encodeURIComponent(orderId)}/email-observation`).catch(() => null)
       if (emailResponse?.ok) {
         const observation = await emailResponse.json()
+        if (observation.order_id === orderId && /^D8P[0-9A-F]{32}$/.test(observation.payment_reference || '')) setPaymentReference(observation.payment_reference)
         if (observation.event === 'EMAIL_CREDIT_OBSERVED' && observation.observed === true && observation.financially_verified === false && observation.order_id === orderId && typeof observation.rrn === 'string' && /^[0-9]{12}$/.test(observation.rrn)) {
           setEmailResult(observation)
           setStage('email-observed')
@@ -152,22 +156,22 @@ export const Checkout: React.FC = () => {
     fetchOrder()
   }, [fetchOrder])
 
-  // Generate dynamic UPI QR whenever order loads
+  const upiIntentUri = React.useMemo(() => {
+    if (!order) return ''
+    const reference = paymentReference || order.id
+    const params = new URLSearchParams({ pa: order.upi_id, am: (order.amount_minor / 100).toFixed(2), cu: 'INR', tr: reference, tn: reference })
+    if (order.account_type === 'MERCHANT' && order.mcc) params.set('mc', order.mcc)
+    return 'upi://pay?' + params.toString()
+  }, [order, paymentReference])
+
   useEffect(() => {
-    if (!order?.upi_id || !order?.amount_minor) return
-    const amountRupees = (order.amount_minor / 100).toFixed(2)
-    const upiUri = order.upi_intent || `upi://pay?pa=${encodeURIComponent(order.upi_id)}&pn=${encodeURIComponent(
-      'DISHA 8.2 Technologies'
-    )}&am=${amountRupees}&cu=INR&tr=${encodeURIComponent(order.id)}&tn=DISHA%208.2%20Payment`
-    
-    QRCode.toDataURL(upiUri, {
-      width: 240,
-      margin: 1,
-      color: { dark: '#1C2120', light: '#FFFFFF' },
-    })
-      .then(setQrDataUrl)
-      .catch(() => {})
-  }, [order])
+    if (!upiIntentUri) return
+    let cancelled = false
+    setQrDataUrl('')
+    QRCode.toDataURL(upiIntentUri, { width: 240, margin: 1, color: { dark: '#1C2120', light: '#FFFFFF' } })
+      .then(value => { if (!cancelled) setQrDataUrl(value) }).catch(() => {})
+    return () => { cancelled = true }
+  }, [upiIntentUri])
 
   // Stage 3: Silent background verification polling while in payment stage
   useEffect(() => {
@@ -176,7 +180,9 @@ export const Checkout: React.FC = () => {
     const timer = setInterval(() => {
       fetchOrder()
     }, 3000)
-    return () => clearInterval(timer)
+    const onReturn = () => { if (!document.hidden) fetchOrder() }
+    document.addEventListener('visibilitychange', onReturn)
+    return () => { clearInterval(timer); document.removeEventListener('visibilitychange', onReturn) }
   }, [stage, orderId, fetchOrder])
 
   // Browser-only checks do not establish a non-rooted or attested device.
@@ -214,7 +220,7 @@ export const Checkout: React.FC = () => {
     }
   }
 
-  const upiIntentUri = order?.upi_intent || (order?.upi_id ? `upi://pay?pa=${encodeURIComponent(order.upi_id)}&pn=DISHA8.2&am=${((order.amount_minor) / 100).toFixed(2)}&cu=INR&tr=${encodeURIComponent(order.id)}&tn=DISHA8.2%20Payment` : '#')
+
 
   return (
     <div
@@ -311,16 +317,18 @@ export const Checkout: React.FC = () => {
                 </div>
               </div>
 
-              {/* Primary Mobile App Deep Link */}
-              <a
+              {/* Merchant mobile intent; personal payments use QR or manual transfer. */}
+              {order.account_type === 'MERCHANT' && order.mcc && <a
                 href={upiIntentUri}
                 className="w-full py-3.5 px-4 rounded-2xl text-xs font-bold bg-[#065F46] hover:bg-[#08785C] text-white shadow-md shadow-[#065F46]/20 transition-all inline-flex items-center justify-center gap-2"
               >
                 <Smartphone className="w-4 h-4" />
                 <span>Pay via UPI App (Mobile Link)</span>
                 <ArrowUpRight className="w-3.5 h-3.5" />
-              </a>
+              </a>}
 
+              <div className="text-xs text-[#525B58] break-all">Payment reference: <strong className="text-[#1C2120]">{paymentReference || order.id}</strong></div>
+              {order.account_type === 'PERSONAL' && paymentReference && <p className="text-[11px] text-[#525B58]">Scan the order QR to carry the payment reference. A plain UPI ID transfer may remain pending if the reference is missing.</p>}
               {/* Copy UPI ID */}
               <button
                 type="button"
@@ -340,24 +348,7 @@ export const Checkout: React.FC = () => {
                 )}
               </button>
 
-              {/* Dual-Source Live Observation Status */}
-              <div className="p-3 rounded-xl bg-white border border-[#E5E0D5] text-left space-y-1.5 text-[10px]">
-                <div className="font-bold text-[#525B58] uppercase tracking-wider text-[9px]">
-                  Dual-Source Observation Engine Status
-                </div>
-                <div className="flex items-center justify-between">
-                  <span className="flex items-center gap-1.5 text-[#525B58]">
-                    <Smartphone className="w-3 h-3 text-[#065F46]" /> Cloud Android 15 Observer
-                  </span>
-                  <span className="font-semibold text-[#065F46]">Not independently verified</span>
-                </div>
-                <div className="flex items-center justify-between">
-                  <span className="flex items-center gap-1.5 text-[#525B58]">
-                    <Mail className="w-3 h-3 text-[#065F46]" /> Gmail IMAP Observer
-                  </span>
-                  <span className="font-semibold text-[#065F46]">Not independently verified</span>
-                </div>
-              </div>
+              <p className="text-xs text-[#525B58]">Awaiting payment confirmation</p>
             </motion.div>
           )}
 
@@ -398,8 +389,8 @@ export const Checkout: React.FC = () => {
                   <span className="font-mono font-semibold text-[#065F46]">{order.utr || 'Not available'}</span>
                 </div>
                 <div className="flex justify-between py-1.5">
-                  <span className="text-[#525B58]">Evidence status</span>
-                  <span className="font-semibold text-[#065F46]">Server-confirmed evidence</span>
+                  <span className="text-[#525B58]">Payment reference</span>
+                  <span className="font-mono break-all">{paymentReference || order.id}</span>
                 </div>
               </div>
 
@@ -415,8 +406,9 @@ export const Checkout: React.FC = () => {
 
           {(stage === 'email-observed' || stage === 'email-pending') && (
             <motion.div key="email-result" className="rounded-3xl bg-[#FAF8F4] p-7 text-center shadow-xl space-y-4">
-              <h2 className="text-xl font-bold text-[#1C2120]">{stage === 'email-observed' ? 'Payment received' : 'Awaiting payment'}</h2>
-              {stage === 'email-observed' && emailResult && <p className="text-lg font-semibold tabular-nums text-[#1C2120]">RRN: {emailResult.rrn}</p>}
+              <h2 className="text-xl font-bold text-[#1C2120]">{stage === 'email-observed' ? 'Payment confirmation pending' : 'Awaiting payment'}</h2>
+              {stage === 'email-observed' && emailResult && <><p className="text-lg font-semibold">{formatINR(emailResult.amount_minor)}</p><p className="text-xs break-all">Payment reference: {paymentReference || orderId}</p><p className="text-xs">RRN: {emailResult.rrn}</p></>}
+              {stage === 'email-observed' && emailResult && <button type="button" onClick={() => navigate('/receipt/' + encodeURIComponent(orderId))} className="w-full py-3 rounded-xl bg-[#065F46] text-white">View payment record</button>}
               <button onClick={() => navigate('/')} className="w-full py-3 rounded-xl bg-[#065F46] text-white">Return to DISHA 8.2</button>
             </motion.div>
           )}

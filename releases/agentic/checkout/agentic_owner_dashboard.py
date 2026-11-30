@@ -5,7 +5,7 @@ import time
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import func, select, text
 
-from checkout.agentic_api import require_owner
+from checkout.agentic_api import callback_endpoint, require_owner
 from checkout.agentic_storage import (
     accounts, agent_sessions, audit, jobs, merchants, orders,
     receipt_observations, settlement_states, evidence_consumption,
@@ -17,6 +17,21 @@ LIMIT = 100
 
 def rows(conn, statement):
     return [dict(row) for row in conn.execute(statement.limit(LIMIT)).mappings()]
+
+
+def external_callback_status(conn):
+    """Configuration only; never report untested delivery as healthy."""
+    destinations = set(conn.scalars(select(merchants.c.callback_url).where(
+        merchants.c.callback_url.is_not(None))))
+    destinations = {url for url in destinations if url and url.strip()}
+    if not destinations:
+        return "NOT_REQUIRED"
+    for url in destinations:
+        try:
+            callback_endpoint(url)
+        except ValueError:
+            return "CONFIGURATION_REQUIRED"
+    return "CONFIGURED"
 
 
 @router.get("/dashboard/{tab}")
@@ -53,7 +68,9 @@ def dashboard(request: Request, tab: str):
         if tab == "integrations":
             data = rows(conn, select(jobs.c.order_id, jobs.c.attempts, jobs.c.dispatched,
                 jobs.c.retry_at).order_by(jobs.c.created.desc()))
-            return {"rows": data, "note": "n8n configuration: " + ("configured" if os.getenv("AGENTIC_N8N_WEBHOOK") and os.getenv("AGENTIC_N8N_TOKEN") else "not configured") + ". Job records do not prove external execution."}
+            return {"rows": data, "external_callback_status": external_callback_status(conn),
+                "internal_checkout_requires_external_callback": False,
+                "note": "n8n configuration: " + ("configured" if os.getenv("AGENTIC_N8N_WEBHOOK") and os.getenv("AGENTIC_N8N_TOKEN") else "not configured") + ". Job records do not prove external execution."}
         if tab == "requests":
             data = rows(conn, select(agent_sessions.c.agent_id, agent_sessions.c.state,
                 agent_sessions.c.expires).where(agent_sessions.c.state == "AUTH_REQUIRED"))

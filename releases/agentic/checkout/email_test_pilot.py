@@ -18,13 +18,18 @@ from pydantic import BaseModel, Field, SecretStr
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from checkout.agentic_api import ORDER_ID, Token, require_owner, enqueue_callback, callback_endpoint, dispatch_callback
-from checkout.agentic_storage import accounts, merchants, orders, amount_reservations, email_test_config, email_test_orders, email_test_observations, callback_outbox, audit
+from checkout.agentic_storage import accounts, merchants, orders, email_test_config, email_test_orders, email_test_observations, callback_outbox, audit
 
 router = APIRouter(prefix="/api")
 log = logging.getLogger(__name__)
 HOST = "imap.gmail.com"
 EVENT = "EMAIL_CREDIT_OBSERVED"
 POLL_LOCK = Lock()
+
+
+def payment_reference(order_id):
+    """Public correlation reference, distinct from the checkout capability."""
+    return "D8P" + hashlib.sha256(order_id.encode()).hexdigest()[:32].upper()
 
 class MailboxInput(BaseModel):
     email: str = Field(max_length=254)
@@ -77,7 +82,10 @@ def parse_verified_message(raw, mailbox, sender, vpa, last4):
         masked=re.search(r"\b(?:a/c|account)(?:\s+(?:no\.?|number|ending(?:\s+in)?))?\s*[:=]?\s*[xX*]{2,}"+re.escape(last4)+r"\b",text,re.I) if re.fullmatch(r"[0-9]{4}",last4 or "") else None
         if not recipient and not masked:
             return None
-        return dict(reference=next(iter(refs)),amount_minor=next(iter(amounts)),sent_at=int(date.timestamp()),message_digest=hashlib.sha256(raw).hexdigest())
+        order_refs = {x.upper() for x in re.findall(r"\b(?:remarks?|transaction note|payment note|payment reference|merchant reference|order reference)\s*[:=]\s*(D8P[0-9a-f]{32})\b",body,re.I)}
+        if len(order_refs)!=1:
+            return None
+        return dict(reference=next(iter(refs)),order_reference=next(iter(order_refs)),amount_minor=next(iter(amounts)),sent_at=int(date.timestamp()),message_digest=hashlib.sha256(raw).hexdigest())
     except Exception:
         return None
 
@@ -116,19 +124,23 @@ def messages(mailbox,password):
 def match_observation(conn,cfg,parsed,now):
     account=conn.execute(select(accounts).where(accounts.c.id==cfg["account_id"]).with_for_update()).mappings().first()
     live=conn.execute(select(email_test_config).where(email_test_config.c.id==1).with_for_update()).mappings().first()
-    if not account or not live or live["version"]!=cfg["version"] or not 100<=parsed["amount_minor"]<=199 or parsed["sent_at"]>now:
+    if not account or not live or live["version"]!=cfg["version"] or parsed["amount_minor"]!=100 or parsed["sent_at"]>now:
         return False
-    rows=conn.execute(select(orders).join(email_test_orders,email_test_orders.c.order_id==orders.c.id).join(amount_reservations,amount_reservations.c.order_id==orders.c.id).where(
+    if not re.fullmatch(r"D8P[0-9A-F]{32}", parsed.get("order_reference","")):
+        return False
+    candidates=conn.execute(select(orders).join(email_test_orders,email_test_orders.c.order_id==orders.c.id).where(
         orders.c.account_id==account["id"],orders.c.merchant_id==account["merchant_id"],
-        email_test_orders.c.config_version==cfg["version"],amount_reservations.c.account_id==account["id"],
-        amount_reservations.c.payable_minor==parsed["amount_minor"],orders.c.created<=parsed["sent_at"],
-        orders.c.expires>now,orders.c.status.in_(["AWAITING_PAYMENT","PENDING"])).limit(2).with_for_update()).mappings().all()
+        email_test_orders.c.account_id==account["id"],email_test_orders.c.config_version==cfg["version"],
+        orders.c.amount_minor==parsed["amount_minor"],orders.c.created<=parsed["sent_at"],
+        orders.c.expires>=parsed["sent_at"],orders.c.status.in_(["AWAITING_PAYMENT","PENDING"])).with_for_update()).mappings().all()
+    rows=[row for row in candidates if payment_reference(row["id"])==parsed["order_reference"]]
     if len(rows)!=1:
         return False
     order=rows[0]
+    fields=dict(parsed)
     try:
         with conn.begin_nested():
-            conn.execute(email_test_observations.insert().values(order_id=order["id"],account_id=account["id"],observed_at=now,**parsed))
+            conn.execute(email_test_observations.insert().values(order_id=order["id"],account_id=account["id"],observed_at=now,**fields))
     except IntegrityError:
         return False
     conn.execute(audit.insert().values(merchant_id=order["merchant_id"],order_id=order["id"],event=EVENT,created=now))
@@ -139,7 +151,7 @@ def match_observation(conn,cfg,parsed,now):
         except ValueError:
             pass
         else:
-            enqueue_callback(conn,order["id"],order["merchant_id"],url,EVENT,{"order_id":order["id"],"amount_minor":parsed["amount_minor"],"rrn":parsed["reference"],"reference":parsed["reference"],"financially_verified":False,"status":"PENDING"},now)
+            enqueue_callback(conn,order["id"],order["merchant_id"],url,EVENT,{"order_id":order["id"],"amount_minor":parsed["amount_minor"],"rrn":parsed["reference"],"reference":parsed["reference"],"payment_reference":payment_reference(order["id"]),"financially_verified":False,"status":"PENDING"},now)
     return True
 
 def poll_once(app):
@@ -245,5 +257,5 @@ def browser_observation(request:Request,order_id:str):
         test=conn.execute(select(orders.c.expires).join(email_test_orders,email_test_orders.c.order_id==orders.c.id).where(orders.c.id==order_id)).first()
         if not test:
             raise HTTPException(404,"Email test not found")
-        obs=conn.execute(select(email_test_observations).where(email_test_observations.c.order_id==order_id)).mappings().first()
-    return {"order_id":order_id,"event":EVENT if obs else "PENDING","observed":bool(obs),"financially_verified":False,"expired":not obs and test.expires<=int(time.time()),"rrn":obs["reference"] if obs else None,"reference":obs["reference"] if obs else None,"amount_minor":obs["amount_minor"] if obs else None}
+        obs=conn.execute(select(email_test_observations).where(email_test_observations.c.order_id==order_id,email_test_observations.c.order_reference==payment_reference(order_id))).mappings().first()
+    return {"order_id":order_id,"payment_reference":payment_reference(order_id),"event":EVENT if obs else "PENDING","observed":bool(obs),"financially_verified":False,"expired":not obs and test.expires<=int(time.time()),"rrn":obs["reference"] if obs else None,"reference":obs["reference"] if obs else None,"amount_minor":obs["amount_minor"] if obs else None,"observed_at":obs["observed_at"] if obs else None}

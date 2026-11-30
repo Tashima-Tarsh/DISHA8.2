@@ -5,7 +5,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, select
 from checkout.agentic_app import app
 from checkout.agentic_storage import metadata, accounts, merchants, orders, amount_reservations, email_test_config, email_test_orders, email_test_observations, evidence_consumption, callback_outbox
-from checkout.email_test_pilot import parse_verified_message, match_observation
+from checkout.email_test_pilot import parse_verified_message, match_observation, payment_reference
 
 def test_signed_credit_parser(monkeypatch):
     monkeypatch.setattr("checkout.email_test_pilot.dkim.verify",lambda *a,**k: True)
@@ -15,9 +15,13 @@ def test_signed_credit_parser(monkeypatch):
     msg["Date"]=formatdate(usegmt=True)
     msg["Subject"]="UPI credit"
     msg["DKIM-Signature"]="d=bank.example; h=from:to:date:subject; b=fixture"
-    msg.set_content("UPI account XXXX1234 credited with INR 1.00. RRN: 123456789012.")
+    msg.set_content("UPI account XXXX1234 credited with INR 1.00. RRN: 123456789012.\nRemarks: "+payment_reference("c"*48))
     p=parse_verified_message(msg.as_bytes(),"owner@gmail.com","alert@bank.example","test@bank","1234")
     assert p["reference"]=="123456789012" and p["amount_minor"]==100
+    assert p["order_reference"]==payment_reference("c"*48)
+    msg.set_content("UPI account XXXX1234 credited with INR 1.00. RRN: 123456789012.")
+    assert parse_verified_message(msg.as_bytes(),"owner@gmail.com","alert@bank.example","test@bank","1234") is None
+    msg.set_content("UPI account XXXX1234 credited with INR 1.00. RRN: 123456789012.\nRemarks: "+payment_reference("c"*48))
     assert parse_verified_message(msg.as_bytes(),"owner@gmail.com","alert@bank.example","test@bank","9999") is None
     monkeypatch.setattr("checkout.email_test_pilot.dkim.verify",lambda *a,**k: False)
     assert parse_verified_message(msg.as_bytes(),"owner@gmail.com","alert@bank.example","test@bank","1234") is None
@@ -37,19 +41,67 @@ def test_durable_rrn_and_no_financial_settlement(tmp_path,monkeypatch):
         c.execute(email_test_config.insert().values(**cfg))
         c.execute(orders.insert().values(id=oid,merchant_id=mid,account_id=aid,amount_minor=100,created=t-5,expires=t+115,status="PENDING"))
         c.execute(email_test_orders.insert().values(order_id=oid,account_id=aid,config_version="v"))
-        c.execute(amount_reservations.insert().values(order_id=oid,account_id=aid,payable_minor=100))
-        p=dict(reference="123456789012",amount_minor=100,sent_at=t,message_digest="e"*64)
+        other="f"*48
+        c.execute(orders.insert().values(id=other,merchant_id=mid,account_id=aid,amount_minor=100,created=t-5,expires=t+115,status="PENDING"))
+        c.execute(email_test_orders.insert().values(order_id=other,account_id=aid,config_version="v"))
+        p=dict(reference="123456789012",order_reference=payment_reference(oid),amount_minor=100,sent_at=t,message_digest="e"*64)
+        assert not match_observation(c,cfg,{**p,"order_reference":payment_reference("0"*48)},t)
+        assert not match_observation(c,cfg,{k:v for k,v in p.items() if k!="order_reference"},t)
         assert not match_observation(c,cfg,{**p,"sent_at":t-6},t)
         assert not match_observation(c,cfg,{**p,"amount_minor":101},t)
         assert match_observation(c,cfg,p,t)
         assert not match_observation(c,cfg,p,t)
-        assert c.scalar(select(orders.c.status))=="PENDING"
+        assert set(c.scalars(select(orders.c.status)))=={"PENDING"}
+        assert c.scalar(select(email_test_observations.c.order_id))==oid
+        assert not match_observation(c,cfg,{**p,"order_reference":payment_reference(other)},t)
         assert c.scalar(select(evidence_consumption.c.order_id)) is None
         assert '"rrn": "123456789012"' in c.scalar(select(callback_outbox.c.payload_json))
     client=TestClient(app)
     data=client.get("/api/checkout/"+oid+"/email-observation").json()
     assert data["rrn"]=="123456789012" and data["financially_verified"] is False
+    assert data["payment_reference"]==payment_reference(oid)
+    assert client.get("/api/checkout/"+other+"/email-observation").json()["observed"] is False
+    assert data["observed_at"] == t
+    # Pre-migration observations have no independently correlated order reference.
+    with e.begin() as c:
+        c.execute(email_test_observations.insert().values(
+            order_id=other, account_id=aid, reference="987654321098",
+            amount_minor=100, message_digest="1"*64, sent_at=t, observed_at=t))
+    historical=client.get("/api/checkout/"+other+"/email-observation").json()
+    assert historical["observed"] is False and historical["rrn"] is None
+    assert historical["financially_verified"] is False
+    from checkout.agentic_api import dispatch_callback
+    sent=[]
+    monkeypatch.setattr("checkout.agentic_api.send_callback",lambda *args: sent.append(args))
+    with e.begin() as c:
+        row=c.execute(select(callback_outbox)).mappings().one()
+        assert dispatch_callback(c,row,t) is True
+        assert len(sent)==1
+        # Simulate a legacy callback whose observation was never exact-matched.
+        c.execute(email_test_observations.update().where(
+            email_test_observations.c.order_id==oid).values(order_reference=None))
+        assert dispatch_callback(c,row,t) is None
+        assert len(sent)==1
+
     assert client.get("/api/superadmin/email-observer/status").status_code==401
     assert client.post("/api/superadmin/email-observer/poll").status_code==401
     assert client.post("/api/checkout/submit-utr/"+oid,json={"utr":"123456789012"}).status_code==410
+    e.dispose()
+
+
+def test_external_callback_configuration_is_optional(tmp_path, monkeypatch):
+    from checkout.agentic_owner_dashboard import external_callback_status
+    e = create_engine("sqlite:///" + str(tmp_path / "callbacks.db"))
+    metadata.create_all(e)
+    monkeypatch.delenv("AGENTIC_CALLBACK_ALLOWED_URLS", raising=False)
+    url = "https://merchant.example/callback"
+    mid = "a" * 32
+    with e.begin() as c:
+        assert external_callback_status(c) == "NOT_REQUIRED"
+        c.execute(merchants.insert().values(id=mid, name="test", token_hash="d"*64, callback_url=url))
+        assert external_callback_status(c) == "CONFIGURATION_REQUIRED"
+        monkeypatch.setenv("AGENTIC_CALLBACK_ALLOWED_URLS", url)
+        assert external_callback_status(c) == "CONFIGURED"
+        monkeypatch.setenv("AGENTIC_CALLBACK_ALLOWED_URLS", "https://merchant.example/other")
+        assert external_callback_status(c) == "CONFIGURATION_REQUIRED"
     e.dispose()

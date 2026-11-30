@@ -136,6 +136,12 @@ export const OwnerDashboard: React.FC = () => {
     enabled: isAuthorized,
   })
 
+  const callbackQ = useQuery({
+    queryKey: ['sa-external-callback'],
+    queryFn: () => apiRequest<{ external_callback_status: 'NOT_REQUIRED' | 'CONFIGURATION_REQUIRED' | 'CONFIGURED' }>('/owner/dashboard/integrations', getToken),
+    enabled: isAuthorized && tab === 'n8n',
+  })
+
   const awsResourcesQ = useQuery({
     queryKey: ['sa-aws-resources'],
     queryFn: () => apiRequest<any[]>('/superadmin/aws/resources', getToken),
@@ -1093,6 +1099,12 @@ export const OwnerDashboard: React.FC = () => {
                       <ExternalLink className="w-3 h-3 text-[#525B58]" />
                     </a>
                   </div>
+                </div>
+
+                <div className="rounded-xl border border-[#E5E0D5] p-4 text-xs text-[#1C2120]">
+                  <div className="font-bold">External merchant callbacks</div>
+                  <div className="mt-1">{callbackQ.isError ? 'Status unavailable' : callbackQ.data?.external_callback_status === 'NOT_REQUIRED' ? 'Not required — no external destination registered' : callbackQ.data?.external_callback_status === 'CONFIGURED' ? 'Destination configured — delivery not yet verified' : callbackQ.data?.external_callback_status === 'CONFIGURATION_REQUIRED' ? 'Configuration required for registered external destinations' : 'Checking configuration…'}</div>
+                  <p className="mt-1 text-[#525B58]">Internal checkout and receipt status do not require an external webhook.</p>
                 </div>
 
                 {/* 4 Metric Badges */}
