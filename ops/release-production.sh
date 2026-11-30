@@ -21,7 +21,7 @@ local_image[workflow]=agentic-n8n:ci
 container[checkout]=checkout
 container[agentic]=agentic
 container[workflow]=workflow
-keys=(index.html about/index.html how-it-works/index.html payment-safety/index.html compare-and-save/index.html contact/index.html privacy/index.html terms/index.html cookie-preferences/index.html checkout/index.html agenticcheckouttest/index.html public-landing/index.html)
+keys=(index.html about/index.html how-it-works/index.html payment-safety/index.html compare-and-save/index.html contact/index.html privacy/index.html terms/index.html cookie-preferences/index.html checkout/index.html agenticcheckouttest/index.html public-landing/index.html react-ui/index.html)
 changed=()
 published=()
 refresh_website() {
@@ -78,6 +78,8 @@ trap 'exit 143' TERM
 
 test -s release-artifacts/website/index.html
 test -d release-artifacts/website/assets
+test -s release-artifacts/react-app/index.html
+test -d release-artifacts/react-app/assets
 for k in "${components[@]}"; do
   artifact="release-artifacts/release-$k/release-$k.tar.gz"
   test -s "$artifact"
@@ -97,7 +99,8 @@ for i in "${!keys[@]}"; do
   elif grep -qE 'NoSuchKey|Not Found|\(404\)' "$work/site-$i.err"; then
     touch "$work/site-$i.absent"
   else
-    echo "::error::Unable to back up existing website object; release blocked"
+    echo "::error::Unable to back up website object ${keys[$i]}; release blocked"
+    cat "$work/site-$i.err" >&2
     exit 1
   fi
 done
@@ -198,23 +201,33 @@ done
 [[ "$PROD_AGENTIC_HEALTH_URL" == https://* ]]
 curl -fsS --retry 5 --retry-delay 2 --retry-all-errors --max-time 20 "$PROD_AGENTIC_HEALTH_URL" >/dev/null
 aws s3 cp release-artifacts/website/assets/ "s3://$PROD_WEBSITE_BUCKET/assets/" --recursive --cache-control 'public,max-age=31536000,immutable' --only-show-errors
-aws s3 cp release-artifacts/website/assets/ "s3://$PROD_WEBSITE_BUCKET/react-ui/assets/" --recursive --cache-control 'public,max-age=31536000,immutable' --only-show-errors
+aws s3 cp release-artifacts/react-app/assets/ "s3://$PROD_WEBSITE_BUCKET/assets/" --recursive --cache-control 'public,max-age=31536000,immutable' --only-show-errors
+aws s3 cp release-artifacts/react-app/assets/ "s3://$PROD_WEBSITE_BUCKET/react-ui/assets/" --recursive --cache-control 'public,max-age=31536000,immutable' --only-show-errors
 for i in "${!keys[@]}"; do
   published+=("$i")
-  aws s3 cp release-artifacts/website/index.html "s3://$PROD_WEBSITE_BUCKET/${keys[$i]}" --content-type 'text/html; charset=utf-8' --cache-control 'no-cache,max-age=0' --metadata "release=$GITHUB_SHA" --only-show-errors
+  source=release-artifacts/website/index.html
+  case "${keys[$i]}" in
+    react-ui/index.html|checkout/index.html|agenticcheckouttest/index.html) source=release-artifacts/react-app/index.html ;;
+  esac
+  aws s3 cp "$source" "s3://$PROD_WEBSITE_BUCKET/${keys[$i]}" --content-type 'text/html; charset=utf-8' --cache-control 'no-cache,max-age=0' --metadata "release=$GITHUB_SHA" --only-show-errors
 done
 refresh_website
 curl -fsS --retry 3 --max-time 30 "$PROD_WEBSITE_URL/" -o "$work/live-index.html"
 cmp release-artifacts/website/index.html "$work/live-index.html"
 for path in /merchant-login /superadmin-login /owner-dashboard /merchant-portal /agent-portal /checkout /agenticcheckouttest; do
   curl -fsS --retry 3 --max-time 30 "$PROD_WEBSITE_URL$path" -o "$work/live-route.html"
-  cmp release-artifacts/website/index.html "$work/live-route.html"
+  if ! cmp release-artifacts/react-app/index.html "$work/live-route.html"; then
+    echo "::error::Full React application mismatch at $path"
+    exit 1
+  fi
 done
-while IFS= read -r -d '' file; do
-  asset="${file#release-artifacts/website/assets/}"
-  curl -fsS --retry 3 --max-time 30 "$PROD_WEBSITE_URL/assets/$asset" -o "$work/live-asset"
-  cmp "$file" "$work/live-asset"
-done < <(find release-artifacts/website/assets -type f -print0)
+for build in website react-app; do
+  while IFS= read -r -d '' file; do
+    asset="${file#release-artifacts/$build/assets/}"
+    curl -fsS --retry 3 --max-time 30 "$PROD_WEBSITE_URL/assets/$asset" -o "$work/live-asset"
+    cmp "$file" "$work/live-asset"
+  done < <(find "release-artifacts/$build/assets" -type f -print0)
+done
 printf 'Verified ECS digests and website assets for %s\n' "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
 
 # A public release record contains only release identity, component revisions,
