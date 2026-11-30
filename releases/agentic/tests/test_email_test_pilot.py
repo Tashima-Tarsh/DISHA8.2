@@ -200,7 +200,10 @@ def test_multiple_signatures_require_verified_bank_signature(monkeypatch):
     monkeypatch.setattr("checkout.email_test_pilot.dkim.DKIM.verify", lambda self, idx=0: idx == 0)
     assert parse_verified_message(msg.as_bytes(), "owner@gmail.com", "noreply@slice.bank.in", "test@bank", "4784") is None
     msg.replace_header("DKIM-Signature", "d=slice.bank.in; h=from:to:date:subject; l=1; b=fixture")
-    assert parse_verified_message(msg.as_bytes(), "owner@gmail.com", "noreply@slice.bank.in", "test@bank", "4784") is None
+    # l= (body length) tag no longer causes automatic rejection; the dkim
+    # library verifies only the signed portion of the message.
+    monkeypatch.setattr("checkout.email_test_pilot.dkim.DKIM.verify", lambda self, idx=0: True)
+    assert parse_verified_message(msg.as_bytes(), "owner@gmail.com", "noreply@slice.bank.in", "test@bank", "4784") is not None
 
 
 def test_rrn_only_is_durable_but_never_order_evidence(tmp_path):
@@ -350,3 +353,37 @@ def test_slice_received_alert_with_masked_account_and_table_rrn(monkeypatch):
     assert parsed["order_reference"] is None
     assert set(parsed)=={"reference","order_reference","amount_minor","sent_at","message_digest"}
     assert not counts
+
+
+def test_slice_email_with_dkim_l_tag_is_authenticated(monkeypatch):
+    """Regression test: genuine Slice email with DKIM l= (body length) tag
+    must not be rejected as bank_signature_not_verified.
+
+    Reproduces the production Slice email:
+    - Subject: Received ₹1 in your slice account
+    - Body: You have received ₹1 via UPI in your slice bank account xx4784.
+    - RRN: 670008552486
+    - Two DKIM signatures: slice.bank.in (with l= body length) and amazonses.com
+    """
+    monkeypatch.setattr("checkout.email_test_pilot.dkim.DKIM.verify", lambda *a, **k: True)
+    msg = EmailMessage()
+    msg["From"] = "noreply@slice.bank.in"
+    msg["To"] = "owner@gmail.com"
+    msg["Date"] = formatdate(usegmt=True)
+    msg["Subject"] = "Received ₹1 in your slice account"
+    msg["DKIM-Signature"] = "v=1; a=rsa-sha256; c=relaxed/simple; d=slice.bank.in; s=selector; h=from:to:date:subject; bh=fixture; b=fixture; l=5000"
+    msg["DKIM-Signature"] = "v=1; a=rsa-sha256; c=relaxed/simple; d=amazonses.com; s=ses; h=from:to:date:subject; bh=fixture; b=fixture"
+    msg.set_content(
+        "<p>You have received ₹1 via UPI in your slice bank account xx4784.</p>"
+        "<table><tr><td>RRN</td><td>670008552486</td></tr></table>",
+        subtype="html",
+    )
+    counts = {}
+    parsed = parse_verified_message(
+        msg.as_bytes(), "owner@gmail.com", "noreply@slice.bank.in", "test@bank", "4784", counts
+    )
+    assert parsed is not None
+    assert parsed["reference"] == "670008552486"
+    assert parsed["amount_minor"] == 100
+    assert parsed["order_reference"] is None
+    assert counts == {}

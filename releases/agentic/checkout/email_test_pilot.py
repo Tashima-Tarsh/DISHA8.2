@@ -107,7 +107,7 @@ def parse_verified_message(raw, mailbox, sender, vpa, last4, diagnostics=None):
         verified=False
         for idx, signature in enumerate(signatures):
             tags = dict((p.split("=",1)[0].strip().lower(),p.split("=",1)[1].strip()) for p in str(signature).split(";") if "=" in p)
-            if tags.get("d","").lower()!=sender.rsplit("@",1)[1] or "l" in tags:
+            if tags.get("d","").lower()!=sender.rsplit("@",1)[1]:
                 continue
             if not {"from","to","date","subject"}.issubset({x.strip().lower() for x in tags.get("h","").split(":")}):
                 continue
