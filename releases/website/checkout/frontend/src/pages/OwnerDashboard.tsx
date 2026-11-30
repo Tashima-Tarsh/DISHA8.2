@@ -1466,6 +1466,9 @@ export const OwnerDashboard: React.FC = () => {
                           <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-[#ECFDF5] text-[#065F46]">
                             {obs.evidence_classification === "UNASSIGNED_BANK_CREDIT" ? "UNASSIGNED CREDIT" : "SUPPORTING EVIDENCE"}
                           </span>
+                          {obs.evidence_classification === "UNASSIGNED_BANK_CREDIT" && (
+                            <div className="text-[10px] font-semibold mt-1">Credit callback: {obs.callback_status || "NOT_QUEUED"}</div>
+                          )}
                           <div className="text-[10px] text-[#525B58] mt-1">{formatDateTimeIN(obs.timestamp)}</div>
                         </div>
                       </div>
