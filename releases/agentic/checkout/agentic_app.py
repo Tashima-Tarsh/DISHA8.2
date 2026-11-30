@@ -73,6 +73,11 @@ async def lifespan(app):
         initialize(engine)
         ensure_schema(engine)
         app.state.engine = engine
+        app.state.daace_kms_ready = False
+        if os.getenv("AGENTIC_DAACE_CERTIFICATION_REQUIRED") == "1" or os.getenv("AGENTIC_KMS_KEY_ID"):
+            await asyncio.to_thread(agentic_daace.kms_self_test)
+            app.state.daace_kms_ready = True
+            log.info("DAACE KMS signing and verification self-test passed")
         app.state.password_login = configure(engine, token)
         desired_vpa = os.environ.get("AGENTIC_RECEIVING_UPI", "9082843142@slc").strip().lower()
         if desired_vpa:
@@ -182,7 +187,7 @@ async def security_headers(request, call_next):
 def health(request: Request):
     with request.app.state.engine.connect() as conn:
         conn.execute(select(merchants.c.id).limit(1))
-    return {"ok": True, "verification": "PENDING"}
+    return {"ok": True, "verification": "PENDING", "daace_kms_ready": bool(getattr(request.app.state, "daace_kms_ready", False))}
 
 
 # Only the original React website serves user-facing pages.

@@ -11,6 +11,7 @@ All monetary amounts are integer paise. All timestamps are Unix seconds
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import secrets
@@ -580,13 +581,43 @@ def _commit_match(
     }
 
 
+KMS_ALGORITHM = "RSASSA_PSS_SHA_256"
+
+
+def kms_sign_digest(digest_bytes: bytes) -> tuple[str, str]:
+    """Use the task's AWS identity, sign and verify the same SHA-256 digest."""
+    key = os.environ.get("AGENTIC_KMS_KEY_ID", "").strip()
+    if not key:
+        raise DaaceError("KMS signing key is not configured; observation is not a certificate")
+    if len(digest_bytes) != 32:
+        raise DaaceError("Invalid certificate digest")
+    try:
+        import boto3
+        from botocore.config import Config
+        kms = boto3.client("kms", region_name=os.environ.get("AWS_REGION", "ap-southeast-2"),
+                           config=Config(connect_timeout=3, read_timeout=5, retries={"max_attempts": 2}))
+        args = dict(KeyId=key, Message=digest_bytes, MessageType="DIGEST", SigningAlgorithm=KMS_ALGORITHM)
+        signed = kms.sign(**args)
+        verified = kms.verify(**{**args, "KeyId": signed["KeyId"], "Signature": signed["Signature"]})
+        if not verified.get("SignatureValid") or verified["KeyId"] != signed["KeyId"] or signed["SigningAlgorithm"] != KMS_ALGORITHM or verified["SigningAlgorithm"] != KMS_ALGORITHM:
+            raise ValueError("KMS signature verification failed")
+        return signed["Signature"].hex(), signed["KeyId"]
+    except Exception:
+        raise DaaceError("KMS signing or signature verification failed") from None
+
+
+def kms_self_test() -> None:
+    """A domain-separated non-payment probe, never persisted as a certificate."""
+    kms_sign_digest(hashlib.sha256(b"DISHA8.2:DAACE:KMS:SELF-TEST:v1").digest())
+
+
 def certify_daace(
     conn: Connection,
     *,
     daace_id: str,
-    signature: str,
-    key_id: Optional[str],
-    schema_version: str = "1.0",
+    signature: Optional[str] = None,
+    key_id: Optional[str] = None,
+    schema_version: str = "1.1",
 ) -> dict:
     """Generate a signed collection certificate and close the DAACE.
 
@@ -596,7 +627,9 @@ def certify_daace(
     instance = get_daace(conn, daace_id)
     if instance is None:
         raise NotFound("DAACE not found")
-    if instance["state"] != "CREDIT_MATCHED":
+    _lock_account(conn, instance["account_id"])
+    instance = get_daace(conn, daace_id)
+    if instance["state"] != "CREDIT_MATCHED" or instance["terminal"] or active_owner(conn, instance["account_id"]) != daace_id:
         raise InvalidTransition(f"Cannot certify DAACE in state {instance['state']}")
     if instance["bank_rrn"] is None:
         raise DaaceError("No RRN bound to DAACE; cannot certify")
@@ -607,35 +640,27 @@ def certify_daace(
     if instance["first_copy_at"] is not None and instance["bank_credit_timestamp"] is not None:
         duration = instance["bank_credit_timestamp"] - instance["first_copy_at"]
 
-    canonical_payload = hashlib.sha256(
-        f"{daace_id}:{instance['merchant_id']}:{instance['account_id']}:"
-        f"{instance['amount_paise']}:{instance['currency']}:{instance['bank_rrn']}:"
-        f"{instance['bank_credit_timestamp']}:{duration}:{schema_version}".encode()
-    ).hexdigest()
-    evidence_digest = hashlib.sha256(
-        f"{daace_id}:{instance['bank_rrn']}:{instance['bank_credit_timestamp']}".encode()
-    ).hexdigest()
-
-    # AWS KMS asymmetric signing (fail-closed when a KMS key is configured).
-    kms_key_id = os.environ.get("AGENTIC_KMS_KEY_ID")
-    if not kms_key_id:
-        raise DaaceError("KMS signing key is not configured; observation is not a certificate")
-    if kms_key_id:
-        try:
-            import boto3  # optional dependency; installed when KMS signing is required
-            kms = boto3.client("kms", region_name=os.environ.get("AWS_REGION", "ap-southeast-2"))
-            signed = kms.sign(
-                KeyId=kms_key_id,
-                Message=bytes.fromhex(canonical_payload),
-                MessageType="DIGEST",
-                SigningAlgorithm="RSASSA_PSS_SHA_256",
-            )
-            signature = signed["Signature"].hex()
-            key_id = signed["KeyId"]
-        except ImportError:
-            raise DaaceError("KMS key configured but boto3 is not installed")
-        except Exception as exc:
-            raise DaaceError(f"KMS signing failed: {exc}") from None
+    evidence = conn.execute(select(daace_bank_evidence).where(
+        daace_bank_evidence.c.matched_daace_id == daace_id,
+        daace_bank_evidence.c.consumed.is_(True),
+        daace_bank_evidence.c.rrn == instance["bank_rrn"],
+    )).mappings().one_or_none()
+    if not evidence or not instance["amount_matched"] or not instance["rrn_consumed"]:
+        raise DaaceError("Authenticated matched bank evidence missing")
+    evidence_digest = evidence["evidence_digest"]
+    canonical = {
+        "domain": "DISHA8.2:DAACE:BANK_CREDIT_OBSERVATION",
+        "schema_version": schema_version, "certificate_id": certificate_id,
+        "daace_id": daace_id, "merchant_id": instance["merchant_id"],
+        "account_id": instance["account_id"], "amount_paise": instance["amount_paise"],
+        "currency": instance["currency"], "rrn": instance["bank_rrn"],
+        "bank_credit_timestamp": instance["bank_credit_timestamp"],
+        "collection_duration_seconds": duration, "certified_at": now_ts,
+        "evidence_digest": evidence_digest, "financially_verified": False,
+    }
+    canonical_payload = hashlib.sha256(json.dumps(canonical, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    # Ignore all caller-supplied signatures and key identifiers.
+    signature, key_id = kms_sign_digest(bytes.fromhex(canonical_payload))
 
     conn.execute(
         daace_certificates.insert().values(
@@ -674,6 +699,11 @@ def certify_daace(
         "certified_at": now_ts,
         "signature": signature,
         "key_id": key_id,
+        "canonical_payload": canonical_payload,
+        "evidence_digest": evidence_digest,
+        "signature_algorithm": KMS_ALGORITHM,
+        "schema_version": schema_version,
+        "financially_verified": False,
     }
 
 
