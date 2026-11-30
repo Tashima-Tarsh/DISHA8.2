@@ -319,8 +319,14 @@ jobs:
         with:
           node-version: '22'
       - run: npm ci --no-audit --no-fund
-      - name: Build the full application for CI validation
+      - name: Build the full React application release artifact
         run: npm run build
+      - run: test -s dist/index.html && grep -q '/assets/' dist/index.html
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recovered-react-app-build
+          path: releases/website/checkout/frontend/dist/
+          if-no-files-found: error
       - name: Build the public website release artifact
         run: npm run build
         env:
@@ -433,6 +439,11 @@ jobs:
         with:
           name: recovered-website-build
           path: release-artifacts/website
+      - uses: actions/download-artifact@v4
+        if: needs.release-contract.outputs.should_release == 'true'
+        with:
+          name: recovered-react-app-build
+          path: release-artifacts/react-app
       - uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: ${{ env.PROD_ROLE_ARN }}
