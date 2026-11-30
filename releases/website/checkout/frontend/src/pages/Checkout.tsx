@@ -408,6 +408,7 @@ export const Checkout: React.FC = () => {
             <motion.div key="email-result" className="rounded-3xl bg-[#FAF8F4] p-7 text-center shadow-xl space-y-4">
               <h2 className="text-xl font-bold text-[#1C2120]">{stage === 'email-observed' ? 'Payment confirmation pending' : 'Awaiting payment'}</h2>
               {stage === 'email-observed' && emailResult && <><p className="text-lg font-semibold">{formatINR(emailResult.amount_minor)}</p><p className="text-xs break-all">Payment reference: {paymentReference || orderId}</p><p className="text-xs">RRN: {emailResult.rrn}</p></>}
+              {stage === 'email-observed' && emailResult && <button type="button" onClick={() => navigate('/receipt/' + encodeURIComponent(orderId))} className="w-full py-3 rounded-xl bg-[#065F46] text-white">View payment record</button>}
               <button onClick={() => navigate('/')} className="w-full py-3 rounded-xl bg-[#065F46] text-white">Return to DISHA 8.2</button>
             </motion.div>
           )}
