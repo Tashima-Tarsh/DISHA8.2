@@ -1,6 +1,6 @@
 # DISHA 8.2 engineering rules
 
-Follow the root AGENTS.md and docs/react-only-production.md. The only customer-facing UI is the existing React app in checkout/frontend/. Do not develop or serve the copied backend or legacy HTML from this directory.
+Follow the root AGENTS.md and docs/react-only-production.md. The only customer-facing UI is the existing React app in checkout/frontend/. Do not develop or serve copied backend modules or legacy HTML from this directory. The obsolete PDEP server and duplicate backend Docker startup files have been removed. Preserve the original React app and separate Android candidate.
 
 ## Component boundaries
 
