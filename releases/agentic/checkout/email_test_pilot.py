@@ -137,7 +137,7 @@ def match_observation(conn,cfg,parsed,now):
     if len(rows)!=1:
         return False
     order=rows[0]
-    fields={key:value for key,value in parsed.items() if key!="order_reference"}
+    fields=dict(parsed)
     try:
         with conn.begin_nested():
             conn.execute(email_test_observations.insert().values(order_id=order["id"],account_id=account["id"],observed_at=now,**fields))
@@ -257,5 +257,5 @@ def browser_observation(request:Request,order_id:str):
         test=conn.execute(select(orders.c.expires).join(email_test_orders,email_test_orders.c.order_id==orders.c.id).where(orders.c.id==order_id)).first()
         if not test:
             raise HTTPException(404,"Email test not found")
-        obs=conn.execute(select(email_test_observations).where(email_test_observations.c.order_id==order_id)).mappings().first()
-    return {"order_id":order_id,"payment_reference":payment_reference(order_id),"event":EVENT if obs else "PENDING","observed":bool(obs),"financially_verified":False,"expired":not obs and test.expires<=int(time.time()),"rrn":obs["reference"] if obs else None,"reference":obs["reference"] if obs else None,"amount_minor":obs["amount_minor"] if obs else None}
+        obs=conn.execute(select(email_test_observations).where(email_test_observations.c.order_id==order_id,email_test_observations.c.order_reference==payment_reference(order_id))).mappings().first()
+    return {"order_id":order_id,"payment_reference":payment_reference(order_id),"event":EVENT if obs else "PENDING","observed":bool(obs),"financially_verified":False,"expired":not obs and test.expires<=int(time.time()),"rrn":obs["reference"] if obs else None,"reference":obs["reference"] if obs else None,"amount_minor":obs["amount_minor"] if obs else None,"observed_at":obs["observed_at"] if obs else None}
