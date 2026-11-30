@@ -268,7 +268,11 @@ export const OwnerDashboard: React.FC = () => {
     setPollingMail(true)
     try {
       const res = await apiRequest<any>('/superadmin/email-observer/poll', getToken, { method: 'POST' })
-      setPollNotice(`Mailbox sync: ${res.new_observations_found ?? 0} new matched email observations.`)
+      const scan = res.scan
+      const details = Object.entries(scan?.counts || {}).map(([reason, count]) => `${reason.replace(/_/g, ' ')}: ${count}`).join('; ')
+      setPollNotice(scan?.status === 'POLL_BUSY'
+        ? 'Observer is already scanning. Poll again when it finishes.'
+        : `Mailbox scan: ${scan?.status || 'status unavailable'}. New credit observations: ${res.new_observations_found ?? 0}. ${details || 'No scan details available.'}`)
       queryClient.invalidateQueries({ queryKey: ['sa-email-observer'] })
       setTimeout(() => setPollNotice(null), 7000)
     } catch {
@@ -733,7 +737,7 @@ export const OwnerDashboard: React.FC = () => {
                           </div>
                           <div>
                             <h3 className="font-bold text-[#1C2120] text-sm">Configure Authorized Payment Mailbox</h3>
-                            <p className="text-[11px] text-[#525B58]">Direct TLS 1.3 IMAP connection for bank credit alerts</p>
+                            <p className="text-[11px] text-[#525B58]">TLS-protected IMAP connection for bank credit alerts</p>
                           </div>
                         </div>
                         <button
@@ -930,26 +934,26 @@ export const OwnerDashboard: React.FC = () => {
                       <div className="flex justify-between">
                         <span className="text-[#525B58]">Authorized Account:</span>
                         <span className="font-mono font-bold text-[#1C2120]">
-                          {emailObserverQ.data?.config?.authorized_email || 'nitish@thenitishkr.in'}
+                          {emailObserverQ.data?.config?.authorized_email || 'Not configured'}
                         </span>
                       </div>
                       <div className="flex justify-between">
                         <span className="text-[#525B58]">Provider & Protocol:</span>
                         <span className="font-medium text-[#1C2120]">
-                          {emailObserverQ.data?.config?.provider || 'Google Gmail (Read-Only OAuth / IMAP)'}
+                          {emailObserverQ.data?.config?.provider || 'Gmail IMAP read-only access'}
                         </span>
                       </div>
                       <div className="flex justify-between">
                         <span className="text-[#525B58]">Security Standard:</span>
                         <span className="font-mono text-[#065F46] text-[11px]">
-                          TLS 1.3 · OAuth Bearer · Passwords Never Stored
+                          TLS-protected IMAP · Encrypted Google App Password
                         </span>
                       </div>
                     </div>
 
                     {/* Disclaimer Banner */}
                     <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-[11px] text-amber-900 leading-relaxed">
-                      <strong>Verification Policy Disclosure:</strong> Email observations are classified strictly as <em>supporting corroborating evidence</em> and never mark transactions financially verified alone without matching cryptographic device evidence.
+                      <strong>Verification Policy Disclosure:</strong> Authenticated bank credits can trigger a credit notification. An unmatched credit does not confirm a checkout order or financial settlement.
                     </div>
 
                     {/* Recent Observed Mail Notifications Table */}
@@ -1433,12 +1437,12 @@ export const OwnerDashboard: React.FC = () => {
                   <div>
                     <span className="text-[#525B58]">Authorized Account:</span>
                     <div className="font-mono font-bold text-[#1C2120] mt-0.5">
-                      {emailObserverQ.data?.config?.authorized_email || 'nitish@thenitishkr.in'}
+                      {emailObserverQ.data?.config?.authorized_email || 'Not configured'}
                     </div>
                   </div>
                   <div>
                     <span className="text-[#525B58]">Connection Protocol:</span>
-                    <div className="font-semibold text-[#1C2120] mt-0.5">TLS 1.3 IMAP (imap.gmail.com:993)</div>
+                    <div className="font-semibold text-[#1C2120] mt-0.5">TLS-protected IMAP (imap.gmail.com:993)</div>
                   </div>
                   <div>
                     <span className="text-[#525B58]">Status:</span>
@@ -1449,11 +1453,17 @@ export const OwnerDashboard: React.FC = () => {
                   </div>
                 </div>
 
+                {pollNotice && <div role="status" className="p-3 rounded-xl bg-[#FAF8F4] border border-[#E5E0D5] text-xs">{pollNotice}</div>}
+                <div className="text-xs text-[#525B58]">
+                  Last completed poll: {emailObserverQ.data?.config?.last_sync_timestamp ? formatDateTimeIN(emailObserverQ.data.config.last_sync_timestamp) : 'Not recorded'}
+                  {' · '}Bank sender: {emailObserverQ.data?.config?.bank_sender || 'Not configured'}
+                </div>
                 <div>
                   <h3 className="text-xs font-bold uppercase tracking-wider text-[#1C2120] mb-3">
                     Ingested Bank Credit Notifications
                   </h3>
                   <div className="space-y-2">
+                    {!(emailObserverQ.data?.recent_observations || []).length && <p className="text-xs text-[#525B58]">No accepted bank credit notifications yet.</p>}
                     {(emailObserverQ.data?.recent_observations || []).map((obs: any) => (
                       <div key={obs.rrn} className="p-3.5 rounded-xl bg-[#FAF8F4] border border-[#E5E0D5] flex items-center justify-between text-xs">
                         <div>
