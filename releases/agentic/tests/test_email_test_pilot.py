@@ -119,3 +119,58 @@ def test_external_callback_configuration_is_optional(tmp_path, monkeypatch):
         monkeypatch.setenv("AGENTIC_CALLBACK_ALLOWED_URLS", "https://merchant.example/other")
         assert external_callback_status(c) == "CONFIGURATION_REQUIRED"
     e.dispose()
+
+
+def test_bank_html_credit_and_missing_reference(monkeypatch):
+    monkeypatch.setattr("checkout.email_test_pilot.dkim.verify", lambda *a, **k: True)
+    msg = EmailMessage()
+    msg["From"] = "noreply@slice.bank.in"
+    msg["To"] = "owner@gmail.com"
+    msg["Date"] = formatdate(usegmt=True)
+    msg["Subject"] = "UPI credit"
+    msg["DKIM-Signature"] = "d=slice.bank.in; h=from:to:date:subject; b=fixture"
+    reference = payment_reference("c" * 48)
+    alert = "<p>UPI account XXXX4784 credited with &#8377;1.00</p><table><tr><td>RRN:</td><td>123456789012</td></tr></table>"
+    def parse(html):
+        msg.set_content(html, subtype="html")
+        return parse_verified_message(msg.as_bytes(), "owner@gmail.com", "noreply@slice.bank.in", "test@bank", "4784")
+    assert parse(alert) is None
+    assert parse(alert + "<script>Remarks: " + reference + "</script>") is None
+    assert parse(alert + "<span hidden>Remarks: " + reference + "</span>") is None
+    parsed = parse(alert + "<p>Remarks: <b>" + reference + "</b></p>")
+    assert parsed["reference"] == "123456789012"
+    assert parsed["order_reference"] == reference
+    assert parsed["amount_minor"] == 100
+
+
+def test_manual_mailbox_probe_without_order(tmp_path, monkeypatch):
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+    from checkout.email_test_pilot import poll_once
+    e = create_engine("sqlite:///" + str(tmp_path / "probe.db"))
+    metadata.create_all(e)
+    mid, aid = "a" * 32, "b" * 32
+    with e.begin() as c:
+        c.execute(merchants.insert().values(id=mid, name="test", token_hash="d"*64))
+        c.execute(accounts.insert().values(id=aid, merchant_id=mid, vpa="test@bank", bank="bank", holder="test", account_cipher="fixture", mobile_cipher="fixture", last4="4784", account_type="PERSONAL"))
+        c.execute(email_test_config.insert().values(id=1, account_id=aid, mailbox="owner@gmail.com", sender="noreply@slice.bank.in", credential_cipher="fixture", version="v", status="CONNECTED_MONITORING"))
+    service = SimpleNamespace(state=SimpleNamespace(engine=e, account_cipher=SimpleNamespace(decrypt=lambda value: b"fixture")))
+    seen = []
+    @contextmanager
+    def connected(mailbox, password):
+        seen.append(mailbox)
+        yield None
+    monkeypatch.setattr("checkout.email_test_pilot.connect", connected)
+    assert poll_once(service) == 0 and not seen
+    assert poll_once(service, check_mailbox=True) == 0 and seen == ["owner@gmail.com"]
+    with e.connect() as c:
+        assert c.scalar(select(email_test_config.c.last_poll)) is not None
+    @contextmanager
+    def failed(*args):
+        raise OSError("fixture")
+        yield None
+    monkeypatch.setattr("checkout.email_test_pilot.connect", failed)
+    assert poll_once(service, check_mailbox=True) == 0
+    with e.connect() as c:
+        assert c.scalar(select(email_test_config.c.status)) == "POLL_FAILED"
+    e.dispose()
