@@ -104,7 +104,7 @@ def allocate_test(request: Request):
         cfg = conn.execute(select(email_test_config).where(email_test_config.c.id == 1).with_for_update()).mappings().first()
         if cfg and cfg["account_id"] != account:
             raise HTTPException(409, "Test configuration changed; retry")
-        shared = not cfg and os.getenv("AGENTIC_TEST_SHARED_AMOUNT", "1") == "1"
+        shared = bool(cfg) or os.getenv("AGENTIC_TEST_SHARED_AMOUNT", "1") == "1"
         if shared:
             configured = os.getenv("AGENTIC_TEST_AMOUNT_MINOR", "100")
             if configured != "100":
@@ -117,7 +117,7 @@ def allocate_test(request: Request):
         conn.execute(orders.insert().values(id=oid, merchant_id=identity, account_id=account,
             amount_minor=payable, created=timestamp, expires=timestamp+CHECKOUT_TTL_SECONDS, status="AWAITING_PAYMENT"))
         if shared:
-            # Deliberately ambiguous amount; this order cannot consume financial evidence.
+            # Repeat amounts never consume financial settlement evidence; email observations require exact order references.
             # The regular allocator also excludes unreserved historical order amounts.
             conn.execute(shared_test_orders.insert().values(order_id=oid))
         else:
