@@ -14,3 +14,4 @@ python-dotenv==1.1.0
 
 dkimpy==1.1.8
 dnspython==2.7.0
+boto3==1.40.45

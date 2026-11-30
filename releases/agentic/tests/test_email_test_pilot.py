@@ -356,8 +356,22 @@ def test_selected_daace_amounts_and_callback_without_order_reference(tmp_path, m
     import json
     from checkout import agentic_daace
     from checkout.agentic_test_checkout import TEST_AMOUNTS_MINOR
-    from checkout.email_test_pilot import feed_daace_evidence, CREDIT_TEST_URL
-    from checkout.agentic_storage import daace_instances, callback_outbox, orders
+    from checkout.email_test_pilot import feed_daace_evidence, finalize_daace, CREDIT_TEST_URL
+    from checkout.agentic_storage import daace_instances, daace_certificates, callback_outbox, orders
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric import rsa, padding, utils
+    key = rsa.generate_private_key(public_exponent=65537,key_size=2048)
+    key_id = "arn:aws:kms:ap-southeast-2:000000000000:key/00000000-0000-0000-0000-000000000000"
+    pss = padding.PSS(mgf=padding.MGF1(hashes.SHA256()),salt_length=32)
+    class LocalKMS:
+        def sign(self, **args):
+            assert args["MessageType"] == "DIGEST" and len(args["Message"])==32
+            return dict(Signature=key.sign(args["Message"],pss,utils.Prehashed(hashes.SHA256())),KeyId=key_id,SigningAlgorithm="RSASSA_PSS_SHA_256")
+        def verify(self, **args):
+            key.public_key().verify(args["Signature"],args["Message"],pss,utils.Prehashed(hashes.SHA256()))
+            return dict(SignatureValid=True,KeyId=key_id,SigningAlgorithm="RSASSA_PSS_SHA_256")
+    monkeypatch.setenv("AGENTIC_KMS_KEY_ID",key_id)
+    monkeypatch.setattr("boto3.client",lambda *args,**kwargs:LocalKMS())
     e=create_engine("sqlite:///"+str(tmp_path/"daace-selected.db"))
     metadata.create_all(e)
     monkeypatch.setattr(app.state,"engine",e,raising=False)
@@ -397,18 +411,31 @@ def test_selected_daace_amounts_and_callback_without_order_reference(tmp_path, m
             t=d["first_copy_at"]
         p=dict(reference=str(100000000000+idx),order_reference=None,amount_minor=amount,sent_at=t,
             message_digest="%064x"%(idx+1))
+        if idx==0:
+            monkeypatch.delenv("AGENTIC_KMS_KEY_ID")
         assert feed_daace_evidence(e,cfg,p,agentic_daace.now())
+        if idx==0:
+            with e.connect() as c:
+                assert agentic_daace.get_daace(c,did)["state"]=="CREDIT_MATCHED"
+                assert c.scalar(select(callback_outbox.c.id)) is None
+                assert c.scalar(select(daace_certificates.c.id)) is None
+            monkeypatch.setenv("AGENTIC_KMS_KEY_ID",key_id)
+            assert finalize_daace(e,aid,agentic_daace.now())
         assert not feed_daace_evidence(e,cfg,p,agentic_daace.now())
         observed=client.get("/api/daace/"+did).json()
         assert observed["bank_rrn"]==p["reference"] and observed["terminal"]
-        assert observed["certificate_id"] is None
+        assert observed["certificate_id"]
         with e.connect() as c:
             row=c.execute(select(callback_outbox).where(callback_outbox.c.daace_id==did)).mappings().one()
             payload=json.loads(row["payload_json"])
             assert payload["rrn"]==p["reference"] and payload["financially_verified"] is False
+            cert=c.execute(select(daace_certificates).where(daace_certificates.c.daace_id==did)).mappings().one()
+            assert payload["certificate_id"]==observed["certificate_id"]==cert["certificate_id"]
+            assert payload["evidence_digest"]==p["message_digest"]
+            key.public_key().verify(bytes.fromhex(cert["signature"]),bytes.fromhex(cert["canonical_payload"]),pss,utils.Prehashed(hashes.SHA256()))
             assert c.scalar(select(orders.c.id)) is None
         headers={"Idempotency-Key":row["id"],"X-Disha-Order":did,
-            "X-Disha-Event":"DAACE_CREDIT_OBSERVED","Content-Type":"application/json"}
+            "X-Disha-Event":"DAACE_CERTIFIED","Content-Type":"application/json"}
         assert client.post("/api/callbacks/credit",headers=headers,content=row["payload_json"]).status_code==204
         assert client.post("/api/callbacks/credit",headers=headers,content="{}").status_code==404
     assert len(seen)==8

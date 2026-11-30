@@ -2918,61 +2918,8 @@ def daace_match(request: Request, identity: Merchant, daace_id: str, item: Daace
 
 @router.post("/daace/{daace_id}/certify", status_code=201)
 def daace_certify(request: Request, identity: Merchant, daace_id: str, item: DaaceCertifyInput):
-    """Generate a signed collection certificate and close the DAACE.
-
-    Fail-closed: certification requires an authenticated, RRN-bound match.
-    """
-    with request.app.state.engine.connect() as conn:
-        instance = agentic_daace.get_daace(conn, daace_id)
-    if instance is None:
-        raise HTTPException(404, "DAACE not found")
-    if instance["merchant_id"] != identity:
-        raise HTTPException(403, "DAACE belongs to another merchant")
-    try:
-        with request.app.state.engine.begin() as conn:
-            result = agentic_daace.certify_daace(
-                conn,
-                daace_id=daace_id,
-                signature=item.signature,
-                key_id=item.key_id,
-                schema_version=item.schema_version,
-            )
-            # Enqueue authenticated DAACE callback through the transactional outbox.
-            callback_url = conn.execute(
-                select(merchants.c.callback_url).where(merchants.c.id == identity)
-            ).scalar()
-            if callback_url:
-                try:
-                    endpoint = callback_endpoint(callback_url)
-                    enqueue_callback(
-                        conn,
-                        order_id=None,
-                        merchant_id=identity,
-                        callback_url=endpoint.geturl(),
-                        event_type="DAACE_CERTIFIED",
-                        payload={
-                            "daace_id": daace_id,
-                            "certificate_id": result["certificate_id"],
-                            "amount_paise": result["amount_paise"],
-                            "currency": result["currency"],
-                            "rrn": result["rrn"],
-                            "bank_credit_timestamp": result["bank_credit_timestamp"],
-                            "collection_duration_seconds": result["collection_duration_seconds"],
-                            "certified_at": result["certified_at"],
-                            "evidence_digest": result.get("evidence_digest"),
-                        },
-                        now=now(),
-                        daace_id=daace_id,
-                    )
-                except ValueError:
-                    pass  # Callback URL not approved; certification still succeeds.
-    except agentic_daace.NotFound as exc:
-        raise HTTPException(404, str(exc)) from None
-    except agentic_daace.InvalidTransition as exc:
-        raise HTTPException(409, str(exc)) from None
-    except agentic_daace.DaaceError as exc:
-        raise HTTPException(422, str(exc)) from None
-    return result
+    """Certification is owned exclusively by the authenticated observer."""
+    raise HTTPException(410, "DAACE certification is performed automatically by the verified server-side observer")
 
 
 @router.post("/daace/{daace_id}/close")

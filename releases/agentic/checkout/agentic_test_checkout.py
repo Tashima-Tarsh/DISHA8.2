@@ -73,6 +73,8 @@ def current_test(conn, request, token, identity, account, amount):
 def open_test_checkout(request: Request):
     if not auto_enabled():
         raise HTTPException(404, "Test checkout disabled")
+    if os.getenv("AGENTIC_DAACE_CERTIFICATION_REQUIRED") == "1" and not getattr(request.app.state, "daace_kms_ready", False):
+        raise HTTPException(503, "DAACE certificate signing is unavailable")
     amount = requested_test_amount(request) or 100
     token = request.cookies.get(COOKIE, "")
     with request.app.state.engine.connect() as conn:
@@ -94,6 +96,8 @@ def open_test_checkout(request: Request):
 def allocate_test(request: Request):
     if not auto_enabled():
         raise HTTPException(404, "Test checkout disabled")
+    if os.getenv("AGENTIC_DAACE_CERTIFICATION_REQUIRED") == "1" and not getattr(request.app.state, "daace_kms_ready", False):
+        raise HTTPException(503, "DAACE certificate signing is unavailable")
     if request.headers.get("origin") != "https://disha8-2.thenitishkr.in":
         require_same_origin(request)
     token = request.cookies.get(COOKIE, "")

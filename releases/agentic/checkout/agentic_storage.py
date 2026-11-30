@@ -555,7 +555,7 @@ daace_certificates = Table(
     Column("collection_duration_seconds", Integer, nullable=True),
     Column("evidence_digest", String(64), nullable=False),
     Column("signature", Text, nullable=False),
-    Column("key_id", String(64), nullable=True),
+    Column("key_id", String(256), nullable=True),
     Column("certified_at", BigInteger, nullable=False),
     Column("canonical_payload", Text, nullable=False),
 )
@@ -631,3 +631,4 @@ def ensure_schema(engine):
             connection.execute(
                 text("ALTER TABLE ap_callback_outbox ALTER COLUMN order_id DROP NOT NULL")
             )
+            connection.execute(text("ALTER TABLE ap_daace_certificates ALTER COLUMN key_id TYPE VARCHAR(256)"))

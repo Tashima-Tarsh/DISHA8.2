@@ -4,7 +4,6 @@ import pytest
 from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, func, select
-from sqlalchemy.pool import StaticPool
 
 from checkout import agentic_app, agentic_vision_api
 from checkout.agentic_api import now
@@ -12,8 +11,10 @@ from checkout.agentic_storage import accounts, amount_reservations, merchants, m
 
 
 @pytest.fixture
-def api(monkeypatch):
-    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+def api(monkeypatch, tmp_path):
+    # Each request and background observer needs its own SQLite connection;
+    # a shared StaticPool connection can roll back another thread’s transaction.
+    engine = create_engine(f"sqlite:///{tmp_path / 'receipt-observations.db'}", connect_args={"check_same_thread": False})
     metadata.create_all(engine)
     merchant, account, order = "a" * 32, "b" * 32, "c" * 48
     with engine.begin() as conn:

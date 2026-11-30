@@ -148,6 +148,8 @@ done
 workflow_token_ref=$(jq -er '[.taskDefinition.containerDefinitions[] | select(.name=="workflow") | .secrets[] | select(.name=="AGENTIC_N8N_TOKEN") | .valueFrom] | if length==1 then .[0] else error("Missing unique workflow token binding") end' "$work/workflow.original.json")
 [[ "$workflow_token_ref" == "arn:aws:secretsmanager:$AWS_REGION:$PROD_AWS_ACCOUNT:secret:/disha8-2/production/runtime/workflow-token-"* ]]
 workflow_webhook="http://workflow.production.disha.internal:5678/webhook/agentic-pay-dispatch"
+daace_role="arn:aws:iam::$PROD_AWS_ACCOUNT:role/DISHA8-2-Production-DAACE-Signing"
+daace_key="arn:aws:kms:$AWS_REGION:$PROD_AWS_ACCOUNT:key/36bda3d0-67ef-4707-bfe1-47b209eed92d"
 # Back up index objects before changing any AWS runtime. Existing hashed assets
 # are retained. Missing SPA index objects can be restored by deleting new ones.
 for i in "${!keys[@]}"; do
@@ -184,9 +186,11 @@ for k in "${components[@]}"; do
   aws ecr batch-get-image --repository-name "${repo[$k]}" --image-ids "imageDigest=${digest[$k]}" > "$work/$k.published.json"
   [[ "$(jq -er '.images[0].imageManifest | fromjson | .config.digest' "$work/$k.published.json")" == "$local_id" ]]
   pin="$registry/${repo[$k]}@${digest[$k]}"
-  jq --arg name "${container[$k]}" --arg image "$pin" --arg callbacks "${PROD_CALLBACK_ALLOWED_URLS:-}" --arg first_party "https://checkout.disha8-2.thenitishkr.in/api/callbacks/credit" --arg workflow_webhook "$workflow_webhook" --arg workflow_token_ref "$workflow_token_ref" '
+  jq --arg name "${container[$k]}" --arg image "$pin" --arg callbacks "${PROD_CALLBACK_ALLOWED_URLS:-}" --arg first_party "https://checkout.disha8-2.thenitishkr.in/api/callbacks/credit" --arg workflow_webhook "$workflow_webhook" --arg workflow_token_ref "$workflow_token_ref" --arg daace_role "$daace_role" --arg daace_key "$daace_key" --arg region "$AWS_REGION" '
     . as $original | .taskDefinition |
+    (if $name=="agentic" then .taskRoleArn=$daace_role else . end) |
     .containerDefinitions |= map(if .name==$name then .image=$image | (if $name=="agentic" then .entryPoint=["python","-m","checkout.production_entrypoint"] | .command=[] | .environment = ((.environment // [] | map(select(.name!="AGENTIC_N8N_WEBHOOK" and .name!="AGENTIC_N8N_TOKEN"))) + [{name:"AGENTIC_N8N_WEBHOOK",value:$workflow_webhook}]) | .secrets = ((.secrets // [] | map(select(.name!="AGENTIC_N8N_TOKEN" and .name!="AGENTIC_N8N_WEBHOOK"))) + [{name:"AGENTIC_N8N_TOKEN",valueFrom:$workflow_token_ref}]) | (.environment // []) as $old | (if $callbacks != "" then $callbacks else ([$old[] | select(.name=="AGENTIC_CALLBACK_ALLOWED_URLS") | .value][0] // "") end) as $approved | .environment = (($old | map(select(.name!="AGENTIC_CALLBACK_ALLOWED_URLS" and .name!="AGENTIC_TEST_CALLBACK_URL"))) + [{name:"AGENTIC_TEST_CALLBACK_URL",value:$first_party},{name:"AGENTIC_CALLBACK_ALLOWED_URLS",value:([$first_party] + ($approved | split(",") | map(select(length>0))) | unique | join(","))}]) else . end) else . end) |
+    (if $name=="agentic" then .containerDefinitions |= map(if .name=="agentic" then .environment=((.environment // [] | map(select(.name!="AGENTIC_KMS_KEY_ID" and .name!="AGENTIC_DAACE_CERTIFICATION_REQUIRED" and .name!="AWS_REGION"))) + [{name:"AGENTIC_KMS_KEY_ID",value:$daace_key},{name:"AGENTIC_DAACE_CERTIFICATION_REQUIRED",value:"1"},{name:"AWS_REGION",value:$region}]) else . end) else . end) |
     del(.taskDefinitionArn,.revision,.status,.requiresAttributes,.compatibilities,.registeredAt,.registeredBy,.deregisteredAt) |
     if ($original.tags // [] | length)>0 then .tags=$original.tags else . end
   ' "$work/$k.original.json" > "$work/$k.register.json"
@@ -259,7 +263,7 @@ for k in checkout agentic; do
   jq -e '(.TargetHealthDescriptions|length)>0 and all(.TargetHealthDescriptions[]; .TargetHealth.State=="healthy")' "$work/target-health.json" >/dev/null
 done
 [[ "$PROD_AGENTIC_HEALTH_URL" == https://* ]]
-curl -fsS --retry 5 --retry-delay 2 --retry-all-errors --max-time 20 "$PROD_AGENTIC_HEALTH_URL" >/dev/null
+curl -fsS --retry 5 --retry-delay 2 --retry-all-errors --max-time 20 "$PROD_AGENTIC_HEALTH_URL" | jq -e '.ok == true and .daace_kms_ready == true' >/dev/null
 aws s3 cp release-artifacts/website/assets/ "s3://$PROD_WEBSITE_BUCKET/assets/" --recursive --cache-control 'public,max-age=31536000,immutable' --only-show-errors
 aws s3 cp release-artifacts/react-app/assets/ "s3://$PROD_WEBSITE_BUCKET/assets/" --recursive --cache-control 'public,max-age=31536000,immutable' --only-show-errors
 aws s3 cp release-artifacts/react-app/assets/ "s3://$PROD_WEBSITE_BUCKET/react-ui/assets/" --recursive --cache-control 'public,max-age=31536000,immutable' --only-show-errors
