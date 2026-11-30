@@ -36,7 +36,7 @@ def external_callback_status(conn):
 
 def first_party_callback_status():
     destination = os.getenv("AGENTIC_TEST_CALLBACK_URL", "").strip()
-    if destination != "https://checkout.disha8-2.thenitishkr.in/api/callbacks/email-credit":
+    if destination != "https://checkout.disha8-2.thenitishkr.in/api/callbacks/credit":
         return "CONFIGURATION_REQUIRED"
     try:
         callback_endpoint(destination)
