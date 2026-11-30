@@ -3,6 +3,7 @@ import asyncio
 import hashlib
 import imaplib
 import logging
+import os
 import re
 import secrets
 import ssl
@@ -13,7 +14,7 @@ from email.parser import BytesParser
 from email.utils import parseaddr, parsedate_to_datetime
 from threading import Lock
 import dkim
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, Field, SecretStr
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -145,6 +146,8 @@ def match_observation(conn,cfg,parsed,now):
         return False
     conn.execute(audit.insert().values(merchant_id=order["merchant_id"],order_id=order["id"],event=EVENT,created=now))
     url=conn.scalar(select(merchants.c.callback_url).where(merchants.c.id==order["merchant_id"]))
+    if not url:
+        url=os.getenv("AGENTIC_TEST_CALLBACK_URL", "").strip()
     if url:
         try:
             callback_endpoint(url)
@@ -248,6 +251,46 @@ def manual_poll(request:Request,authorization:Token=None):
     owner(request,authorization)
     count=poll_once(request.app)
     return {"new_observations_found":count,**mailbox_status(request,authorization)}
+
+@router.post("/callbacks/email-credit", status_code=204)
+async def receive_checkout_callback(request: Request):
+    """Acknowledge only our own durable exact-match event; no settlement writes."""
+    destination = os.getenv("AGENTIC_TEST_CALLBACK_URL", "").strip()
+    if destination != "https://checkout.disha8-2.thenitishkr.in/api/callbacks/email-credit":
+        raise HTTPException(404, "Callback unavailable")
+    try:
+        callback_endpoint(destination)
+    except ValueError:
+        raise HTTPException(404, "Callback unavailable")
+    callback_id = request.headers.get("Idempotency-Key", "")
+    order_id = request.headers.get("X-Disha-Order", "")
+    if (not re.fullmatch(r"cb_[0-9a-f]{44}", callback_id)
+            or not ORDER_ID.fullmatch(order_id)
+            or request.headers.get("X-Disha-Event") != EVENT
+            or request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/json"):
+        raise HTTPException(404, "Callback unavailable")
+    body = bytearray()
+    async for chunk in request.stream():
+        if len(body) + len(chunk) > 4096:
+            raise HTTPException(413, "Callback too large")
+        body.extend(chunk)
+    with request.app.state.engine.connect() as conn:
+        row = conn.execute(select(callback_outbox).where(
+            callback_outbox.c.id == callback_id,
+            callback_outbox.c.order_id == order_id,
+            callback_outbox.c.event_type == EVENT,
+            callback_outbox.c.callback_url == destination,
+            callback_outbox.c.dead_lettered_at.is_(None),
+        )).mappings().first()
+        obs = conn.execute(select(email_test_observations.c.order_id).where(
+            email_test_observations.c.order_id == order_id,
+            email_test_observations.c.order_reference == payment_reference(order_id),
+        )).first()
+        if (not row or not obs or not row["payload_json"]
+                or not secrets.compare_digest(row["payload_json"].encode(), bytes(body))):
+            raise HTTPException(404, "Callback unavailable")
+    return Response(status_code=204)
+
 
 @router.get("/checkout/{order_id}/email-observation")
 def browser_observation(request:Request,order_id:str):
