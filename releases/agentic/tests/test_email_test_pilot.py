@@ -20,7 +20,7 @@ def test_signed_credit_parser(monkeypatch):
     assert p["reference"]=="123456789012" and p["amount_minor"]==100
     assert p["order_reference"]==payment_reference("c"*48)
     msg.set_content("UPI account XXXX1234 credited with INR 1.00. RRN: 123456789012.")
-    assert parse_verified_message(msg.as_bytes(),"owner@gmail.com","alert@bank.example","test@bank","1234") is None
+    assert parse_verified_message(msg.as_bytes(),"owner@gmail.com","alert@bank.example","test@bank","1234")["order_reference"] is None
     msg.set_content("UPI account XXXX1234 credited with INR 1.00. RRN: 123456789012.\nRemarks: "+payment_reference("c"*48))
     assert parse_verified_message(msg.as_bytes(),"owner@gmail.com","alert@bank.example","test@bank","9999") is None
     monkeypatch.setattr("checkout.email_test_pilot.dkim.DKIM.verify",lambda *a,**k: False)
@@ -134,9 +134,9 @@ def test_bank_html_credit_and_missing_reference(monkeypatch):
     def parse(html):
         msg.set_content(html, subtype="html")
         return parse_verified_message(msg.as_bytes(), "owner@gmail.com", "noreply@slice.bank.in", "test@bank", "4784")
-    assert parse(alert) is None
-    assert parse(alert + "<script>Remarks: " + reference + "</script>") is None
-    assert parse(alert + "<span hidden>Remarks: " + reference + "</span>") is None
+    assert parse(alert)["order_reference"] is None
+    assert parse(alert + "<script>Remarks: " + reference + "</script>")["order_reference"] is None
+    assert parse(alert + "<span hidden>Remarks: " + reference + "</span>")["order_reference"] is None
     parsed = parse(alert + "<p>Remarks: <b>" + reference + "</b></p>")
     assert parsed["reference"] == "123456789012"
     assert parsed["order_reference"] == reference
@@ -144,7 +144,6 @@ def test_bank_html_credit_and_missing_reference(monkeypatch):
 
 
 def test_manual_mailbox_probe_without_order(tmp_path, monkeypatch):
-    from contextlib import contextmanager
     from types import SimpleNamespace
     from checkout.email_test_pilot import poll_once
     e = create_engine("sqlite:///" + str(tmp_path / "probe.db"))
@@ -156,20 +155,17 @@ def test_manual_mailbox_probe_without_order(tmp_path, monkeypatch):
         c.execute(email_test_config.insert().values(id=1, account_id=aid, mailbox="owner@gmail.com", sender="noreply@slice.bank.in", credential_cipher="fixture", version="v", status="CONNECTED_MONITORING"))
     service = SimpleNamespace(state=SimpleNamespace(engine=e, account_cipher=SimpleNamespace(decrypt=lambda value: b"fixture")))
     seen = []
-    @contextmanager
     def connected(mailbox, password):
         seen.append(mailbox)
-        yield None
-    monkeypatch.setattr("checkout.email_test_pilot.connect", connected)
+        return iter(())
+    monkeypatch.setattr("checkout.email_test_pilot.messages", connected)
     assert poll_once(service) == 0 and not seen
     assert poll_once(service, check_mailbox=True) == 0 and seen == ["owner@gmail.com"]
     with e.connect() as c:
         assert c.scalar(select(email_test_config.c.last_poll)) is not None
-    @contextmanager
     def failed(*args):
         raise OSError("fixture")
-        yield None
-    monkeypatch.setattr("checkout.email_test_pilot.connect", failed)
+    monkeypatch.setattr("checkout.email_test_pilot.messages", failed)
     assert poll_once(service, check_mailbox=True) == 0
     with e.connect() as c:
         assert c.scalar(select(email_test_config.c.status)) == "POLL_FAILED"
@@ -196,3 +192,29 @@ def test_multiple_signatures_require_verified_bank_signature(monkeypatch):
     assert parse_verified_message(msg.as_bytes(), "owner@gmail.com", "noreply@slice.bank.in", "test@bank", "4784") is None
     msg.replace_header("DKIM-Signature", "d=slice.bank.in; h=from:to:date:subject; l=1; b=fixture")
     assert parse_verified_message(msg.as_bytes(), "owner@gmail.com", "noreply@slice.bank.in", "test@bank", "4784") is None
+
+
+def test_rrn_only_is_durable_but_never_order_evidence(tmp_path):
+    from checkout.agentic_storage import email_unassigned_credits
+    from checkout.email_test_pilot import record_unassigned_credit
+    e = create_engine("sqlite:///" + str(tmp_path / "unassigned.db"))
+    metadata.create_all(e)
+    mid, aid, oid = "a"*32, "b"*32, "c"*48
+    t = int(time.time())
+    cfg = dict(id=1, account_id=aid, mailbox="owner@gmail.com", sender="noreply@slice.bank.in", credential_cipher="fixture", version="v", status="CONNECTED_MONITORING")
+    parsed = dict(reference="123456789012", order_reference=None, amount_minor=100, sent_at=t, message_digest="e"*64)
+    with e.begin() as c:
+        c.execute(merchants.insert().values(id=mid,name="test",token_hash="d"*64))
+        c.execute(accounts.insert().values(id=aid,merchant_id=mid,vpa="test@bank",bank="bank",holder="test",account_cipher="fixture",mobile_cipher="fixture",last4="4784",account_type="PERSONAL"))
+        c.execute(email_test_config.insert().values(**cfg))
+        c.execute(orders.insert().values(id=oid,merchant_id=mid,account_id=aid,amount_minor=100,created=t-5,expires=t+115,status="PENDING"))
+        c.execute(email_test_orders.insert().values(order_id=oid,account_id=aid,config_version="v"))
+        assert record_unassigned_credit(c,cfg,parsed,t)
+        assert not record_unassigned_credit(c,cfg,parsed,t)
+        assert not record_unassigned_credit(c,{**cfg,"version":"stale"},parsed,t)
+        assert not match_observation(c,cfg,parsed,t)
+        assert c.scalar(select(email_unassigned_credits.c.reference)) == parsed["reference"]
+        assert c.scalar(select(email_test_observations.c.order_id)) is None
+        assert c.scalar(select(callback_outbox.c.id)) is None
+        assert c.scalar(select(orders.c.status)) == "PENDING"
+    e.dispose()
