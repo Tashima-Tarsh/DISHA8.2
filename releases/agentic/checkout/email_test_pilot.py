@@ -22,7 +22,8 @@ from pydantic import BaseModel, Field, SecretStr
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from checkout.agentic_api import ORDER_ID, Token, require_owner, enqueue_callback, callback_endpoint, dispatch_callback, send_callback
-from checkout.agentic_storage import accounts, merchants, orders, email_test_config, email_test_orders, email_test_observations, email_unassigned_credits, email_credit_callbacks, callback_outbox, audit
+from checkout.agentic_storage import accounts, merchants, orders, email_test_config, email_test_orders, email_test_observations, email_unassigned_credits, email_credit_callbacks, callback_outbox, audit, daace_bank_evidence
+from checkout import agentic_daace
 from checkout.agentic_test_checkout import TEST_AMOUNTS_MINOR
 
 router = APIRouter(prefix="/api")
@@ -200,6 +201,8 @@ def record_unassigned_credit(conn,cfg,parsed,now):
         return False
     if conn.scalar(select(email_test_observations.c.reference).where(email_test_observations.c.reference==parsed["reference"])):
         return False
+    if conn.scalar(select(daace_bank_evidence.c.id).where(daace_bank_evidence.c.rrn==parsed["reference"],daace_bank_evidence.c.consumed.is_(True))):
+        return False
     try:
         with conn.begin_nested():
             conn.execute(email_unassigned_credits.insert().values(
@@ -317,6 +320,42 @@ def match_observation(conn,cfg,parsed,now):
             enqueue_callback(conn,order["id"],order["merchant_id"],url,EVENT,{"order_id":order["id"],"amount_minor":parsed["amount_minor"],"rrn":parsed["reference"],"reference":parsed["reference"],"payment_reference":payment_reference(order["id"]),"financially_verified":False,"status":"PENDING"},now)
     return True
 
+
+def feed_daace_evidence(engine, cfg, parsed, now):
+    """Observe an authenticated bank credit; never substitute a fake certificate."""
+    with engine.begin() as conn:
+        agentic_daace._lock_account(conn, cfg["account_id"])
+        live = conn.execute(select(email_test_config).where(email_test_config.c.id==1)).mappings().first()
+        if not live or live["version"] != cfg["version"] or live["account_id"] != cfg["account_id"]:
+            return False
+        ev = agentic_daace.ingest_bank_evidence(
+            conn, event_id=parsed["message_digest"], account_id=cfg["account_id"],
+            amount_paise=parsed["amount_minor"], currency="INR", rrn=parsed["reference"],
+            bank_credit_timestamp=parsed["sent_at"], observer_ingestion_timestamp=now,
+            evidence_digest=parsed["message_digest"],
+        )
+        if ev.get("state") == "duplicate":
+            return False
+        match = agentic_daace.attempt_deterministic_match(conn, ev["evidence_id"])
+        if not match:
+            return False
+        daace_id = match["daace_id"]
+        instance = agentic_daace.get_daace(conn, daace_id)
+        destination = conn.scalar(select(merchants.c.callback_url).where(merchants.c.id == instance["merchant_id"]))
+        destination = destination or os.getenv("AGENTIC_TEST_CALLBACK_URL", "").strip()
+        if destination:
+            try:
+                callback_endpoint(destination)
+            except ValueError:
+                pass
+            else:
+                enqueue_callback(conn, None, instance["merchant_id"], destination,
+                    "DAACE_CREDIT_OBSERVED", {"daace_id": daace_id, "amount_minor": match["amount_paise"],
+                    "rrn": match["rrn"], "currency": "INR", "financially_verified": False,
+                    "status": "OBSERVED"}, now, daace_id=daace_id)
+        agentic_daace.close_daace(conn, daace_id=daace_id, terminal_state="CLOSED")
+        return True
+
 def poll_once(app, check_mailbox=False, report=None):
     if not POLL_LOCK.acquire(blocking=False):
         if report is not None:
@@ -336,8 +375,9 @@ def poll_once(app, check_mailbox=False, report=None):
                     report.update(status="RECEIVING_ACCOUNT_NOT_FOUND",counts={})
                 return 0
             active=conn.scalar(select(orders.c.id).join(email_test_orders,email_test_orders.c.order_id==orders.c.id).where(email_test_orders.c.config_version==cfg["version"],orders.c.expires>int(time.time()),orders.c.status.in_(["AWAITING_PAYMENT","PENDING"]),~select(email_test_observations.c.order_id).where(email_test_observations.c.order_id==orders.c.id).exists()).limit(1))
+            daace_active=agentic_daace.active_owner(conn,cfg["account_id"])
         count=0
-        if active or check_mailbox or int(time.time())-(cfg["last_poll"] or 0)>=IDLE_POLL_SECONDS:
+        if active or daace_active or check_mailbox or int(time.time())-(cfg["last_poll"] or 0)>=IDLE_POLL_SECONDS:
             status="CONNECTED_MONITORING"
             diagnostics=Counter()
             try:
@@ -347,10 +387,13 @@ def poll_once(app, check_mailbox=False, report=None):
                     p=parse_verified_message(raw,cfg["mailbox"],cfg["sender"],acc["vpa"],acc["last4"],diagnostics)
                     if p:
                         diagnostics["authenticated_credit"]+=1
+                        if daace_active and feed_daace_evidence(engine,cfg,p,int(time.time())):
+                            count+=1
+                            continue
                         with engine.begin() as conn:
                             if p["order_reference"] is None:
                                 count+=int(record_unassigned_credit(conn,cfg,p,int(time.time())))
-                            elif active:
+                            elif active and not daace_active:
                                 count+=int(match_observation(conn,cfg,p,int(time.time())))
             except Exception:
                 status="POLL_FAILED"
@@ -367,7 +410,7 @@ def poll_once(app, check_mailbox=False, report=None):
         with engine.begin() as conn:
             dispatch_credit_test(conn,int(time.time()))
         with engine.begin() as conn:
-            row=conn.execute(select(callback_outbox).where(callback_outbox.c.event_type==EVENT,callback_outbox.c.delivered_at.is_(None),callback_outbox.c.dead_lettered_at.is_(None),callback_outbox.c.next_retry_at<=int(time.time())).limit(1).with_for_update(skip_locked=True)).mappings().first()
+            row=conn.execute(select(callback_outbox).where(callback_outbox.c.event_type.in_((EVENT,"DAACE_CREDIT_OBSERVED")),callback_outbox.c.delivered_at.is_(None),callback_outbox.c.dead_lettered_at.is_(None),callback_outbox.c.next_retry_at<=int(time.time())).limit(1).with_for_update(skip_locked=True)).mappings().first()
             if row:
                 dispatch_callback(conn,row,int(time.time()))
         return count
@@ -454,7 +497,8 @@ async def receive_checkout_callback(request: Request):
     order_id = request.headers.get("X-Disha-Order", "")
     event_type=request.headers.get("X-Disha-Event")
     if (not re.fullmatch(r"cb_[0-9a-f]{44}", callback_id)
-            or event_type not in {EVENT,CREDIT_EVENT}
+            or event_type not in {EVENT,CREDIT_EVENT,"DAACE_CREDIT_OBSERVED"}
+            or (event_type=="DAACE_CREDIT_OBSERVED" and not re.fullmatch(r"daace_[0-9a-f]{40}",order_id))
             or (event_type==EVENT and not ORDER_ID.fullmatch(order_id))
             or (event_type==CREDIT_EVENT and order_id)
             or request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/json"):
@@ -465,6 +509,14 @@ async def receive_checkout_callback(request: Request):
             raise HTTPException(413, "Callback too large")
         body.extend(chunk)
     with request.app.state.engine.connect() as conn:
+        if event_type=="DAACE_CREDIT_OBSERVED":
+            row=conn.execute(select(callback_outbox).where(callback_outbox.c.id==callback_id,
+                callback_outbox.c.daace_id==order_id,callback_outbox.c.event_type==event_type,
+                callback_outbox.c.callback_url==destination,callback_outbox.c.dead_lettered_at.is_(None))).mappings().first()
+            instance=agentic_daace.get_daace(conn,order_id)
+            if not row or not instance or not instance["amount_matched"] or not instance["bank_rrn"] or not row["payload_json"] or not secrets.compare_digest(row["payload_json"].encode(),bytes(body)):
+                raise HTTPException(404,"Callback unavailable")
+            return Response(status_code=204)
         if event_type==CREDIT_EVENT:
             job=conn.execute(select(email_credit_callbacks).where(
                 email_credit_callbacks.c.id==callback_id,
