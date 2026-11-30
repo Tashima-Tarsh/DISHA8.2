@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import secrets
 import time
 from typing import Optional
@@ -181,6 +182,7 @@ def create_daace(
     account_id: str,
     amount_paise: int,
     currency: str = "INR",
+    test_session_digest: Optional[str] = None,
 ) -> dict:
     """Formula 4 admission control + Formula 5 exclusive ownership.
 
@@ -255,6 +257,7 @@ def create_daace(
             currency=currency,
             state="CREATED",
             receiving_vpa=receiving_vpa,
+            test_session_digest=test_session_digest,
             fencing_token=fencing_token,
             created_at=now_ts,
             updated_at=now_ts,
@@ -324,7 +327,11 @@ def record_signal(
     instance = get_daace(conn, daace_id)
     if instance is None:
         raise NotFound("DAACE not found")
+    _lock_account(conn, instance["account_id"])
+    instance = get_daace(conn, daace_id)
     now_ts = now()
+    if event == "copy_successful" and (instance["terminal"] or (instance["first_copy_at"] is None and now_ts >= instance["created_at"] + DAACE_OBSERVATION_WINDOW_SECONDS)):
+        raise InvalidTransition("Collection session expired")
     signal_id = "sig_" + secrets.token_hex(22)
     conn.execute(
         daace_signals.insert().values(
@@ -398,8 +405,13 @@ def ingest_bank_evidence(
 ) -> dict:
     """Durable incremental bank-credit ingestion. Idempotent on event_id."""
     now_ts = now()
+    if (not re.fullmatch(r"[0-9a-f]{64}", event_id) or not re.fullmatch(r"[0-9a-f]{64}", evidence_digest or "") or
+            not re.fullmatch(r"[0-9]{12}", rrn or "") or currency != "INR" or amount_paise <= 0 or
+            not 0 < bank_credit_timestamp <= observer_ingestion_timestamp <= now_ts):
+        raise DaaceError("Invalid authenticated bank observation")
+    _lock_account(conn, account_id)
     existing = conn.execute(
-        select(daace_bank_evidence).where(daace_bank_evidence.c.event_id == event_id)
+        select(daace_bank_evidence).where((daace_bank_evidence.c.event_id == event_id) | (daace_bank_evidence.c.rrn == rrn))
     ).mappings().first()
     if existing is not None:
         return {
@@ -407,11 +419,6 @@ def ingest_bank_evidence(
             "state": "duplicate",
             "matched_daace_id": existing["matched_daace_id"],
         }
-
-    if evidence_digest is None:
-        evidence_digest = hashlib.sha256(
-            f"{event_id}:{account_id}:{amount_paise}:{rrn}:{bank_credit_timestamp}".encode()
-        ).hexdigest()
 
     evidence_id = "ev_" + secrets.token_hex(22)
     conn.execute(
@@ -469,7 +476,7 @@ def attempt_deterministic_match(conn: Connection, evidence_id: str) -> Optional[
     evidence = conn.execute(select(daace_bank_evidence).where(daace_bank_evidence.c.id == evidence_id).with_for_update()).mappings().first()
     if not evidence or evidence["consumed"] or evidence["matched_daace_id"]:
         return None
-    if evidence["currency"] != "INR" or not evidence["rrn"] or not __import__("re").fullmatch(r"[0-9]{12}", evidence["rrn"]):
+    if evidence["currency"] != "INR" or not evidence["rrn"] or not re.fullmatch(r"[0-9]{12}", evidence["rrn"]):
         return None
     if evidence["bank_credit_timestamp"] > now() or evidence["observer_ingestion_timestamp"] < evidence["bank_credit_timestamp"]:
         return None
@@ -689,6 +696,8 @@ def close_daace(
     instance = get_daace(conn, daace_id)
     if instance is None:
         raise NotFound("DAACE not found")
+    _lock_account(conn, instance["account_id"])
+    instance = get_daace(conn, daace_id)
     if instance["terminal"]:
         return {"daace_id": daace_id, "state": instance["state"], "already_closed": True}
 
@@ -733,14 +742,20 @@ def expire_timeouts(conn: Connection, *, now_ts: Optional[int] = None) -> list[d
         now_ts = now()
     due = conn.execute(
         select(daace_instances).where(
-            daace_instances.c.state.in_(("COPIED", "OBSERVING")),
-            daace_instances.c.observation_window_ends_at.is_not(None),
-            daace_instances.c.observation_window_ends_at <= now_ts,
+            ((daace_instances.c.state.in_(("COPIED", "OBSERVING"))) &
+             (daace_instances.c.observation_window_ends_at <= now_ts)) |
+            ((daace_instances.c.state == "RESERVED") &
+             (daace_instances.c.created_at + DAACE_OBSERVATION_WINDOW_SECONDS <= now_ts))
         )
     ).mappings().all()
     results = []
     for daace in due:
-        results.append(close_daace(conn, daace_id=daace["id"], terminal_state="TIMEOUT"))
+        _lock_account(conn, daace["account_id"])
+        current = get_daace(conn, daace["id"])
+        if current["terminal"]:
+            continue
+        if current["state"] == "RESERVED" and current["created_at"] + DAACE_OBSERVATION_WINDOW_SECONDS <= now_ts or current["state"] in {"COPIED", "OBSERVING"} and current["observation_window_ends_at"] is not None and current["observation_window_ends_at"] <= now_ts:
+            results.append(close_daace(conn, daace_id=daace["id"], terminal_state="TIMEOUT"))
     return results
 
 

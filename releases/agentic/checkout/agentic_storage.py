@@ -463,6 +463,7 @@ daace_instances = Table(
     Column("currency", String(8), nullable=False, server_default=text("'INR'")),
     Column("state", String(32), nullable=False, server_default=text("'CREATED'")),
     Column("receiving_vpa", String(321), nullable=False),
+    Column("test_session_digest", String(48), nullable=True),
     Column("fencing_token", BigInteger, nullable=False, server_default=text("0")),
     Column("created_at", BigInteger, nullable=False),
     Column("updated_at", BigInteger, nullable=False),
@@ -619,6 +620,7 @@ def ensure_schema(engine):
             "ap_orders": {"mode": "VARCHAR(4) DEFAULT 'P2P'", "upi_id": "VARCHAR(321)"},
             "ap_callback_outbox": {"payload_json": "TEXT", "daace_id": "VARCHAR(48)"},
             "ap_email_test_observations": {"order_reference": "VARCHAR(35)"},
+            "ap_daace_instances": {"test_session_digest": "VARCHAR(48)"},
         }.items():
             columns = {c["name"] for c in inspector.get_columns(table)}
             for name, definition in additions.items():

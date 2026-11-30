@@ -22,7 +22,7 @@ from pydantic import BaseModel, Field, SecretStr
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from checkout.agentic_api import ORDER_ID, Token, require_owner, enqueue_callback, callback_endpoint, dispatch_callback, send_callback
-from checkout.agentic_storage import accounts, merchants, orders, email_test_config, email_test_orders, email_test_observations, email_unassigned_credits, email_credit_callbacks, callback_outbox, audit
+from checkout.agentic_storage import accounts, merchants, orders, email_test_config, email_test_orders, email_test_observations, email_unassigned_credits, email_credit_callbacks, callback_outbox, audit, daace_bank_evidence
 from checkout import agentic_daace
 from checkout.agentic_test_checkout import TEST_AMOUNTS_MINOR
 
@@ -201,6 +201,8 @@ def record_unassigned_credit(conn,cfg,parsed,now):
         return False
     if conn.scalar(select(email_test_observations.c.reference).where(email_test_observations.c.reference==parsed["reference"])):
         return False
+    if conn.scalar(select(daace_bank_evidence.c.id).where(daace_bank_evidence.c.rrn==parsed["reference"],daace_bank_evidence.c.consumed.is_(True))):
+        return False
     try:
         with conn.begin_nested():
             conn.execute(email_unassigned_credits.insert().values(
@@ -322,6 +324,7 @@ def match_observation(conn,cfg,parsed,now):
 def feed_daace_evidence(engine, cfg, parsed, now):
     """Observe an authenticated bank credit; never substitute a fake certificate."""
     with engine.begin() as conn:
+        agentic_daace._lock_account(conn, cfg["account_id"])
         live = conn.execute(select(email_test_config).where(email_test_config.c.id==1)).mappings().first()
         if not live or live["version"] != cfg["version"] or live["account_id"] != cfg["account_id"]:
             return False
@@ -384,16 +387,14 @@ def poll_once(app, check_mailbox=False, report=None):
                     p=parse_verified_message(raw,cfg["mailbox"],cfg["sender"],acc["vpa"],acc["last4"],diagnostics)
                     if p:
                         diagnostics["authenticated_credit"]+=1
+                        if daace_active and feed_daace_evidence(engine,cfg,p,int(time.time())):
+                            count+=1
+                            continue
                         with engine.begin() as conn:
                             if p["order_reference"] is None:
                                 count+=int(record_unassigned_credit(conn,cfg,p,int(time.time())))
-                            elif active:
+                            elif active and not daace_active:
                                 count+=int(match_observation(conn,cfg,p,int(time.time())))
-                        try:
-                            if feed_daace_evidence(engine,cfg,p,int(time.time())):
-                                count+=1
-                        except Exception:
-                            log.warning("DAACE evidence feeding failed")
             except Exception:
                 status="POLL_FAILED"
                 log.warning("Email observation polling failed")

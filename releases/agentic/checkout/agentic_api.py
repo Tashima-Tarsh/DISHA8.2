@@ -2875,6 +2875,7 @@ def daace_get(request: Request, daace_id: str):
         instance = agentic_daace.get_daace(conn, daace_id)
     if instance is None:
         raise HTTPException(404, "DAACE not found")
+    instance.pop("test_session_digest", None)
     return instance
 
 
@@ -2913,20 +2914,7 @@ def daace_ingest_evidence(request: Request, identity: Merchant, item: DaaceEvide
 
 @router.post("/daace/{daace_id}/match", status_code=202)
 def daace_match(request: Request, identity: Merchant, daace_id: str, item: DaaceMatchInput):
-    """Attempt deterministic matching of bank evidence to this DAACE."""
-    with request.app.state.engine.connect() as conn:
-        instance = agentic_daace.get_daace(conn, daace_id)
-    if instance is None:
-        raise HTTPException(404, "DAACE not found")
-    if instance["merchant_id"] != identity:
-        raise HTTPException(403, "DAACE belongs to another merchant")
-    try:
-        with request.app.state.engine.begin() as conn:
-            result = agentic_daace.attempt_deterministic_match(conn, item.evidence_id)
-    except agentic_daace.NotFound as exc:
-        raise HTTPException(404, str(exc)) from None
-    return {"matched": result is not None, "match": result}
-
+    raise HTTPException(410, "DAACE matching is performed by the verified server-side observer")
 
 @router.post("/daace/{daace_id}/certify", status_code=201)
 def daace_certify(request: Request, identity: Merchant, daace_id: str, item: DaaceCertifyInput):

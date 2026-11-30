@@ -6,10 +6,12 @@ matching, certification, and VPA reuse after closure.
 """
 import hashlib
 import os
+import secrets
 import time
+import pytest
 
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, select
+from sqlalchemy import create_engine, select, text
 
 from checkout import agentic_daace
 from checkout.agentic_app import app
@@ -22,29 +24,36 @@ from checkout.agentic_storage import (
 )
 
 
-def _engine(tmp_path):
+@pytest.fixture
+def daace_setup(tmp_path):
     url = os.environ.get("AGENTIC_DATABASE_URL")
+    admin = None
+    schema = None
     if url:
         if url.startswith(("postgres://", "postgresql://")):
             url = "postgresql+psycopg://" + url.split("://", 1)[1]
-        return create_engine(url, pool_pre_ping=True)
-    return create_engine("sqlite:///" + str(tmp_path / "daace.db"))
-
-
-def _setup(tmp_path):
-    engine = _engine(tmp_path)
-    metadata.create_all(engine)
-    now_ts = int(time.time())
-    m_id = "m" * 32
-    acc_id = "a" * 32
-    with engine.begin() as conn:
-        conn.execute(merchants.insert().values(id=m_id, name="Test Merchant", token_hash="x"))
-        conn.execute(accounts.insert().values(
-            id=acc_id, merchant_id=m_id, vpa="merchant@okbank", bank="HDFC",
-            holder="Test Merchant", account_cipher="enc", mobile_cipher="enc",
-            last4="1234", account_type="MERCHANT",
-        ))
-    return engine, m_id, acc_id, now_ts
+        admin = create_engine(url, pool_pre_ping=True)
+        schema = "daace_test_" + secrets.token_hex(8)
+        with admin.begin() as conn:
+            conn.execute(text("CREATE SCHEMA " + schema))
+        engine = create_engine(url, pool_pre_ping=True, connect_args={"options": "-csearch_path=" + schema})
+    else:
+        engine = create_engine("sqlite:///" + str(tmp_path / "daace.db"))
+    try:
+        metadata.create_all(engine)
+        m_id, acc_id = "a"*32, "b"*32
+        with engine.begin() as conn:
+            conn.execute(merchants.insert().values(id=m_id, name="Test Merchant", token_hash="x"))
+            conn.execute(accounts.insert().values(id=acc_id, merchant_id=m_id,
+                vpa="merchant@okbank", bank="HDFC", holder="Test Merchant", account_cipher="enc",
+                mobile_cipher="enc", last4="1234", account_type="MERCHANT"))
+        yield engine, m_id, acc_id, int(time.time())
+    finally:
+        engine.dispose()
+        if admin:
+            with admin.begin() as conn:
+                conn.execute(text("DROP SCHEMA " + schema + " CASCADE"))
+            admin.dispose()
 
 
 def _complete_collection(engine, m_id, acc_id, amount_paise, base_ts, event_id, rrn):
@@ -61,7 +70,7 @@ def _complete_collection(engine, m_id, acc_id, amount_paise, base_ts, event_id, 
         # Pin the copy time to base_ts so bank credit lands inside the window.
         conn.execute(
             daace_instances.update().where(daace_instances.c.id == d["id"]).values(
-                first_copy_at=base_ts,
+                created_at=base_ts, first_copy_at=base_ts,
                 observation_window_ends_at=base_ts + 120,
                 updated_at=base_ts,
             )
@@ -73,17 +82,14 @@ def _complete_collection(engine, m_id, acc_id, amount_paise, base_ts, event_id, 
             observer_ingestion_timestamp=base_ts + 35,
             evidence_digest="d" * 64,
         )
-        ev_row = conn.execute(select(daace_bank_evidence)).mappings().first()
-        agentic_daace.attempt_deterministic_match(conn, ev_row["id"])
-        agentic_daace.certify_daace(
-            conn, daace_id=d["id"], signature="sig", key_id="kms-1",
-        )
+        ev_row = conn.execute(select(daace_bank_evidence).where(daace_bank_evidence.c.event_id==event_id)).mappings().one()
+        assert agentic_daace.attempt_deterministic_match(conn, ev_row["id"]) is not None
         agentic_daace.close_daace(conn, daace_id=d["id"], terminal_state="CLOSED")
         return d
 
 
-def test_daace_create_and_exclusive_ownership(tmp_path, monkeypatch):
-    engine, m_id, acc_id, now_ts = _setup(tmp_path)
+def test_daace_create_and_exclusive_ownership(daace_setup, monkeypatch):
+    engine, m_id, acc_id, now_ts = daace_setup
     monkeypatch.setattr(app.state, "engine", engine, raising=False)
 
     with engine.begin() as conn:
@@ -112,8 +118,8 @@ def test_daace_create_and_exclusive_ownership(tmp_path, monkeypatch):
         pass
 
 
-def test_daace_capacity_control(tmp_path, monkeypatch):
-    engine, m_id, acc_id, now_ts = _setup(tmp_path)
+def test_daace_capacity_control(daace_setup, monkeypatch):
+    engine, m_id, acc_id, now_ts = daace_setup
     monkeypatch.setattr(app.state, "engine", engine, raising=False)
 
     # Complete sequential collections totaling the ₹70,000 rolling cap.
@@ -121,7 +127,7 @@ def test_daace_capacity_control(tmp_path, monkeypatch):
     for i in range(14):
         _complete_collection(
             engine, m_id, acc_id, 500000, base_ts + i,
-            "evt%02d" % i + "0" * 58, "rrn%02d" % i + "0" * 56,
+            "%064x" % (i+1), "%012d" % (i+1),
         )
 
     with engine.connect() as conn:
@@ -141,8 +147,8 @@ def test_daace_capacity_control(tmp_path, monkeypatch):
         pass
 
 
-def test_daace_signal_starts_observation(tmp_path, monkeypatch):
-    engine, m_id, acc_id, now_ts = _setup(tmp_path)
+def test_daace_signal_starts_observation(daace_setup, monkeypatch):
+    engine, m_id, acc_id, now_ts = daace_setup
     monkeypatch.setattr(app.state, "engine", engine, raising=False)
 
     with engine.begin() as conn:
@@ -172,11 +178,11 @@ def test_daace_signal_starts_observation(tmp_path, monkeypatch):
         assert inst2["observation_window_ends_at"] == first_ends
 
 
-def test_daace_deterministic_match_and_certify(tmp_path, monkeypatch):
-    engine, m_id, acc_id, now_ts = _setup(tmp_path)
+def test_daace_deterministic_match_and_certify(daace_setup, monkeypatch):
+    engine, m_id, acc_id, now_ts = daace_setup
     monkeypatch.setattr(app.state, "engine", engine, raising=False)
 
-    copy_time = now_ts
+    copy_time = now_ts - 60
     credit_time = copy_time + 30
 
     with engine.begin() as conn:
@@ -187,6 +193,7 @@ def test_daace_deterministic_match_and_certify(tmp_path, monkeypatch):
             conn, daace_id=d["id"], event="copy_successful",
         )
         agentic_daace.start_observation(conn, d["id"])
+        conn.execute(daace_instances.update().where(daace_instances.c.id==d["id"]).values(created_at=copy_time,first_copy_at=copy_time,observation_window_ends_at=copy_time+120))
         agentic_daace.ingest_bank_evidence(
             conn, event_id="e" * 64, account_id=acc_id, amount_paise=50000,
             currency="INR", rrn="123456789012",
@@ -208,29 +215,29 @@ def test_daace_deterministic_match_and_certify(tmp_path, monkeypatch):
         assert inst["bank_rrn"] == "123456789012"
         assert inst["amount_matched"] is True
 
-    # Certification yields a signed certificate and closes the DAACE.
+    # No KMS key means no certificate, even for a real matched observation.
+    monkeypatch.delenv("AGENTIC_KMS_KEY_ID", raising=False)
+    with pytest.raises(agentic_daace.DaaceError, match="KMS signing key"):
+        with engine.begin() as conn:
+            agentic_daace.certify_daace(conn, daace_id=d["id"], signature="untrusted", key_id="untrusted")
     with engine.begin() as conn:
-        cert = agentic_daace.certify_daace(
-            conn, daace_id=d["id"], signature="sig-123", key_id="kms-key-1",
-        )
-    assert cert["certificate_id"].startswith("cert_")
-    assert cert["rrn"] == "123456789012"
-    assert cert["collection_duration_seconds"] == credit_time - copy_time
-
+        inst = agentic_daace.get_daace(conn, d["id"])
+        assert inst["certificate_id"] is None
+        agentic_daace.close_daace(conn, daace_id=d["id"])
     with engine.connect() as conn:
         inst = agentic_daace.get_daace(conn, d["id"])
-        assert inst["state"] == "CERTIFIED"
-        assert inst["terminal"] is True
-        assert inst["closed_at"] is not None
+        assert inst["state"] == "CLOSED" and inst["terminal"]
+        assert inst["bank_rrn"] == "123456789012"
+        assert agentic_daace.active_owner(conn, acc_id) is None
 
 
-def test_daace_vpa_reuse_after_close(tmp_path, monkeypatch):
-    engine, m_id, acc_id, now_ts = _setup(tmp_path)
+def test_daace_vpa_reuse_after_close(daace_setup, monkeypatch):
+    engine, m_id, acc_id, now_ts = daace_setup
     monkeypatch.setattr(app.state, "engine", engine, raising=False)
 
     _complete_collection(
-        engine, m_id, acc_id, 50000, now_ts,
-        "e1" + "0" * 63, "111111111111" + "0" * 66,
+        engine, m_id, acc_id, 50000, now_ts-100,
+        "e1" + "0" * 62, "111111111111",
     )
 
     # VPA released after closure.
@@ -248,8 +255,8 @@ def test_daace_vpa_reuse_after_close(tmp_path, monkeypatch):
         assert agentic_daace.active_owner(conn, acc_id) == d2["id"]
 
 
-def test_daace_rrn_consumed_once(tmp_path, monkeypatch):
-    engine, m_id, acc_id, now_ts = _setup(tmp_path)
+def test_daace_rrn_consumed_once(daace_setup, monkeypatch):
+    engine, m_id, acc_id, now_ts = daace_setup
     monkeypatch.setattr(app.state, "engine", engine, raising=False)
 
     with engine.begin() as conn:
@@ -261,10 +268,10 @@ def test_daace_rrn_consumed_once(tmp_path, monkeypatch):
         )
         agentic_daace.start_observation(conn, d["id"])
         agentic_daace.ingest_bank_evidence(
-            conn, event_id="eA" + "0" * 62, account_id=acc_id, amount_paise=50000,
-            currency="INR", rrn="222222222222" + "0" * 66,
-            bank_credit_timestamp=now_ts + 10,
-            observer_ingestion_timestamp=now_ts + 12,
+            conn, event_id="ea" + "0" * 62, account_id=acc_id, amount_paise=50000,
+            currency="INR", rrn="222222222222",
+            bank_credit_timestamp=agentic_daace.get_daace(conn,d["id"])["first_copy_at"],
+            observer_ingestion_timestamp=agentic_daace.now(),
             evidence_digest="d" * 64,
         )
         ev_row = conn.execute(select(daace_bank_evidence)).mappings().first()
@@ -283,8 +290,8 @@ def test_daace_rrn_consumed_once(tmp_path, monkeypatch):
     assert m2 is None
 
 
-def test_daace_timeout_reaper(tmp_path, monkeypatch):
-    engine, m_id, acc_id, now_ts = _setup(tmp_path)
+def test_daace_timeout_reaper(daace_setup, monkeypatch):
+    engine, m_id, acc_id, now_ts = daace_setup
     monkeypatch.setattr(app.state, "engine", engine, raising=False)
 
     with engine.begin() as conn:
@@ -314,8 +321,8 @@ def test_daace_timeout_reaper(tmp_path, monkeypatch):
         assert agentic_daace.active_owner(conn, acc_id) is None
 
 
-def test_daace_api_collection_endpoint(tmp_path, monkeypatch):
-    engine, m_id, acc_id, now_ts = _setup(tmp_path)
+def test_daace_api_collection_endpoint(daace_setup, monkeypatch):
+    engine, m_id, acc_id, now_ts = daace_setup
     monkeypatch.setattr(app.state, "engine", engine, raising=False)
     # Development env so POST routes skip the production entitlement check.
     monkeypatch.setenv("DISHA_ENV", "development")

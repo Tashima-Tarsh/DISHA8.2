@@ -75,113 +75,50 @@ def test_public_test_checkout_is_opt_in_read_only_and_exact_amount(monkeypatch, 
         engine.dispose()
 
 
-def test_automatic_test_checkout_allocates_distinct_amounts_and_reuses_session(monkeypatch, tmp_path):
+def test_daace_checkout_is_read_only_on_get_idempotent_and_exclusive(monkeypatch, tmp_path):
     from sqlalchemy import create_engine, select, func
-    from checkout.agentic_api import now
-    from checkout.agentic_storage import accounts, amount_reservations, merchants, metadata, orders
-
-    engine = create_engine("sqlite:///" + str(tmp_path / "auto-checkout.db"))
+    from checkout import agentic_daace
+    from checkout.agentic_storage import accounts, merchants, metadata, orders, daace_instances, email_test_config
+    engine = create_engine("sqlite:///" + str(tmp_path / "auto-daace.db"))
     metadata.create_all(engine)
     merchant, account = "a"*32, "b"*32
-    origin = "https://agenticpay.thenitishkr.in"
+    origin = SITE
+    monkeypatch.setattr(app.state,"engine",engine,raising=False)
+    monkeypatch.setattr(app.state,"owner_token_hash","f"*64,raising=False)
+    monkeypatch.setenv("AGENTIC_TEST_AUTO","1")
+    with engine.begin() as conn:
+        conn.execute(merchants.insert().values(id=merchant,name="fixture",token_hash="d"*64))
+        conn.execute(accounts.insert().values(id=account,merchant_id=merchant,vpa="fixture@example",
+            bank="fixture",holder="fixture",account_cipher="fixture",mobile_cipher="fixture",last4="0000",account_type="PERSONAL"))
+        conn.execute(email_test_config.insert().values(id=1,account_id=account,mailbox="owner@gmail.com",
+            sender="alert@bank.example",credential_cipher="fixture",version="v",status="CONNECTED_MONITORING"))
     try:
-        monkeypatch.setattr(app.state, "engine", engine, raising=False)
-        monkeypatch.setattr(app.state, "owner_token_hash", "f"*64, raising=False)
-        monkeypatch.setenv("AGENTIC_LOGIN_MERCHANT_ID", merchant)
-        monkeypatch.setenv("AGENTIC_TEST_AUTO", "1")
-        monkeypatch.setenv("AGENTIC_TEST_SHARED_AMOUNT", "0")
-        with engine.begin() as conn:
-            conn.execute(merchants.insert().values(id=merchant, name="fixture", token_hash="d"*64))
-            conn.execute(accounts.insert().values(id=account, merchant_id=merchant, vpa="fixture@example",
-                bank="fixture", holder="fixture", account_cipher="fixture", mobile_cipher="fixture",
-                last4="0000", account_type="PERSONAL"))
-            conn.execute(orders.insert().values(id="e"*48, merchant_id=merchant, account_id=account,
-                amount_minor=100, created=now()-7200, expires=now()-3600, status="AWAITING_PAYMENT"))
-        clients = [TestClient(app, base_url=origin, follow_redirects=False) for _ in range(2)]
-        paths = []
-        for client in clients:
-            assert client.post("/api/agenticcheckouttest", headers={"origin":origin}).status_code == 403
-            page = client.get("/agenticcheckouttest")
-            assert page.headers["location"] == SITE + "/agenticcheckouttest"
-            assert client.get("/api/agenticcheckouttest").json()["ready"] is True
-            assert client.post("/api/agenticcheckouttest", headers={"origin":"https://example.invalid"}).status_code == 403
-            with engine.connect() as conn:
-                assert conn.scalar(select(func.count()).select_from(amount_reservations)) == len(paths)
-            result = client.post("/api/agenticcheckouttest", headers={"origin":origin})
-            assert result.status_code == 200
-            path = result.json()["checkout_path"]
-            assert client.post("/api/agenticcheckouttest", headers={"origin":origin}).json()["checkout_path"] == path
-            assert client.get("/api/agenticcheckouttest").json()["checkout_path"] == path
-            paths.append(path)
-        assert paths[0] != paths[1]
+        a,b = [TestClient(app,base_url=origin,follow_redirects=False) for _ in range(2)]
+        url="/api/agenticcheckouttest"
+        assert a.post(url,headers={"origin":origin}).status_code==403
+        assert a.get(url).json()=={"ready":True}
+        assert a.post(url,headers={"origin":"https://example.invalid"}).status_code==403
         with engine.connect() as conn:
-            assert set(conn.scalars(select(amount_reservations.c.payable_minor))) == {101,102}
-            assert conn.scalar(select(func.count()).select_from(orders)) == 3
+            assert conn.scalar(select(func.count()).select_from(daace_instances))==0
+        response=a.post(url,headers={"origin":origin})
+        assert response.status_code==200,response.text
+        path=response.json()["checkout_path"]
+        oid=path.rsplit("/",1)[-1]
+        assert a.post(url,headers={"origin":origin}).json()["checkout_path"]==path
+        assert a.get(url).json()["checkout_path"]==path
+        assert a.get(path).headers["location"]==SITE+path
+        assert b.get(url).json()=={"ready":True}
+        assert b.post(url,headers={"origin":origin}).status_code==409
+        assert a.post(url+"?amount_minor=10000",headers={"origin":origin}).status_code==409
+        info=a.get("/api/daace/"+oid).json()
+        assert info["amount_paise"]==100 and info["state"]=="RESERVED"
+        assert "test_session_digest" not in info
         with engine.begin() as conn:
-            conn.execute(orders.update().where(orders.c.id == paths[0].split("/")[-1]).values(status="PENDING"))
-        assert clients[0].get("/api/agenticcheckouttest").status_code == 200
-        fresh = clients[0].post("/api/agenticcheckouttest", headers={"origin":origin}).json()["checkout_path"]
-        assert fresh not in paths
-        assert clients[0].get("/api"+fresh).json()["amount_minor"] == 103
-        monkeypatch.setenv("AGENTIC_TEST_AUTO", "0")
-        assert clients[0].post("/api/agenticcheckouttest", headers={"origin":origin}).status_code == 404
+            assert conn.scalar(select(func.count()).select_from(orders))==0
+            agentic_daace.close_daace(conn,daace_id=oid)
+        fresh=b.post(url,headers={"origin":origin})
+        assert fresh.status_code==200 and fresh.json()["checkout_path"]!=path
+        monkeypatch.setenv("AGENTIC_TEST_AUTO","0")
+        assert a.post(url,headers={"origin":origin}).status_code==404
     finally:
         engine.dispose()
-
-
-def test_shared_uat_amount_has_no_pool_exhaustion_and_cannot_consume_evidence(monkeypatch, tmp_path):
-    from sqlalchemy import create_engine, select, func
-    from checkout.agentic_api import now, unused_payable
-    from checkout.agentic_replay import reserve_reference
-    from checkout.agentic_storage import accounts, amount_reservations, merchants, metadata, orders, shared_test_orders
-    engine = create_engine("sqlite:///" + str(tmp_path / "shared-test.db"))
-    metadata.create_all(engine)
-    merchant, account = "a"*32, "b"*32
-    origin = "https://agenticpay.thenitishkr.in"
-    try:
-        monkeypatch.setattr(app.state, "engine", engine, raising=False)
-        monkeypatch.setattr(app.state, "owner_token_hash", "f"*64, raising=False)
-        monkeypatch.delenv("AGENTIC_LOGIN_MERCHANT_ID", raising=False)
-        monkeypatch.setenv("AGENTIC_TEST_MERCHANT_ID", merchant)
-        monkeypatch.setenv("AGENTIC_TEST_AUTO", "1")
-        monkeypatch.delenv("AGENTIC_TEST_SHARED_AMOUNT", raising=False)
-        monkeypatch.setenv("AGENTIC_TEST_AMOUNT_MINOR", "100")
-        with engine.begin() as conn:
-            conn.execute(merchants.insert().values(id=merchant,name="fixture",token_hash="d"*64))
-            conn.execute(accounts.insert().values(id=account,merchant_id=merchant,vpa="fixture@example",
-                bank="fixture",holder="fixture",account_cipher="fixture",mobile_cipher="fixture",
-                last4="0000",account_type="PERSONAL"))
-            conn.execute(orders.insert(), [dict(id=format(v,"048x"), merchant_id=merchant,
-                account_id=account,amount_minor=v,created=now()-7200,expires=now()-3600,
-                status="AWAITING_PAYMENT") for v in range(100,200)])
-            conn.execute(amount_reservations.insert(), [dict(order_id=format(v,"048x"),
-                account_id=account,payable_minor=v) for v in range(100,200)])
-        ids = []
-        # Do not enter app lifespan: use isolated fixture engine as above.
-        for _ in range(2):
-            client = TestClient(app,base_url=origin,follow_redirects=False)
-            assert client.get("/api/agenticcheckouttest").status_code == 200
-            result = client.post("/api/agenticcheckouttest",headers={"origin":origin})
-            assert result.status_code == 200
-            path = result.json()["checkout_path"]
-            info = client.get("/api"+path).json()
-            assert info["amount_minor"] == 100
-            with engine.connect() as conn:
-                order = conn.execute(select(orders).where(orders.c.id == path.split("/")[-1])).mappings().one()
-                assert order["expires"] - order["created"] == 120
-                assert info["expires"] == order["expires"]
-            assert client.post("/api/agenticcheckouttest",headers={"origin":origin}).json()["checkout_path"] == path
-            assert client.post("/api"+path+"/verify").status_code == 202
-            ids.append(path.split("/")[-1])
-        assert len(set(ids)) == 2
-        with engine.begin() as conn:
-            assert conn.scalar(select(func.count()).select_from(amount_reservations)) == 100
-            assert set(conn.scalars(select(shared_test_orders.c.order_id))) == set(ids)
-            assert unused_payable(conn,account,100,100) is None
-            for oid in ids:
-                assert reserve_reference(conn,order_id=oid,merchant_id=merchant,
-                    account_id=account,reference="123456789012",now=now()) == "ORDER_NOT_ELIGIBLE"
-    finally:
-        engine.dispose()
-
-
