@@ -8,6 +8,7 @@ import re
 import secrets
 import ssl
 import time
+from collections import Counter
 from decimal import Decimal
 from email import policy
 from email.parser import BytesParser
@@ -27,6 +28,7 @@ log = logging.getLogger(__name__)
 HOST = "imap.gmail.com"
 EVENT = "EMAIL_CREDIT_OBSERVED"
 POLL_LOCK = Lock()
+IDLE_POLL_SECONDS = 60
 
 
 def payment_reference(order_id):
@@ -82,19 +84,23 @@ class CreditHTMLText(HTMLParser):
             self.parts.append(data)
 
 
-def parse_verified_message(raw, mailbox, sender, vpa, last4):
+def parse_verified_message(raw, mailbox, sender, vpa, last4, diagnostics=None):
     """Require aligned DKIM, explicit credit, exact RRN, account and signed date."""
-    if len(raw) > 256000:
+    def reject(reason):
+        if diagnostics is not None:
+            diagnostics[reason] += 1
         return None
+    if len(raw) > 256000:
+        return reject("message_too_large")
     try:
         msg = BytesParser(policy=policy.default).parsebytes(raw)
         if any(len(msg.get_all(h, [])) != 1 for h in ("From","To","Date","Subject")):
-            return None
+            return reject("header_count")
         if parseaddr(msg["From"])[1].lower()!=sender or parseaddr(msg["To"])[1].lower()!=mailbox:
-            return None
+            return reject("sender_or_recipient_mismatch")
         signatures=msg.get_all("DKIM-Signature", [])
         if not 1<=len(signatures)<=5:
-            return None
+            return reject("signature_count")
         verified=False
         for idx, signature in enumerate(signatures):
             tags = dict((p.split("=",1)[0].strip().lower(),p.split("=",1)[1].strip()) for p in str(signature).split(";") if "=" in p)
@@ -109,16 +115,16 @@ def parse_verified_message(raw, mailbox, sender, vpa, last4):
             except Exception:
                 continue
         if not verified:
-            return None
+            return reject("bank_signature_not_verified")
         date=parsedate_to_datetime(str(msg["Date"]))
         if date.tzinfo is None:
-            return None
+            return reject("invalid_date")
         part=msg.get_body(preferencelist=("plain","html")) if msg.is_multipart() else msg
         if part is None or part.get_content_type() not in {"text/plain","text/html"}:
-            return None
+            return reject("unsupported_body")
         body=part.get_content()
         if not isinstance(body,str) or len(body)>32000:
-            return None
+            return reject("invalid_body")
         if part.get_content_type()=="text/html":
             parser=CreditHTMLText()
             parser.feed(body)
@@ -126,22 +132,24 @@ def parse_verified_message(raw, mailbox, sender, vpa, last4):
             body="".join(parser.parts)
         text=str(msg["Subject"])+"\n"+body
         if not re.search(r"\bUPI\b",text,re.I) or re.search(r"\b(debited|debit|failed|reversed|refund|declined)\b",text,re.I):
-            return None
+            return reject("not_credit")
         pairs=re.findall(r"(?:\bcredited\b|\breceived\b)\s*(?:with|by|of|:|-)?\s*(?:INR|Rs\.?|₹)\s*([0-9]+(?:\.[0-9]{1,2})?)|(?:INR|Rs\.?|₹)\s*([0-9]+(?:\.[0-9]{1,2})?)\s*(?:has been |was )?(?:credited|received)\b",text,re.I)
         amounts={int(Decimal(a or b)*100) for a,b in pairs}
         refs=set(re.findall(r"\b(?:UTR|RRN|UPI Ref(?:erence)?)(?:\s*(?:No\.?|ID|#|\(UTR\)|is|:|-))*\s*([0-9]{12})\b",text,re.I))
-        if len(amounts)!=1 or len(refs)!=1:
-            return None
+        if len(amounts)!=1:
+            return reject("credit_amount_missing_or_ambiguous")
+        if len(refs)!=1:
+            return reject("rrn_missing_or_ambiguous")
         recipient=re.search(r"(?:credited\s+to|credit\s+to|receiving\s+VPA|payee\s+VPA|recipient\s+VPA)\s*[:=]?\s*"+re.escape(vpa)+r"(?![A-Za-z0-9@._-])",text,re.I)
         masked=re.search(r"\b(?:a/c|account)(?:\s+(?:no\.?|number|ending(?:\s+in)?))?\s*[:=]?\s*[xX*]{2,}"+re.escape(last4)+r"\b",text,re.I) if re.fullmatch(r"[0-9]{4}",last4 or "") else None
         if not recipient and not masked:
-            return None
+            return reject("receiving_account_mismatch")
         order_refs = {x.upper() for x in re.findall(r"\b(?:remarks?|transaction note|payment note|payment reference|merchant reference|order reference)\s*[:=]\s*(D8P[0-9a-f]{32})\b",body,re.I)}
         if len(order_refs)>1:
-            return None
+            return reject("ambiguous_order_reference")
         return dict(reference=next(iter(refs)),order_reference=next(iter(order_refs),None),amount_minor=next(iter(amounts)),sent_at=int(date.timestamp()),message_digest=hashlib.sha256(raw).hexdigest())
     except Exception:
-        return None
+        return reject("parse_error")
 
 def connect(mailbox,password):
     c=imaplib.IMAP4_SSL(HOST,993,ssl_context=ssl.create_default_context(),timeout=12)
@@ -157,9 +165,12 @@ def connect(mailbox,password):
             pass
         raise
 
-def messages(mailbox,password):
+def messages(mailbox,password,sender):
     with connect(mailbox,password) as c:
-        status,data=c.uid("search",None,'(OR (SUBJECT "credit") (OR (SUBJECT "received") (SUBJECT "UPI")))')
+        # Search the configured bank sender, not guessed subject wording.
+        if not re.fullmatch(r"[a-z0-9._+%-]+@[a-z0-9.-]+\.[a-z]{2,}",sender):
+            raise ValueError("Invalid configured sender")
+        status,data=c.uid("search",None,"FROM",'"'+sender+'"')
         if status!="OK":
             raise OSError("Mailbox search failed")
         for uid in reversed(data[0].split()[-20:]):
@@ -245,13 +256,16 @@ def poll_once(app, check_mailbox=False):
                 return 0
             active=conn.scalar(select(orders.c.id).join(email_test_orders,email_test_orders.c.order_id==orders.c.id).where(email_test_orders.c.config_version==cfg["version"],orders.c.expires>int(time.time()),orders.c.status.in_(["AWAITING_PAYMENT","PENDING"]),~select(email_test_observations.c.order_id).where(email_test_observations.c.order_id==orders.c.id).exists()).limit(1))
         count=0
-        if active or check_mailbox:
+        if active or check_mailbox or int(time.time())-(cfg["last_poll"] or 0)>=IDLE_POLL_SECONDS:
             status="CONNECTED_MONITORING"
+            diagnostics=Counter()
             try:
                 pwd=app.state.account_cipher.decrypt(cfg["credential_cipher"].encode()).decode()
-                for raw in messages(cfg["mailbox"],pwd):
-                    p=parse_verified_message(raw,cfg["mailbox"],cfg["sender"],acc["vpa"],acc["last4"])
+                for raw in messages(cfg["mailbox"],pwd,cfg["sender"]):
+                    diagnostics["scanned"]+=1
+                    p=parse_verified_message(raw,cfg["mailbox"],cfg["sender"],acc["vpa"],acc["last4"],diagnostics)
                     if p:
+                        diagnostics["authenticated_credit"]+=1
                         with engine.begin() as conn:
                             if p["order_reference"] is None:
                                 count+=int(record_unassigned_credit(conn,cfg,p,int(time.time())))
@@ -260,6 +274,9 @@ def poll_once(app, check_mailbox=False):
             except Exception:
                 status="POLL_FAILED"
                 log.warning("Email observation polling failed")
+            # Only aggregate rejection counts; never log raw messages, RRN or balances.
+            if active or check_mailbox or count or status=="POLL_FAILED":
+                log.info("Email observer scan status=%s new=%d counts=%s",status,count,dict(diagnostics))
             with engine.begin() as conn:
                 conn.execute(email_test_config.update().where(email_test_config.c.id==1,email_test_config.c.version==cfg["version"]).values(status=status,last_poll=int(time.time())))
         with engine.begin() as conn:
