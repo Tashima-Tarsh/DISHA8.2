@@ -1336,6 +1336,23 @@ def dispatch_callback(conn, row, now):
     try:
         if body is None or digest(body) != row["payload_hash"]:
             raise ValueError("Callback payload is unavailable")
+        if row["event_type"] == "EMAIL_CREDIT_OBSERVED":
+            # Historical amount-only observations must not leave the outbox.
+            from checkout.email_test_pilot import payment_reference
+            from checkout.agentic_storage import email_test_observations
+            ref = payment_reference(row["order_id"])
+            observed = conn.execute(select(email_test_observations).where(
+                email_test_observations.c.order_id == row["order_id"],
+                email_test_observations.c.order_reference == ref,
+            )).mappings().first()
+            payload = json.loads(body)
+            if (not observed or payload.get("payment_reference") != ref
+                    or payload.get("order_id") != row["order_id"]
+                    or payload.get("rrn") != observed["reference"]
+                    or payload.get("amount_minor") != observed["amount_minor"]
+                    or payload.get("financially_verified") is not False
+                    or payload.get("status") != "PENDING"):
+                raise ValueError("Exact email observation missing")
         send_callback(row, callback_endpoint(row["callback_url"]))
     except ValueError:
         values.update(dead_lettered_at=now, last_error="CALLBACK_PAYLOAD_OR_DESTINATION_REJECTED")
