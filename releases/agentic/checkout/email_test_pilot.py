@@ -252,11 +252,11 @@ def manual_poll(request:Request,authorization:Token=None):
     count=poll_once(request.app)
     return {"new_observations_found":count,**mailbox_status(request,authorization)}
 
-@router.post("/callbacks/email-credit", status_code=204)
+@router.post("/callbacks/credit", status_code=204)
 async def receive_checkout_callback(request: Request):
     """Acknowledge only our own durable exact-match event; no settlement writes."""
     destination = os.getenv("AGENTIC_TEST_CALLBACK_URL", "").strip()
-    if destination != "https://checkout.disha8-2.thenitishkr.in/api/callbacks/email-credit":
+    if destination != "https://checkout.disha8-2.thenitishkr.in/api/callbacks/credit":
         raise HTTPException(404, "Callback unavailable")
     try:
         callback_endpoint(destination)
