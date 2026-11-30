@@ -20,7 +20,7 @@ from pydantic import BaseModel, Field, SecretStr
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from checkout.agentic_api import ORDER_ID, Token, require_owner, enqueue_callback, callback_endpoint, dispatch_callback
-from checkout.agentic_storage import accounts, merchants, orders, email_test_config, email_test_orders, email_test_observations, callback_outbox, audit
+from checkout.agentic_storage import accounts, merchants, orders, email_test_config, email_test_orders, email_test_observations, email_unassigned_credits, callback_outbox, audit
 
 router = APIRouter(prefix="/api")
 log = logging.getLogger(__name__)
@@ -137,9 +137,9 @@ def parse_verified_message(raw, mailbox, sender, vpa, last4):
         if not recipient and not masked:
             return None
         order_refs = {x.upper() for x in re.findall(r"\b(?:remarks?|transaction note|payment note|payment reference|merchant reference|order reference)\s*[:=]\s*(D8P[0-9a-f]{32})\b",body,re.I)}
-        if len(order_refs)!=1:
+        if len(order_refs)>1:
             return None
-        return dict(reference=next(iter(refs)),order_reference=next(iter(order_refs)),amount_minor=next(iter(amounts)),sent_at=int(date.timestamp()),message_digest=hashlib.sha256(raw).hexdigest())
+        return dict(reference=next(iter(refs)),order_reference=next(iter(order_refs),None),amount_minor=next(iter(amounts)),sent_at=int(date.timestamp()),message_digest=hashlib.sha256(raw).hexdigest())
     except Exception:
         return None
 
@@ -175,12 +175,33 @@ def messages(mailbox,password):
                     if isinstance(item,tuple) and isinstance(item[1],bytes):
                         yield item[1]
 
+def record_unassigned_credit(conn,cfg,parsed,now):
+    """Keep authentic bank credits visible to the owner, not to arbitrary orders."""
+    if parsed.get("order_reference") is not None or parsed["amount_minor"]<=0 or parsed["sent_at"]>now:
+        return False
+    account=conn.execute(select(accounts.c.id).where(accounts.c.id==cfg["account_id"]).with_for_update()).first()
+    live=conn.execute(select(email_test_config.c.version).where(email_test_config.c.id==1).with_for_update()).scalar_one_or_none()
+    if not account or live!=cfg["version"]:
+        return False
+    if conn.scalar(select(email_test_observations.c.reference).where(email_test_observations.c.reference==parsed["reference"])):
+        return False
+    try:
+        with conn.begin_nested():
+            conn.execute(email_unassigned_credits.insert().values(
+                reference=parsed["reference"],account_id=cfg["account_id"],config_version=cfg["version"],
+                amount_minor=parsed["amount_minor"],message_digest=parsed["message_digest"],
+                sent_at=parsed["sent_at"],observed_at=now))
+    except IntegrityError:
+        return False
+    return True
+
+
 def match_observation(conn,cfg,parsed,now):
     account=conn.execute(select(accounts).where(accounts.c.id==cfg["account_id"]).with_for_update()).mappings().first()
     live=conn.execute(select(email_test_config).where(email_test_config.c.id==1).with_for_update()).mappings().first()
     if not account or not live or live["version"]!=cfg["version"] or parsed["amount_minor"]!=100 or parsed["sent_at"]>now:
         return False
-    if not re.fullmatch(r"D8P[0-9A-F]{32}", parsed.get("order_reference","")):
+    if not re.fullmatch(r"D8P[0-9A-F]{32}", (parsed.get("order_reference") or "")):
         return False
     candidates=conn.execute(select(orders).join(email_test_orders,email_test_orders.c.order_id==orders.c.id).where(
         orders.c.account_id==account["id"],orders.c.merchant_id==account["merchant_id"],
@@ -228,14 +249,14 @@ def poll_once(app, check_mailbox=False):
             status="CONNECTED_MONITORING"
             try:
                 pwd=app.state.account_cipher.decrypt(cfg["credential_cipher"].encode()).decode()
-                if not active:
-                    with connect(cfg["mailbox"],pwd):
-                        pass
-                for raw in messages(cfg["mailbox"],pwd) if active else ():
+                for raw in messages(cfg["mailbox"],pwd):
                     p=parse_verified_message(raw,cfg["mailbox"],cfg["sender"],acc["vpa"],acc["last4"])
                     if p:
                         with engine.begin() as conn:
-                            count+=int(match_observation(conn,cfg,p,int(time.time())))
+                            if p["order_reference"] is None:
+                                count+=int(record_unassigned_credit(conn,cfg,p,int(time.time())))
+                            elif active:
+                                count+=int(match_observation(conn,cfg,p,int(time.time())))
             except Exception:
                 status="POLL_FAILED"
                 log.warning("Email observation polling failed")
@@ -300,6 +321,8 @@ def mailbox_status(request:Request,authorization:Token=None):
         if cfg:
             vpa=conn.scalar(select(accounts.c.vpa).where(accounts.c.id==cfg["account_id"]))
             recent=[dict(utr_rrn=x["reference"],rrn=x["reference"],amount_minor=x["amount_minor"],timestamp=x["observed_at"],sender=cfg["sender"],recipient_vpa=vpa,evidence_classification="SUPPORTING_EVIDENCE_ONLY") for x in conn.execute(select(email_test_observations).where(email_test_observations.c.account_id==cfg["account_id"]).order_by(email_test_observations.c.observed_at.desc()).limit(20)).mappings()]
+            recent.extend(dict(utr_rrn=x["reference"],rrn=x["reference"],amount_minor=x["amount_minor"],timestamp=x["observed_at"],sender=cfg["sender"],recipient_vpa=vpa,evidence_classification="UNASSIGNED_BANK_CREDIT") for x in conn.execute(select(email_unassigned_credits).where(email_unassigned_credits.c.account_id==cfg["account_id"],email_unassigned_credits.c.config_version==cfg["version"]).order_by(email_unassigned_credits.c.observed_at.desc()).limit(20)).mappings())
+            recent=sorted(recent,key=lambda x:x["timestamp"],reverse=True)[:20]
         return {"config":{"status":cfg["status"] if cfg else "NOT_CONFIGURED","is_configured":bool(cfg),"authorized_email":cfg["mailbox"] if cfg else None,"bank_sender":cfg["sender"] if cfg else None,"receiving_vpa":vpa,"last_sync_timestamp":cfg["last_poll"] if cfg else None,"observed_messages_count":len(recent),"provider":"Gmail IMAP read-only access","can_declare_settlement":False},"recent_observations":recent,"active_1inr_sessions":[]}
 
 @router.post("/superadmin/email-observer/poll")
