@@ -23,7 +23,7 @@ MAX_NEW_PER_MINUTE = 5
 def requested_test_amount(request):
     value = request.query_params.get("amount_minor")
     if value is None:
-        raise HTTPException(422, "Amount is required")
+        return None
     if not re.fullmatch(r"[0-9]{1,8}", value):
         raise HTTPException(422, "Unsupported test amount")
     amount = int(value)
@@ -84,7 +84,7 @@ def open_test_checkout(request: Request):
         if not conn.scalar(select(email_test_config.c.id).where(email_test_config.c.account_id==account)):
             raise HTTPException(503, "Configure the receiving account email observer first")
         if TOKEN.fullmatch(token):
-            existing = current_test(conn, request, token, identity, account, amount)
+            existing = current_test(conn, request, token, identity, account, amount) if amount else None
             if existing:
                 return JSONResponse({"checkout_path": "/checkout/" + existing})
     response = JSONResponse({"ready": True})
@@ -106,6 +106,8 @@ def allocate_test(request: Request):
     if not TOKEN.fullmatch(token):
         raise HTTPException(403, "Open test checkout first")
     amount = requested_test_amount(request)
+    if amount is None:
+        raise HTTPException(422, "Amount is required")
     with request.app.state.engine.begin() as conn:
         identity, account = scope(conn, lock=True)
         cfg = conn.execute(select(email_test_config).where(email_test_config.c.id==1).with_for_update()).mappings().first()

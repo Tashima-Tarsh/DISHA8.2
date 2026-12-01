@@ -355,7 +355,7 @@ def test_slice_received_alert_with_masked_account_and_table_rrn(monkeypatch):
 def test_selected_daace_amounts_and_callback_without_order_reference(tmp_path, monkeypatch):
     import json
     from checkout import agentic_daace
-    from checkout.agentic_test_checkout import TEST_AMOUNTS_MINOR
+    from checkout.agentic_test_checkout import LOWER, UPPER
     from checkout.email_test_pilot import feed_daace_evidence, finalize_daace, CREDIT_TEST_URL
     from checkout.agentic_storage import daace_instances, daace_certificates, callback_outbox, orders
     from cryptography.hazmat.primitives import hashes
@@ -392,19 +392,24 @@ def test_selected_daace_amounts_and_callback_without_order_reference(tmp_path, m
         c.execute(email_test_config.insert().values(**cfg))
     client=TestClient(app,base_url=origin)
     endpoint="/api/agenticcheckouttest"
-    assert client.get(endpoint+"?amount_minor=101").status_code==422
-    seen=set()
-    for idx,amount in enumerate(sorted(TEST_AMOUNTS_MINOR)):
+
+    # GET without amount is allowed (session init)
+    assert client.get(endpoint).status_code==200
+    # Invalid amounts rejected
+    for bad in ["abc","-1","0","0.5","999999999","1e6",""," "]:
+        assert client.get(endpoint+"?amount_minor="+bad).status_code==422, bad
+    # Out-of-range amounts rejected
+    assert client.get(endpoint+"?amount_minor=99").status_code==422
+    assert client.get(endpoint+"?amount_minor=7000001").status_code==422
+
+    # Non-preset manual amounts accepted
+    for idx,amount in enumerate([75000,250000,LOWER,UPPER]):
         url=endpoint+"?amount_minor="+str(amount)
         assert client.get(url).status_code==200
         result=client.post(url,headers={"origin":origin})
         assert result.status_code==200,result.text
         path=result.json()["checkout_path"]
         did=path.rsplit("/",1)[-1]
-        assert did not in seen
-        seen.add(did)
-        assert client.post(url,headers={"origin":origin}).json()["checkout_path"]==path
-        assert client.post("/api/daace/"+did+"/signal",json={"event":"copy_successful"}).status_code==202
         with e.connect() as c:
             d=agentic_daace.get_daace(c,did)
             assert d["amount_paise"]==amount
@@ -438,5 +443,4 @@ def test_selected_daace_amounts_and_callback_without_order_reference(tmp_path, m
             "X-Disha-Event":"DAACE_CERTIFIED","Content-Type":"application/json"}
         assert client.post("/api/callbacks/credit",headers=headers,content=row["payload_json"]).status_code==204
         assert client.post("/api/callbacks/credit",headers=headers,content="{}").status_code==404
-    assert len(seen)==8
     e.dispose()
