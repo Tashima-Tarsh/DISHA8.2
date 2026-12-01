@@ -1,103 +1,76 @@
-<div align="center">
+<p align="center">
+  <img src="docs/assets/hero.svg" width="920" alt="DISHA 8.2 — Agentic Pay, Zero Toll. Your business. Your money. Your direction.">
+</p>
 
-# DISHA 8.2
-### Agentic Pay · ZERO TOLL
+<h1 align="center">DISHA 8.2</h1>
+<p align="center"><strong>Collect through UPI. Keep control of your money.</strong></p>
+<p align="center">
+  <a href="https://disha8-2.thenitishkr.in/">Website</a> ·
+  <a href="https://disha8-2.thenitishkr.in/agenticcheckouttest">Checkout</a> ·
+  <a href="https://merchant.disha8-2.thenitishkr.in/">Merchant portal</a> ·
+  <a href="docs/wiki/Home.md">Documentation</a>
+</p>
+<p align="center">
+  <a href="https://github.com/Tashima-Tarsh/DISHA8.2/actions"><img src="https://github.com/Tashima-Tarsh/DISHA8.2/actions/workflows/production-ci.yml/badge.svg" alt="Production CI"></a>
+  <img src="https://img.shields.io/badge/platform-AWS-28634e?style=flat-square" alt="AWS">
+  <img src="https://img.shields.io/badge/payments-UPI-28634e?style=flat-square" alt="UPI">
+  <img src="https://img.shields.io/badge/license-Proprietary-444444?style=flat-square" alt="Proprietary">
+</p>
 
-**Your business. Your money. Your direction.**
+---
 
-A non-custodial UPI collection and payment evidence platform by DishaNitish Technologies Pvt Ltd.
+A business should not have to surrender custody of its money to get a useful checkout and transaction record.
 
-[Official website](https://disha8-2.thenitishkr.in/) · [Merchant workspace](https://merchant.disha8-2.thenitishkr.in/) · [Documentation](docs/wiki/Home.md)
+DISHA is built around that idea. The customer pays through UPI, the receiving bank account gets the money, and Agentic Pay manages the collection, evidence and merchant-facing outcome.
 
-</div>
+**Zero Toll** is our software licensing philosophy, not a promise that third-party payment charges never apply.
 
-## Built for businesses that want control over payments
+## How DISHA works
 
-DISHA brings payment collection, transaction evidence, receipts and merchant operations into a single product. Customers pay through their existing UPI applications; funds move directly through the banking network to the designated receiving account. DISHA coordinates the collection experience without taking custody of the money.
+<p align="center"><img src="docs/assets/journey.svg" width="920" alt="Five stages: open checkout, pay with UPI, observe credit, match evidence, sign and report."></p>
 
-Zero Toll is our commercial philosophy: software licensing rather than a DISHA-imposed percentage charge on each transfer. Applicable third-party charges and licensing terms are separate.
+The current DAACE checkout release uses a QR-based collection experience and a server-enforced 60-second observation window. When eligible evidence is matched and signing succeeds, the collection record can include a certificate reference and RRN. Customers can download a PDF receipt.
 
-## How the product works
+## Architecture
 
-```mermaid
-flowchart TD
-    M[Merchant creates collection] --> C[Customer checkout]
-    C --> Q[UPI QR and payment instructions]
-    Q --> U[Customer UPI application]
-    subgraph Funds["External payment network"]
-        U --> B[UPI and banking rails]
-        B --> R[Receiving bank account]
-    end
-    C --> D[DAACE collection session]
-    R -. Authorized credit notification .-> E[Evidence observer]
-    E --> D
-    D --> V{Evidence assessment}
-    V -->|Match and signature| S[Collection certificate]
-    V -->|Missing or conflicting evidence| X[Unconfirmed outcome]
-    S --> O[Receipt and merchant notification]
-    X --> O
-    classDef core fill:#0f766e,color:#fff,stroke:#115e59
-    class D,V core
-```
+<p align="center"><img src="docs/assets/architecture.svg" width="920" alt="The external UPI money movement is separate from DISHA's React checkout, Agentic API, DAACE engine, evidence records, signing and merchant notifications."></p>
 
-DAACE (DISHA Adaptive Agent Collection Engine) manages a transaction-scoped collection lifecycle. The current checkout release introduces a 60-second observation window, QR-based collection and a downloadable PDF receipt. A matched receiving-side observation can support a signed collection certificate; the signature attests to DISHA's evidence record, not independent bank settlement.
+The architecture has two separate responsibilities: banks execute transfers; DISHA manages evidence and collection outcomes. The application uses React, FastAPI, PostgreSQL and AWS, with a separate n8n workflow integration.
 
-## Product capabilities
+[Explore the detailed architecture →](docs/wiki/Platform-Architecture.md) · [Payment sequence →](docs/wiki/Payment-Journey.md)
 
-| Experience | Purpose |
+## Meet DAACE
+
+**DISHA Adaptive Agent Collection Engine** is the collection lifecycle at the heart of Agentic Pay.
+
+| Stage | Responsibility |
 | --- | --- |
-| Customer checkout | UPI QR, payment instructions, countdown and transaction status |
-| DAACE collection | Transaction identity, receiving-account reservation, evidence matching and lifecycle closure |
-| Evidence observers | Authorized email observations; enrolled Android receiver integration and payer-side supporting signals |
-| Receipts | Transaction reference, RRN when available, certificate reference and signature status |
-| Merchant workspace | Collection management, receiving accounts and reconciliation |
-| Administration | Operational oversight, merchant and observer management |
-| Merchant integration | Authenticated event notification with duplicate-delivery protection |
+| Reserve | Bind a collection to an eligible receiving account |
+| Observe | Accept authorized credit evidence within the collection window |
+| Match | Correlate account, amount, timing, ownership and unused reference |
+| Certify | Sign the matched evidence record using managed signing |
+| Report | Publish the available receipt and merchant notification |
 
-## Architecture at a glance
+Missing evidence does not become a successful payment. A DISHA certificate attests to the recorded evidence, not independent bank settlement. Email observation is implemented; Android receiver availability and live signing readiness require separate runtime validation.
 
-```mermaid
-flowchart TB
-    subgraph Experience["Product experience"]
-        W[React website and checkout]
-        M[Merchant and administration workspaces]
-    end
-    W --> A[Agentic Pay API]
-    M --> A
-    subgraph Collection["Collection and evidence services"]
-        A --> D[DAACE]
-        E[Authorized email observer] --> D
-        N[Android observer integration] --> A
-        D --> K[Certificate signing]
-        D --> P[(Transaction and evidence records)]
-        A --> P
-        A --> F[Workflow and callback delivery]
-    end
-    K --> P
-    P --> A
-    F --> I[Merchant systems]
-    classDef core fill:#0f766e,color:#fff,stroke:#115e59
-    class A,D core
-```
+[Read the DAACE lifecycle →](docs/wiki/Agentic-Pay.md)
 
-The production release architecture uses AWS, React, FastAPI and PostgreSQL, with n8n supporting the separate workflow integration. The diagrams describe logical responsibilities, not a live inventory or a guarantee that every optional integration is enabled.
+## Explore the product
 
-## Documentation
-
-| Guide | What you will find |
+| | |
 | --- | --- |
-| [Platform architecture](docs/wiki/Platform-Architecture.md) | System boundaries, components and deployment model |
-| [Payment journey](docs/wiki/Payment-Journey.md) | Customer-to-merchant sequence and exception paths |
-| [Agentic Pay and DAACE](docs/wiki/Agentic-Pay.md) | Collection lifecycle, evidence and certification |
-| [Observers](docs/wiki/Android-and-Email-Observers.md) | Evidence sources and their limitations |
-| [Security and privacy](docs/wiki/Security-and-Privacy.md) | Public security principles |
-| [Production and CI](docs/wiki/Production-and-CI.md) | Release quality gates |
-| [Knowledge center](docs/wiki/Home.md) | Full product documentation |
+| **Customer checkout** | [Open checkout](https://disha8-2.thenitishkr.in/agenticcheckouttest) |
+| **Merchant operations** | [Merchant workspace](https://merchant.disha8-2.thenitishkr.in/) |
+| **Evidence and observer design** | [Observer guide](docs/wiki/Android-and-Email-Observers.md) |
+| **Engineering and release discipline** | [Production and CI](docs/wiki/Production-and-CI.md) |
+| **Trust and privacy** | [Security principles](docs/wiki/Security-and-Privacy.md) |
+| **Full documentation** | [Knowledge center](docs/wiki/Home.md) |
 
-## Trust and operational discipline
+---
 
-Payment initiation, evidence matching, certificate signing and callback delivery are distinct outcomes. Missing evidence is not treated as payment confirmation. Production readiness is assessed against actual deployment and live transaction results, not source code or a successful build alone.
-
-This repository contains proprietary commercial software. All rights reserved. Public documentation intentionally excludes credentials, customer records and private deployment configuration.
-
-**DISHA 8.2 — DishaNitish Technologies Pvt Ltd.**
+<p align="center">
+  <strong>DISHANITISH</strong><br>
+  <em>Your business. Your money. Your direction.</em><br><br>
+  DishaNitish Technologies Pvt Ltd. · Proprietary commercial software.<br>
+  Public documentation excludes private operational configuration and customer records.
+</p>
