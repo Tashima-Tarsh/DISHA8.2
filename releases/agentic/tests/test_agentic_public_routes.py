@@ -94,9 +94,11 @@ def test_daace_checkout_is_read_only_on_get_idempotent_and_exclusive(monkeypatch
             sender="alert@bank.example",credential_cipher="fixture",version="v",status="CONNECTED_MONITORING"))
     try:
         a,b = [TestClient(app,base_url=origin,follow_redirects=False) for _ in range(2)]
-        url="/api/agenticcheckouttest"
+        endpoint="/api/agenticcheckouttest"
+        url=endpoint+"?amount_minor=100"
         assert a.post(url,headers={"origin":origin}).status_code==403
-        assert a.get(url).json()=={"ready":True}
+        assert a.get(endpoint).json()=={"ready":True}
+        assert a.post(endpoint,headers={"origin":origin}).status_code==422
         assert a.post(url,headers={"origin":"https://example.invalid"}).status_code==403
         with engine.connect() as conn:
             assert conn.scalar(select(func.count()).select_from(daace_instances))==0
@@ -109,7 +111,7 @@ def test_daace_checkout_is_read_only_on_get_idempotent_and_exclusive(monkeypatch
         assert a.get(path).headers["location"]==SITE+path
         assert b.get(url).json()=={"ready":True}
         assert b.post(url,headers={"origin":origin}).status_code==409
-        assert a.post(url+"?amount_minor=10000",headers={"origin":origin}).status_code==409
+        assert a.post(endpoint+"?amount_minor=10000",headers={"origin":origin}).status_code==409
         info=a.get("/api/daace/"+oid).json()
         assert info["amount_paise"]==100 and info["state"]=="RESERVED"
         assert "test_session_digest" not in info
