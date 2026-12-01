@@ -1,3 +1,4 @@
+import QRCode from 'qrcode'
 import React, { useState, useEffect, useCallback, useRef } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import { motion, AnimatePresence } from 'framer-motion'
@@ -31,8 +32,7 @@ interface DaaceInstance {
   terminal: boolean
 }
 
-const TEST_AMOUNTS = [1, 100, 200, 400, 500, 1000, 1500, 2000] as const
-const OBSERVATION_WINDOW_SECONDS = 120
+const OBSERVATION_WINDOW_SECONDS = 60
 
 type DaaceStage = 'verify' | 'pay' | 'observing' | 'certified' | 'closed' | 'unavailable' | 'expired'
 
@@ -75,9 +75,14 @@ export const Checkout: React.FC = () => {
   const [daace, setDaace] = useState<DaaceInstance | null>(null)
   const [stage, setStage] = useState<DaaceStage>('verify')
   const [copied, setCopied] = useState(false)
+  const [qr, setQr] = useState('')
+  const [clock, setClock] = useState(Date.now())
+  useEffect(() => { const timer = setInterval(() => setClock(Date.now()), 1000); return () => clearInterval(timer) }, [])
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(true)
   const [startingTest, setStartingTest] = useState(false)
+  const [amountInput, setAmountInput] = useState('')
+  const [amountError, setAmountError] = useState('')
   const chimePlayedRef = useRef(false)
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null)
 
@@ -88,13 +93,28 @@ export const Checkout: React.FC = () => {
     }
   }, [])
 
-  // Use the existing authorized test entry, never manufacture an order in React.
-  const startTest = async (amount: number = 1) => {
+  const validateAmount = useCallback((raw: string): { ok: boolean; amountPaise?: number; error?: string } => {
+    const trimmed = raw.replace(/,/g, '').trim()
+    if (!trimmed) return { ok: false, error: 'Enter an amount' }
+    const num = Number(trimmed)
+    if (!Number.isFinite(num) || num <= 0) return { ok: false, error: 'Amount must be greater than zero' }
+    if (num > 70000) return { ok: false, error: 'Amount exceeds ₹70,000 daily limit' }
+    const paise = Math.round(num * 100)
+    return { ok: true, amountPaise: paise }
+  }, [])
+
+  const startTest = useCallback(async () => {
     if (startingTest) return
+    const validation = validateAmount(amountInput)
+    if (!validation.ok) {
+      setAmountError(validation.error!)
+      return
+    }
+    setAmountError('')
     setStartingTest(true)
     setError('')
     try {
-      const url = API_ORIGIN + '/api/agenticcheckouttest?amount_minor=' + (amount * 100)
+      const url = API_ORIGIN + '/api/agenticcheckouttest?amount_minor=' + validation.amountPaise
       const bootstrap = await fetch(url, { credentials: 'include', cache: 'no-store' })
       if (!bootstrap.ok) {
         const error = await bootstrap.json().catch(() => ({}))
@@ -115,7 +135,7 @@ export const Checkout: React.FC = () => {
     } finally {
       setStartingTest(false)
     }
-  }
+  }, [amountInput, startingTest])
 
   const fetchDaace = useCallback(async () => {
     if (!daaceId) {
@@ -139,7 +159,15 @@ export const Checkout: React.FC = () => {
         setLoading(false)
         return
       }
-      const data: DaaceInstance = await res.json()
+      let data: DaaceInstance = await res.json()
+      if (!data.terminal && !data.observation_window_ends_at) {
+        const started = await fetch(`${API_ORIGIN}/api/daace/${encodeURIComponent(daaceId)}/signal`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ event: 'checkout_opened' }) })
+        if (!started.ok) throw new Error('Observation could not start')
+        const refreshed = await fetch(`${API_ORIGIN}/api/daace/${encodeURIComponent(daaceId)}`, { cache: 'no-store' })
+        if (!refreshed.ok) throw new Error('Observation unavailable')
+        data = await refreshed.json()
+        if (!data.observation_window_ends_at && !data.terminal) throw new Error('Observation not active')
+      }
       setDaace(data)
 
       if (data.bank_rrn && data.certificate_id && data.terminal && data.state === 'CLOSED') {
@@ -169,7 +197,6 @@ export const Checkout: React.FC = () => {
     fetchDaace()
   }, [fetchDaace])
 
-  // Poll for state transitions while the collection is active.
   useEffect(() => {
     if (stage === 'certified' || stage === 'closed' || stage === 'unavailable' || stage === 'expired' || loading) return
     clearPoll()
@@ -197,10 +224,22 @@ export const Checkout: React.FC = () => {
     }
   }
 
+  useEffect(() => {
+    let active = true
+    setQr('')
+    if (daace?.receiving_vpa && daace.observation_window_ends_at) {
+      const uri = 'upi://pay?' + new URLSearchParams({ pa: daace.receiving_vpa, am: (daace.amount_paise / 100).toFixed(2), cu: 'INR' }).toString()
+      QRCode.toDataURL(uri, { width: 220, margin: 2 }).then(value => { if (active) setQr(value) }).catch(() => {})
+    }
+    return () => { active = false }
+  }, [daace?.receiving_vpa, daace?.amount_paise, daace?.observation_window_ends_at])
+
   const remainingSeconds = (() => {
     if (!daace?.observation_window_ends_at) return null
-    return daace.observation_window_ends_at - Math.floor(Date.now() / 1000)
+    return daace.observation_window_ends_at - Math.floor(clock / 1000)
   })()
+
+  const windowExpired = remainingSeconds !== null && remainingSeconds <= 0
 
   return (
     <div
@@ -230,7 +269,7 @@ export const Checkout: React.FC = () => {
             </motion.div>
           )}
 
-          {/* STAGE 1: SECURE CHECKOUT */}
+          {/* STAGE 1: SECURE CHECKOUT - MANUAL AMOUNT INPUT */}
           {!loading && stage === 'verify' && (
             <motion.div
               key="stage-verify"
@@ -246,25 +285,45 @@ export const Checkout: React.FC = () => {
               </div>
               <SecurityEmblem3D verified />
               <h1 className="mt-4 text-[clamp(1.25rem,3vw,1.5rem)] font-extrabold text-[#1C2120] tracking-tight">
-                Review Secure Checkout
+                Enter Amount
               </h1>
               <p className="mt-1.5 text-xs text-[#525B58] leading-relaxed">
-                Review the live collection session before paying. Browser checks alone cannot verify device integrity.
+                Enter the amount you wish to pay via UPI.
               </p>
 
               {!daaceId ? (
-                <div className="space-y-2">
-                  <p className="text-xs font-semibold text-[#525B58]">Select a test payment amount</p>
-                  <div className="grid grid-cols-3 gap-2">
-                    {TEST_AMOUNTS.map(amount => (
-                      <button key={amount} type="button" disabled={startingTest}
-                        onClick={() => startTest(amount)}
-                        className="py-3 rounded-xl border border-[#A7F3D0] bg-white text-[#065F46] text-sm font-bold hover:bg-[#ECFDF5] disabled:opacity-60">
-                        {formatINR(amount * 100)}
-                      </button>
-                    ))}
+                <div className="space-y-3 mt-6">
+                  <div className="flex flex-col items-center gap-2">
+                    <input
+                      type="text"
+                      value={amountInput}
+                      onChange={(e) => setAmountInput(e.target.value.replace(/[^0-9.]/g, ''))}
+                      placeholder="Amount in ₹"
+                      className="w-full max-w-xs px-4 py-3 rounded-xl text-center text-lg font-bold text-[#1C2120] bg-white border border-[#A7F3D0] focus:ring-2 focus:ring-[#065F46] outline-none"
+                    />
+                    {amountError && <p className="text-xs text-[#B45309]">{amountError}</p>}
+                    <p className="text-[10px] text-[#525B58] uppercase tracking-wider">
+                      Minimum ₹1 · Maximum ₹70,000
+                    </p>
                   </div>
-                  {startingTest && <p className="text-xs text-[#525B58]" role="status">Opening checkout…</p>}
+                  <button
+                    type="button"
+                    disabled={startingTest || !!amountError || !amountInput.trim()}
+                    onClick={startTest}
+                    className="w-full py-3.5 rounded-2xl text-xs font-bold uppercase tracking-wider bg-[#065F46] hover:bg-[#08785C] text-white shadow-lg shadow-[#065F46]/25 transition-all disabled:opacity-60 inline-flex items-center justify-center gap-2"
+                  >
+                    {startingTest ? (
+                      <>
+                        <div className="w-4 h-4 border-2 border-white/60 border-t-transparent rounded-full animate-spin" />
+                        <span>Opening checkout…</span>
+                      </>
+                    ) : (
+                      <>
+                        <Lock className="w-4 h-4" />
+                        <span>Pay Now</span>
+                      </>
+                    )}
+                  </button>
                 </div>
               ) : (
                 <button
@@ -284,7 +343,7 @@ export const Checkout: React.FC = () => {
             </motion.div>
           )}
 
-          {/* STAGE 2: LIVE COLLECTION INTERFACE */}
+          {/* STAGE 2: LIVE COLLECTION INTERFACE - QR + INSTRUCTIONS */}
           {!loading && stage === 'pay' && daace && (
             <motion.div
               key="stage-pay"
@@ -348,7 +407,7 @@ export const Checkout: React.FC = () => {
             </motion.div>
           )}
 
-          {/* STAGE 3: OBSERVATION WINDOW */}
+          {/* STAGE 3: OBSERVATION WINDOW - QR + SCAN & PAY + INSTRUCTIONS */}
           {!loading && stage === 'observing' && daace && (
             <motion.div
               key="stage-observing"
@@ -374,34 +433,81 @@ export const Checkout: React.FC = () => {
                 {formatINR(daace.amount_paise)}
               </div>
 
-              <div className="mx-auto w-fit p-3 rounded-2xl bg-white shadow-sm border border-[#E5E0D5]">
-                <div className="flex items-center gap-2">
-                  <Copy className="w-4 h-4 text-[#525B58]" />
-                  <span className="text-xs font-mono text-[#1C2120] break-all">{daace.receiving_vpa}</span>
-                </div>
-              </div>
+              {/* Payable instructions only while observation window is active */}
+              {!windowExpired && (
+                <>
+                  <div className="mx-auto w-fit p-3 rounded-2xl bg-white shadow-sm border border-[#E5E0D5]">
+                    <div className="flex items-center gap-2">
+                      <Copy className="w-4 h-4 text-[#525B58]" />
+                      <span className="text-xs font-mono text-[#1C2120] break-all">{daace.receiving_vpa}</span>
+                    </div>
+                  </div>
 
-              <div className="space-y-1">
-                <div className="flex justify-between text-xs text-[#525B58]">
-                  <span>Observation window</span>
-                  <span className="font-mono font-semibold text-[#1C2120]">
-                    {remainingSeconds !== null ? formatCountdown(remainingSeconds) : '--:--'}
-                  </span>
-                </div>
-                <div className="w-full h-1.5 bg-[#E5E0D5] rounded-full overflow-hidden">
-                  <div
-                    className="h-full bg-[#065F46]"
-                    style={{
-                      width: Math.max(0, Math.min(100, 100 - (remainingSeconds ?? 0) / OBSERVATION_WINDOW_SECONDS * 100)) + '%',
-                    }}
-                  />
-                </div>
-              </div>
+                  {qr && (
+                    <div className="flex flex-col items-center gap-2">
+                      <img src={qr} alt="Scan to pay via UPI" className="w-36 h-36 rounded-xl bg-white shadow-sm" />
+                      <p className="text-xs font-bold text-[#065F46]">Scan & Pay</p>
+                    </div>
+                  )}
 
-              <div className="text-xs text-[#525B58]">
-                DAACE: <span className="font-mono font-semibold text-[#1C2120]">{daace.public_identity}</span>
-              </div>
-              <div className="text-xs text-[#525B58]">Waiting for genuine bank credit on the allocated receiving account.</div>
+                  <div className="bg-[#ECFDF5] border border-[#A7F3D0]/50 rounded-2xl p-4 text-left">
+                    <p className="text-[10px] uppercase tracking-widest text-[#065F46] font-bold mb-2">Manual UPI Payment</p>
+                    <p className="text-xs text-[#1C2120] leading-relaxed">
+                      Open any UPI app (Google Pay, PhonePe, Paytm, etc.), pay to:
+                    </p>
+                    <div className="mt-2 flex items-center gap-2 bg-white p-2 rounded-xl border border-[#E5E0D5]">
+                      <span className="text-xs font-mono text-[#1C2120] break-all">{daace.receiving_vpa}</span>
+                      <button
+                        type="button"
+                        onClick={handleCopyUpi}
+                        disabled={copied}
+                        className="text-[10px] font-bold text-[#065F46] hover:text-[#08785C] disabled:opacity-50"
+                      >
+                        {copied ? 'Copied' : 'Copy'}
+                      </button>
+                    </div>
+                    <p className="mt-2 text-[10px] text-[#525B58]">
+                      Pay exactly {formatINR(daace.amount_paise)} to complete this session.
+                    </p>
+                  </div>
+
+                  <div className="space-y-1">
+                    <div className="flex justify-between text-xs text-[#525B58]">
+                      <span>Observation window</span>
+                      <span className="font-mono font-semibold text-[#1C2120]">
+                        {remainingSeconds !== null ? formatCountdown(remainingSeconds) : '--:--'}
+                      </span>
+                    </div>
+                    <div className="w-full h-1.5 bg-[#E5E0D5] rounded-full overflow-hidden">
+                      <div
+                        className="h-full bg-[#065F46]"
+                        style={{
+                          width: Math.max(0, Math.min(100, 100 - (remainingSeconds ?? 0) / OBSERVATION_WINDOW_SECONDS * 100)) + '%',
+                        }}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="text-xs text-[#525B58]">
+                    DAACE: <span className="font-mono font-semibold text-[#1C2120]">{daace.public_identity}</span>
+                  </div>
+                  <div className="text-xs text-[#525B58]">Waiting for genuine bank credit on the allocated receiving account.</div>
+                </>
+              )}
+
+              {windowExpired && (
+                <div className="text-center py-4">
+                  <p className="text-xs font-bold text-[#B45309]">Observation window expired</p>
+                  <p className="text-[10px] text-[#525B58]">Payable instructions are no longer available. Start a new checkout to pay again.</p>
+                  <button
+                    type="button"
+                    onClick={() => navigate('/agenticcheckouttest')}
+                    className="mt-3 w-full py-2.5 rounded-xl bg-[#065F46] text-white text-xs font-bold"
+                  >
+                    Start a New Checkout
+                  </button>
+                </div>
+              )}
             </motion.div>
           )}
 
@@ -543,18 +649,23 @@ export const Checkout: React.FC = () => {
                 {error || 'This payment session is no longer active.'}
               </p>
               {!daaceId ? (
-                <div className="space-y-2">
-                  <p className="text-xs font-semibold text-[#525B58]">Select a test payment amount</p>
-                  <div className="grid grid-cols-3 gap-2">
-                    {TEST_AMOUNTS.map(amount => (
-                      <button key={amount} type="button" disabled={startingTest}
-                        onClick={() => startTest(amount)}
-                        className="py-3 rounded-xl border border-[#A7F3D0] bg-white text-[#065F46] text-sm font-bold hover:bg-[#ECFDF5] disabled:opacity-60">
-                        {formatINR(amount * 100)}
-                      </button>
-                    ))}
-                  </div>
-                  {startingTest && <p className="text-xs text-[#525B58]" role="status">Opening checkout…</p>}
+                <div className="space-y-2 mt-4">
+                  <input
+                    type="text"
+                    value={amountInput}
+                    onChange={(e) => setAmountInput(e.target.value.replace(/[^0-9.]/g, ''))}
+                    placeholder="Amount in ₹"
+                    className="w-full max-w-xs px-4 py-3 rounded-xl text-center text-lg font-bold text-[#1C2120] bg-white border border-[#A7F3D0] focus:ring-2 focus:ring-[#065F46] outline-none"
+                  />
+                  {amountError && <p className="text-xs text-[#B45309]">{amountError}</p>}
+                  <button
+                    type="button"
+                    disabled={startingTest || !!amountError || !amountInput.trim()}
+                    onClick={startTest}
+                    className="w-full py-3 rounded-2xl bg-[#065F46] text-white text-xs font-bold"
+                  >
+                    Pay Now
+                  </button>
                 </div>
               ) : (
                 <button type="button" onClick={() => navigate('/agenticcheckouttest')}

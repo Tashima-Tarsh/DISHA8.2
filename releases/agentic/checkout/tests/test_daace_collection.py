@@ -71,7 +71,7 @@ def _complete_collection(engine, m_id, acc_id, amount_paise, base_ts, event_id, 
         conn.execute(
             daace_instances.update().where(daace_instances.c.id == d["id"]).values(
                 created_at=base_ts, first_copy_at=base_ts,
-                observation_window_ends_at=base_ts + 120,
+                observation_window_ends_at=base_ts + 60,
                 updated_at=base_ts,
             )
         )
@@ -163,7 +163,7 @@ def test_daace_signal_starts_observation(daace_setup, monkeypatch):
         inst = agentic_daace.get_daace(conn, d["id"])
         assert inst["state"] == "COPIED"
         assert inst["first_copy_at"] is not None
-        assert inst["observation_window_ends_at"] == inst["first_copy_at"] + 120
+        assert inst["observation_window_ends_at"] == inst["first_copy_at"] + 60
     assert sig["event"] == "copy_successful"
 
     # Repeated copy does not restart the timer.
@@ -193,7 +193,7 @@ def test_daace_deterministic_match_and_certify(daace_setup, monkeypatch):
             conn, daace_id=d["id"], event="copy_successful",
         )
         agentic_daace.start_observation(conn, d["id"])
-        conn.execute(daace_instances.update().where(daace_instances.c.id==d["id"]).values(created_at=copy_time,first_copy_at=copy_time,observation_window_ends_at=copy_time+120))
+        conn.execute(daace_instances.update().where(daace_instances.c.id==d["id"]).values(created_at=copy_time,first_copy_at=copy_time,observation_window_ends_at=copy_time+60))
         agentic_daace.ingest_bank_evidence(
             conn, event_id="e" * 64, account_id=acc_id, amount_paise=50000,
             currency="INR", rrn="123456789012",

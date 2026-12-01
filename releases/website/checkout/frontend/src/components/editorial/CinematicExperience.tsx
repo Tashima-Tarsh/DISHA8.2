@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react'
-import { ArrowRight, ChevronRight, ShieldCheck, Zap, Lock, Landmark, Sparkles } from 'lucide-react'
+import { ArrowRight, ChevronRight, ShieldCheck, Zap, Lock, Landmark } from 'lucide-react'
 
 // Authentic Himalayan Visual Assets (Second and Third Images uploaded by user)
 import himalayaSunrise from '../../assets/disha-himalaya-sunrise.jpg'
@@ -107,8 +107,7 @@ export const CinematicExperience: React.FC = () => {
               className="inline-flex items-center gap-2.5 px-7 py-4 rounded-xl text-sm font-bold tracking-wide text-white bg-gradient-to-r from-[#08785C] via-[#047857] to-[#065440] hover:from-[#065440] hover:to-[#03523B] shadow-xl shadow-[#08785C]/40 border border-[#34D399]/40 transition-all group ring-2 ring-emerald-400/25"
             >
               <span className="w-2.5 h-2.5 rounded-full bg-emerald-300 animate-ping" />
-              <span>Try Live ₹1 Checkout</span>
-              <Sparkles className="w-4 h-4 text-emerald-300 group-hover:rotate-12 transition-transform" />
+              <span>Pay Now</span>
             </a>
 
             <a

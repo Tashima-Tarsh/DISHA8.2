@@ -1,6 +1,8 @@
 import React, { useState, useEffect } from 'react'
 import { useParams } from 'react-router-dom'
 import { API_ORIGIN } from '../lib/api'
+import { formatINR, formatDateTimeIN } from '../lib/format'
+import { jsPDF } from 'jspdf'
 
 export const Receipt: React.FC = () => {
   const { orderId: routeOrderId } = useParams<{orderId: string}>()
@@ -49,6 +51,9 @@ export const Receipt: React.FC = () => {
     )
   }
 
+  const certificateId = session.certificate_id || session.daace_id || ''
+  const signatureStatus = session.signature_status || 'Pending'
+
   return (
     <section className="prism-glass-strong" style={{"padding":"4rem 1rem","maxWidth":"900px","margin":"2rem auto"}}>
       <div className="receipt-paper" style={{"background":"linear-gradient(135deg,#fffef5 0%,#fdf8f0 100%)","border":"1px solid #dcd7ca","borderRadius":"24px","padding":"40px","boxShadow":"0 20px 60px rgba(0,0,0,0.1)","position":"relative"}}>
@@ -57,7 +62,7 @@ export const Receipt: React.FC = () => {
             <div style={{"width":"40px","height":"40px","borderRadius":"10px","background":"var(--gradient-emerald)","display":"flex","alignItems":"center","justifyContent":"center","color":"#fff","fontWeight":"800","fontSize":"0.85rem"}}>D</div>
             <div>
               <div style={{"fontWeight":"800","color":"var(--disha-ink)","fontSize":"1.1rem"}}>DISHA 8.2</div>
-              <div style={{"fontSize":"0.8125rem","color":"var(--prism-text-secondary)"}}>{session.pilot ? "Payment observation" : "Transaction Receipt"}</div>
+              <div style={{"fontSize":"0.8125rem","color":"var(--prism-text-secondary)"}}>Payment Receipt</div>
             </div>
           </div>
           <div className="receipt-meta-top" style={{"display":"flex","gap":"24px"}}>
@@ -66,11 +71,11 @@ export const Receipt: React.FC = () => {
               <div className="meta-value" style={{"fontSize":"0.875rem","color":"var(--disha-ink)","fontFamily":"monospace","fontWeight":"700"}}>INV-{session.id?.slice(-8).toUpperCase() || '——'}</div>
             </div>
             <div style={{"textAlign":"right"}}>
-              <div className="meta-small" style={{"fontSize":"0.75rem","color":"var(--disha-muted)"}}>Order ID</div>
-              <div className="meta-value" style={{"fontSize":"0.875rem","color":"var(--disha-ink)","fontFamily":"monospace","fontWeight":"700"}}>{session.id || '—'}</div>
+              <div className="meta-small" style={{"fontSize":"0.75rem","color":"var(--disha-muted)"}}>Transaction Ref</div>
+              <div className="meta-value" style={{"fontSize":"0.875rem","color":"var(--disha-ink)","fontFamily":"monospace","fontWeight":"700","wordBreak":"break-all"}}>{session.payment_reference || session.id || '—'}</div>
             </div>
             <div style={{"textAlign":"right"}}>
-              <div className="meta-small" style={{"fontSize":"0.75rem","color":"var(--disha-muted)"}}>Date</div>
+              <div className="meta-small" style={{"fontSize":"0.75rem","color":"var(--disha-muted)"}}>Date (IST)</div>
               <div className="meta-value" style={{"fontSize":"0.875rem","color":"var(--disha-ink)","fontFamily":"monospace","fontWeight":"700"}}>{new Date((session.created || 0)*1000).toLocaleDateString('en-IN')} {new Date((session.created || 0)*1000).toLocaleTimeString('en-IN')}</div>
             </div>
           </div>
@@ -85,28 +90,24 @@ export const Receipt: React.FC = () => {
 
         <div className="receipt-details">
           <div className="detail-row" style={{"display":"flex","justifyContent":"space-between","padding":"0.75rem 0","borderBottom":"1px solid rgba(25,61,48,0.06)"}}>
-            <div className="detail-label" style={{"color":"var(--disha-muted)","fontSize":"0.875rem"}}>Order status</div>
-            <div className="detail-value" style={{"fontWeight":"700","color":"var(--disha-ink)"}}><span className="badge badge-success">{session.pilot ? "Confirmation pending" : "Verified"}</span></div>
+            <div className="detail-label" style={{"color":"var(--disha-muted)","fontSize":"0.875rem"}}>Transaction status</div>
+            <div className="detail-value" style={{"fontWeight":"700","color":"var(--disha-ink)"}}><span className="badge badge-success">{session.financially_verified ? "Payment Successful" : "Confirmation pending"}</span></div>
           </div>
           <div className="detail-row" style={{"display":"flex","justifyContent":"space-between","padding":"0.75rem 0","borderBottom":"1px solid rgba(25,61,48,0.06)"}}>
-            <div className="detail-label" style={{"color":"var(--disha-muted)","fontSize":"0.875rem"}}>Transaction mode</div>
-            <div className="detail-value" style={{"fontWeight":"700","color":"var(--disha-ink)"}}>{session.mode || '—'}</div>
-          </div>
-          <div className="detail-row" style={{"display":"flex","justifyContent":"space-between","padding":"0.75rem 0","borderBottom":"1px solid rgba(25,61,48,0.06)"}}>
-            <div className="detail-label" style={{"color":"var(--disha-muted)","fontSize":"0.875rem"}}>Transaction reference (UTR)</div>
-            <div className="detail-value" style={{"fontWeight":"700","color":"var(--disha-ink)","fontFamily":"monospace"}}>{session.utr || 'Unavailable'}</div>
+            <div className="detail-label" style={{"color":"var(--disha-muted)","fontSize":"0.875rem"}}>Payment method</div>
+            <div className="detail-value" style={{"fontWeight":"700","color":"var(--disha-ink)"}}>UPI</div>
           </div>
           <div className="detail-row" style={{"display":"flex","justifyContent":"space-between","padding":"0.75rem 0","borderBottom":"1px solid rgba(25,61,48,0.06)"}}>
             <div className="detail-label" style={{"color":"var(--disha-muted)","fontSize":"0.875rem"}}>Bank reference (RRN)</div>
-            <div className="detail-value" style={{"fontWeight":"700","color":"var(--disha-ink)","fontFamily":"monospace"}}>{session.rrn || 'Unavailable'}</div>
+            <div className="detail-value" style={{"fontWeight":"700","color":"var(--disha-ink)","fontFamily":"monospace","wordBreak":"break-all"}}>{session.rrn || 'Unavailable'}</div>
           </div>
           <div className="detail-row" style={{"display":"flex","justifyContent":"space-between","padding":"0.75rem 0","borderBottom":"1px solid rgba(25,61,48,0.06)"}}>
-            <div className="detail-label" style={{"color":"var(--disha-muted)","fontSize":"0.875rem"}}>Unique payment reference</div>
-            <div className="detail-value" style={{"fontWeight":"700","color":"var(--disha-ink)","fontFamily":"monospace"}}>{session.id || '—'}</div>
+            <div className="detail-label" style={{"color":"var(--disha-muted)","fontSize":"0.875rem"}}>DAACE certificate</div>
+            <div className="detail-value" style={{"fontWeight":"700","color":"var(--disha-ink)","fontFamily":"monospace","wordBreak":"break-all","fontSize":"0.75rem"}}>{certificateId || 'Unavailable'}</div>
           </div>
           <div className="detail-row" style={{"display":"flex","justifyContent":"space-between","padding":"0.75rem 0"}}>
-            <div className="detail-label" style={{"color":"var(--disha-muted)","fontSize":"0.875rem"}}>{session.pilot ? "Observation time" : "Verification time"}</div>
-            <div className="detail-value" style={{"fontWeight":"700","color":"var(--disha-emerald-500)","fontFamily":"monospace"}}>{new Date((session.created || 0)*1000).toLocaleTimeString('en-IN')}</div>
+            <div className="detail-label" style={{"color":"var(--disha-muted)","fontSize":"0.875rem"}}>Signature status</div>
+            <div className="detail-value" style={{"fontWeight":"700","color": signatureStatus === 'Verified' ? 'var(--disha-emerald-500)' : 'var(--disha-muted)',"fontFamily":"monospace","fontSize":"0.75rem"}}>{signatureStatus}</div>
           </div>
         </div>
 
@@ -114,26 +115,45 @@ export const Receipt: React.FC = () => {
 
         <div className="receipt-footer">
           <div className="footer-text">
-            <div style={{"fontWeight":"700","color":"var(--disha-ink)"}}>{session.pilot ? "Payment confirmation is pending." : "Thank you for your payment."}</div>
+            <div style={{"fontWeight":"700","color":"var(--disha-ink)"}}>{session.financially_verified ? "Payment Successful" : "Payment confirmation is pending."}</div>
+            <div style={{"fontSize":"0.8125rem","color":"var(--disha-muted)","marginTop":"0.5rem"}}>Bank credit verified by DAACE observation. Screenshots and UTR entry are not accepted as debit evidence.</div>
           </div>
-          {!session.pilot && <div className="footer-seal">
+          {session.financially_verified && <div className="footer-seal">
             <div style={{"width":"36px","height":"36px","borderRadius":"50%","background":"#08785C","display":"flex","placeItems":"center","color":"#fff","fontWeight":"800","fontSize":"0.9rem"}}>✓</div>
             <div style={{"fontSize":"0.75rem","color":"var(--disha-emerald-500)","textAlign":"center"}}>VERIFIED</div>
           </div>}
         </div>
 
-        <div className="receipt-actions" style={{"marginTop":"24px","display":"flex","gap":"1rem"}}>
+        <div className="receipt-actions" style={{"marginTop":"24px","display":"flex","gap":"1rem","flexDirection":"column"}}>
           <button className="btn-primary" onClick={() => {
-            const element = document.querySelector('.receipt-paper');
-            if (element) {
-              window.print();
-            }
+            const doc = new jsPDF()
+            doc.setFontSize(20)
+            doc.setTextColor(6, 95, 70)
+            doc.text('DISHA 8.2', 20, 20)
+            doc.setFontSize(12)
+            doc.setTextColor(0, 0, 0)
+            doc.text('Payment Receipt', 20, 35)
+            doc.line(20, 40, 190, 40)
+            doc.setFontSize(10)
+            doc.text('Receipt ID: INV-' + (session.id?.slice(-8).toUpperCase() || '——'), 20, 55)
+            doc.text('Transaction Ref: ' + (session.payment_reference || session.id || '—'), 20, 65)
+            doc.text('Date (IST): ' + new Date((session.created || 0)*1000).toLocaleDateString('en-IN') + ' ' + new Date((session.created || 0)*1000).toLocaleTimeString('en-IN'), 20, 75)
+            doc.line(20, 85, 190, 85)
+            doc.text('Transaction status: ' + (session.financially_verified ? 'Payment Successful' : 'Confirmation pending'), 20, 95)
+            doc.text('Payment method: UPI', 20, 105)
+            doc.text('Amount: ' + formatINR(session.amount_paise || 0), 20, 115)
+            doc.text('Bank reference (RRN): ' + (session.rrn || 'Unavailable'), 20, 125)
+            doc.text('DAACE certificate: ' + (certificateId || 'Unavailable'), 20, 135)
+            doc.text('Signature status: ' + signatureStatus, 20, 145)
+            doc.line(20, 155, 190, 155)
+            doc.text(session.financially_verified ? 'Payment Successful' : 'Payment confirmation is pending.', 20, 165)
+            doc.save('disha8-2-receipt-' + (session.id || 'unknown') + '.pdf')
           }}>Download PDF</button>
           <button className="btn-secondary" onClick={() => {
-            const utr = session.utr;
-            if (!utr) return;
-            navigator.clipboard.writeText(utr).then(() => alert('UTR copied to clipboard'));
-          }} style={{"flex":"1"}}>Copy UTR</button>
+            const utr = session.rrn || session.utr
+            if (!utr) return
+            navigator.clipboard.writeText(utr).then(() => alert('Reference copied to clipboard'))
+          }} style={{"flex":"1"}}>Copy Reference</button>
           <button className="btn-secondary" style={{"flex":"1"}} onClick={() => window.location.href='/'}>New Checkout</button>
         </div>
       </div>
