@@ -16,18 +16,20 @@ from checkout import agentic_daace
 router = APIRouter()
 COOKIE = "__Host-agentic_test_session"
 TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
-LOWER, UPPER = 100, 199
+LOWER, UPPER = 100, 7000000
 MAX_NEW_PER_MINUTE = 5
-TEST_AMOUNTS_MINOR = frozenset({100, 10000, 20000, 40000, 50000, 100000, 150000, 200000})
 
 
 def requested_test_amount(request):
     value = request.query_params.get("amount_minor")
     if value is None:
-        return None
-    if not re.fullmatch(r"[0-9]{1,6}", value) or int(value) not in TEST_AMOUNTS_MINOR:
+        raise HTTPException(422, "Amount is required")
+    if not re.fullmatch(r"[0-9]{1,8}", value):
         raise HTTPException(422, "Unsupported test amount")
-    return int(value)
+    amount = int(value)
+    if amount < LOWER or amount > UPPER:
+        raise HTTPException(422, "Unsupported test amount")
+    return amount
 
 
 def auto_enabled():
@@ -75,7 +77,7 @@ def open_test_checkout(request: Request):
         raise HTTPException(404, "Test checkout disabled")
     if os.getenv("AGENTIC_DAACE_CERTIFICATION_REQUIRED") == "1" and not getattr(request.app.state, "daace_kms_ready", False):
         raise HTTPException(503, "DAACE certificate signing is unavailable")
-    amount = requested_test_amount(request) or 100
+    amount = requested_test_amount(request)
     token = request.cookies.get(COOKIE, "")
     with request.app.state.engine.connect() as conn:
         identity, account = scope(conn)
@@ -103,7 +105,7 @@ def allocate_test(request: Request):
     token = request.cookies.get(COOKIE, "")
     if not TOKEN.fullmatch(token):
         raise HTTPException(403, "Open test checkout first")
-    amount = requested_test_amount(request) or 100
+    amount = requested_test_amount(request)
     with request.app.state.engine.begin() as conn:
         identity, account = scope(conn, lock=True)
         cfg = conn.execute(select(email_test_config).where(email_test_config.c.id==1).with_for_update()).mappings().first()
