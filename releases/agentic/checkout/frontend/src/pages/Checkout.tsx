@@ -446,6 +446,10 @@ export const Checkout: React.FC = () => {
               </div>
 
               {/* Payable instructions while observation window is active */}
+              {remainingSeconds !== null && remainingSeconds <= 0 ? (
+                <p className="text-xs text-[#525B58]">Confirming final payment status. Please do not pay again.</p>
+              ) : (
+                <>
               <div className="mx-auto w-fit p-3 rounded-2xl bg-white shadow-sm border border-[#E5E0D5]">
                 <div className="flex items-center gap-2">
                   <Copy className="w-4 h-4 text-[#525B58]" />
@@ -479,6 +483,8 @@ export const Checkout: React.FC = () => {
                   Pay exactly {formatINR(daace.amount_paise)} to complete this session.
                 </p>
               </div>
+                </>
+              )}
 
               <div className="space-y-1">
                 <div className="flex justify-between text-xs text-[#525B58]">
