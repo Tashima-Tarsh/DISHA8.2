@@ -2,7 +2,7 @@ import QRCode from 'qrcode'
 import React, { useState, useEffect, useCallback, useRef } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import { motion, AnimatePresence } from 'framer-motion'
-import { Check, Copy, ShieldAlert, Lock, Sparkles, RefreshCw } from 'lucide-react'
+import { Check, Copy, X, Lock, Sparkles, RefreshCw } from 'lucide-react'
 
 import { API_ORIGIN } from '../lib/api'
 import { formatINR } from '../lib/format'
@@ -34,7 +34,7 @@ interface DaaceInstance {
 
 const OBSERVATION_WINDOW_SECONDS = 60
 
-type DaaceStage = 'verify' | 'pay' | 'observing' | 'certified' | 'closed' | 'unavailable' | 'expired'
+type DaaceStage = 'verify' | 'pay' | 'observing' | 'certified' | 'closed' | 'rto_failed' | 'unavailable' | 'expired'
 
 function formatCountdown(seconds: number): string {
   const s = Math.max(0, Math.floor(seconds))
@@ -101,6 +101,11 @@ export const Checkout: React.FC = () => {
     if (num > 70000) return { ok: false, error: 'Amount exceeds ₹70,000 daily limit' }
     const paise = Math.round(num * 100)
     return { ok: true, amountPaise: paise }
+  }, [])
+
+  const handleAmountSelect = useCallback((amount: number) => {
+    setAmountInput(amount.toString())
+    setAmountError('')
   }, [])
 
   const startTest = useCallback(async () => {
@@ -177,7 +182,10 @@ export const Checkout: React.FC = () => {
           playSuccessChime()
         }
         clearPoll()
-      } else if (data.terminal || data.state === 'CLOSED' || data.state === 'TIMEOUT' || data.state === 'RECONCILIATION_REQUIRED') {
+      } else if (data.state === 'TIMEOUT') {
+        setStage('rto_failed')
+        clearPoll()
+      } else if (data.terminal || data.state === 'CLOSED' || data.state === 'RECONCILIATION_REQUIRED') {
         setStage('closed')
         clearPoll()
       } else if (data.state === 'OBSERVING' || data.state === 'COPIED' || data.first_copy_at) {
@@ -198,7 +206,7 @@ export const Checkout: React.FC = () => {
   }, [fetchDaace])
 
   useEffect(() => {
-    if (stage === 'certified' || stage === 'closed' || stage === 'unavailable' || stage === 'expired' || loading) return
+    if (stage === 'certified' || stage === 'closed' || stage === 'rto_failed' || stage === 'unavailable' || stage === 'expired' || loading) return
     clearPoll()
     pollRef.current = setInterval(fetchDaace, 3000)
     return () => clearPoll()
@@ -238,8 +246,6 @@ export const Checkout: React.FC = () => {
     if (!daace?.observation_window_ends_at) return null
     return daace.observation_window_ends_at - Math.floor(clock / 1000)
   })()
-
-  const windowExpired = remainingSeconds !== null && remainingSeconds <= 0
 
   return (
     <div
@@ -306,6 +312,19 @@ export const Checkout: React.FC = () => {
                       Minimum ₹1 · Maximum ₹70,000
                     </p>
                   </div>
+                  <div className="grid grid-cols-2 gap-2 mt-3 w-full max-w-xs">
+                    {[500, 1000, 1500, 2000].map((amt) => (
+                      <button
+                        key={amt}
+                        type="button"
+                        disabled={startingTest}
+                        onClick={() => handleAmountSelect(amt)}
+                        className="py-2 rounded-xl border border-[#A7F3D0] bg-white text-[#065F46] text-xs font-bold hover:bg-[#ECFDF5] disabled:opacity-60 transition-all"
+                      >
+                        ₹{amt}
+                      </button>
+                    ))}
+                  </div>
                   <button
                     type="button"
                     disabled={startingTest || !!amountError || !amountInput.trim()}
@@ -355,12 +374,8 @@ export const Checkout: React.FC = () => {
             >
               <div className="flex items-center justify-between pb-2 border-b border-[#E5E0D5]">
                 <div className="flex items-center gap-1.5 text-xs font-bold text-[#065F46]">
-                  <span className="w-2 h-2 rounded-full bg-[#10B981] animate-ping" />
                   DISHA 8.2 Live Collection
                 </div>
-                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#ECFDF5] text-[#065F46] border border-[#A7F3D0]">
-                  DAACE Collection
-                </span>
               </div>
 
               <div
@@ -421,9 +436,6 @@ export const Checkout: React.FC = () => {
                 <div className="flex items-center gap-1.5 text-xs font-bold text-[#065F46]">
                   DISHA 8.2 Live Collection
                 </div>
-                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#ECFDF5] text-[#065F46] border border-[#A7F3D0]">
-                  Observing Payment
-                </span>
               </div>
 
               <div
@@ -433,81 +445,93 @@ export const Checkout: React.FC = () => {
                 {formatINR(daace.amount_paise)}
               </div>
 
-              {/* Payable instructions only while observation window is active */}
-              {!windowExpired && (
+              {/* Payable instructions while observation window is active */}
+              {remainingSeconds !== null && remainingSeconds <= 0 ? (
+                <p className="text-xs text-[#525B58]">Confirming final payment status. Please do not pay again.</p>
+              ) : (
                 <>
-                  <div className="mx-auto w-fit p-3 rounded-2xl bg-white shadow-sm border border-[#E5E0D5]">
-                    <div className="flex items-center gap-2">
-                      <Copy className="w-4 h-4 text-[#525B58]" />
-                      <span className="text-xs font-mono text-[#1C2120] break-all">{daace.receiving_vpa}</span>
-                    </div>
-                  </div>
+              <div className="mx-auto w-fit p-3 rounded-2xl bg-white shadow-sm border border-[#E5E0D5]">
+                <div className="flex items-center gap-2">
+                  <Copy className="w-4 h-4 text-[#525B58]" />
+                  <span className="text-xs font-mono text-[#1C2120] break-all">{daace.receiving_vpa}</span>
+                </div>
+              </div>
 
-                  {qr && (
-                    <div className="flex flex-col items-center gap-2">
-                      <img src={qr} alt="Scan to pay via UPI" className="w-36 h-36 rounded-xl bg-white shadow-sm" />
-                      <p className="text-xs font-bold text-[#065F46]">Scan & Pay</p>
-                    </div>
-                  )}
+              {qr && (
+                <div className="flex flex-col items-center gap-2">
+                  <img src={qr} alt="Scan to pay via UPI" className="w-36 h-36 rounded-xl bg-white shadow-sm" />
+                  <p className="text-xs font-bold text-[#065F46]">Scan & Pay</p>
+                </div>
+              )}
 
-                  <div className="bg-[#ECFDF5] border border-[#A7F3D0]/50 rounded-2xl p-4 text-left">
-                    <p className="text-[10px] uppercase tracking-widest text-[#065F46] font-bold mb-2">Manual UPI Payment</p>
-                    <p className="text-xs text-[#1C2120] leading-relaxed">
-                      Open any UPI app (Google Pay, PhonePe, Paytm, etc.), pay to:
-                    </p>
-                    <div className="mt-2 flex items-center gap-2 bg-white p-2 rounded-xl border border-[#E5E0D5]">
-                      <span className="text-xs font-mono text-[#1C2120] break-all">{daace.receiving_vpa}</span>
-                      <button
-                        type="button"
-                        onClick={handleCopyUpi}
-                        disabled={copied}
-                        className="text-[10px] font-bold text-[#065F46] hover:text-[#08785C] disabled:opacity-50"
-                      >
-                        {copied ? 'Copied' : 'Copy'}
-                      </button>
-                    </div>
-                    <p className="mt-2 text-[10px] text-[#525B58]">
-                      Pay exactly {formatINR(daace.amount_paise)} to complete this session.
-                    </p>
-                  </div>
-
-                  <div className="space-y-1">
-                    <div className="flex justify-between text-xs text-[#525B58]">
-                      <span>Observation window</span>
-                      <span className="font-mono font-semibold text-[#1C2120]">
-                        {remainingSeconds !== null ? formatCountdown(remainingSeconds) : '--:--'}
-                      </span>
-                    </div>
-                    <div className="w-full h-1.5 bg-[#E5E0D5] rounded-full overflow-hidden">
-                      <div
-                        className="h-full bg-[#065F46]"
-                        style={{
-                          width: Math.max(0, Math.min(100, 100 - (remainingSeconds ?? 0) / OBSERVATION_WINDOW_SECONDS * 100)) + '%',
-                        }}
-                      />
-                    </div>
-                  </div>
-
-                  <div className="text-xs text-[#525B58]">
-                    DAACE: <span className="font-mono font-semibold text-[#1C2120]">{daace.public_identity}</span>
-                  </div>
-                  <div className="text-xs text-[#525B58]">Waiting for genuine bank credit on the allocated receiving account.</div>
+              <div className="bg-[#ECFDF5] border border-[#A7F3D0]/50 rounded-2xl p-4 text-left">
+                <p className="text-xs text-[#1C2120] leading-relaxed">
+                  Open any UPI app (Google Pay, PhonePe, Paytm, etc.), pay to:
+                </p>
+                <div className="mt-2 flex items-center gap-2 bg-white p-2 rounded-xl border border-[#E5E0D5]">
+                  <span className="text-xs font-mono text-[#1C2120] break-all">{daace.receiving_vpa}</span>
+                  <button
+                    type="button"
+                    onClick={handleCopyUpi}
+                    disabled={copied}
+                    className="text-[10px] font-bold text-[#065F46] hover:text-[#08785C] disabled:opacity-50"
+                  >
+                    {copied ? 'Copied' : 'Copy'}
+                  </button>
+                </div>
+                <p className="mt-2 text-[10px] text-[#525B58]">
+                  Pay exactly {formatINR(daace.amount_paise)} to complete this session.
+                </p>
+              </div>
                 </>
               )}
 
-              {windowExpired && (
-                <div className="text-center py-4">
-                  <p className="text-xs font-bold text-[#B45309]">Observation window expired</p>
-                  <p className="text-[10px] text-[#525B58]">Payable instructions are no longer available. Start a new checkout to pay again.</p>
-                  <button
-                    type="button"
-                    onClick={() => navigate('/checkout')}
-                    className="mt-3 w-full py-2.5 rounded-xl bg-[#065F46] text-white text-xs font-bold"
-                  >
-                    Start a New Checkout
-                  </button>
+              <div className="space-y-1">
+                <div className="flex justify-between text-xs text-[#525B58]">
+                  <span>Observation window</span>
+                  <span className="font-mono font-semibold text-[#1C2120]">
+                    {remainingSeconds !== null ? formatCountdown(remainingSeconds) : '--:--'}
+                  </span>
                 </div>
-              )}
+                <div className="w-full h-1.5 bg-[#E5E0D5] rounded-full overflow-hidden">
+                  <div
+                    className="h-full bg-[#065F46]"
+                    style={{
+                      width: Math.max(0, Math.min(100, 100 - (remainingSeconds ?? 0) / OBSERVATION_WINDOW_SECONDS * 100)) + '%',
+                    }}
+                  />
+                </div>
+              </div>
+
+              <div className="text-xs text-[#525B58]">
+                DAACE: <span className="font-mono font-semibold text-[#1C2120]">{daace.public_identity}</span>
+              </div>
+              <div className="text-xs text-[#525B58]">Waiting for genuine bank credit on the allocated receiving account.</div>
+            </motion.div>
+          )}
+
+          {/* STAGE 3B: RTO FAILURE - Payment Failed, Request Timeout */}
+          {!loading && stage === 'rto_failed' && (
+            <motion.div
+              key="stage-rto-failed"
+              initial={{ opacity: 0, y: 15 }}
+              animate={{ opacity: 1, y: 0 }}
+              className="rounded-3xl bg-[#FAF8F4]/94 backdrop-blur-xl p-7 text-center shadow-xl space-y-3"
+            >
+              <div className="w-12 h-12 mx-auto rounded-full bg-rose-100 text-rose-600 flex items-center justify-center">
+                <X className="w-6 h-6" stroke-width="2.5" />
+              </div>
+              <h2 className="text-lg font-bold text-[#1C2120]">Payment Failed.</h2>
+              <p className="text-xs text-[#525B58] leading-relaxed">
+                Request Timeout (RTO). Payment could not be confirmed within 60 seconds.
+              </p>
+              <button
+                type="button"
+                onClick={() => navigate('/')}
+                className="w-full py-3 rounded-xl bg-[#065F46] text-white text-xs font-bold"
+              >
+                Return to Site
+              </button>
             </motion.div>
           )}
 
@@ -605,7 +629,7 @@ export const Checkout: React.FC = () => {
             </motion.div>
           )}
 
-          {/* STAGE 5: CLOSED / TIMEOUT */}
+          {/* STAGE 5: CLOSED / TIMEOUT (non-timeout closures only) */}
           {!loading && stage === 'closed' && daace && (
             <motion.div
               key="stage-closed"
@@ -617,7 +641,7 @@ export const Checkout: React.FC = () => {
               <RefreshCw className="w-9 h-9 text-[#B45309] mx-auto" />
               <h2 className="text-lg font-extrabold text-[#1C2120]">Collection Closed</h2>
               <p className="text-xs text-[#525B58]">
-                {daace.state === 'TIMEOUT' ? 'Observation window elapsed without authenticated bank credit.'
+                {daace.state === 'RECONCILIATION_REQUIRED' ? 'This DAACE collection session requires reconciliation.'
                   : 'This DAACE collection session has closed.'}
               </p>
               <div className="text-xs text-[#525B58]">
@@ -642,7 +666,7 @@ export const Checkout: React.FC = () => {
               className="rounded-3xl bg-[#FAF8F4]/94 backdrop-blur-xl p-7 text-center shadow-xl space-y-3"
             >
               <div className="w-12 h-12 mx-auto rounded-full bg-rose-100 text-rose-600 flex items-center justify-center">
-                <ShieldAlert className="w-6 h-6" />
+                <X className="w-6 h-6" stroke-width="2.5" />
               </div>
               <h2 className="text-lg font-bold text-[#1C2120]">{stage === 'expired' ? 'Session Expired' : 'Checkout Unavailable'}</h2>
               <p className="text-xs text-[#525B58] leading-relaxed">
