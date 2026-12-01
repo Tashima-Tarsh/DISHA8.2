@@ -322,7 +322,7 @@ def record_signal(
 ) -> dict:
     """Idempotent browser journey signal ingestion (Formula: server timestamps authoritative).
 
-    The first copy_successful starts the 120-second observation window.
+    The first checkout_opened or copy_successful starts the observation window.
     Repeated copies do not create another DAACE or restart the timer.
     """
     instance = get_daace(conn, daace_id)
@@ -331,7 +331,7 @@ def record_signal(
     _lock_account(conn, instance["account_id"])
     instance = get_daace(conn, daace_id)
     now_ts = now()
-    if event == "copy_successful" and (instance["terminal"] or (instance["first_copy_at"] is None and now_ts >= instance["created_at"] + DAACE_OBSERVATION_WINDOW_SECONDS)):
+    if event in {"checkout_opened", "copy_successful"} and (instance["terminal"] or (instance["first_copy_at"] is None and now_ts >= instance["created_at"] + DAACE_OBSERVATION_WINDOW_SECONDS)):
         raise InvalidTransition("Collection session expired")
     signal_id = "sig_" + secrets.token_hex(22)
     conn.execute(
@@ -345,26 +345,20 @@ def record_signal(
         )
     )
 
-    # First successful copy starts the observation window (idempotent).
-    if event == "copy_successful" and instance["state"] in {"RESERVED", "DISPATCHED", "COPIED"}:
-        existing_copy = conn.execute(
-            select(func.count()).select_from(daace_signals).where(
-                daace_signals.c.daace_id == daace_id,
-                daace_signals.c.event == "copy_successful",
-            )
-        ).scalar()
-        if int(existing_copy or 0) == 1:
+    # Start once, using the existing persisted observation anchor.
+    if event in {"checkout_opened", "copy_successful"} and instance["state"] in {"RESERVED", "DISPATCHED", "COPIED"}:
+        if instance["first_copy_at"] is None:
             conn.execute(
                 daace_instances.update()
                 .where(daace_instances.c.id == daace_id)
                 .values(
-                    state="COPIED",
+                    state="OBSERVING" if event == "checkout_opened" else "COPIED",
                     first_copy_at=now_ts,
                     observation_window_ends_at=now_ts + DAACE_OBSERVATION_WINDOW_SECONDS,
                     updated_at=now_ts,
                 )
             )
-            instance = dict(instance, state="COPIED",
+            instance = dict(instance, state="OBSERVING" if event == "checkout_opened" else "COPIED",
                             first_copy_at=now_ts,
                             observation_window_ends_at=now_ts + DAACE_OBSERVATION_WINDOW_SECONDS)
 
