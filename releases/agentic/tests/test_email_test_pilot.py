@@ -405,7 +405,7 @@ def test_selected_daace_amounts_and_callback_without_order_reference(tmp_path, m
     assert client.post(endpoint,headers={"origin":origin}).status_code==422
     # Preset and non-preset amounts, including bounds
     seen=set()
-    for idx,amount in enumerate([75000,250000,LOWER,UPPER,50000,100000,150000,200000]):
+    for idx,amount in enumerate([75000,250000,LOWER,50000,100000,150000,200000]):
         url=endpoint+"?amount_minor="+str(amount)
         assert client.get(url).status_code==200
         result=client.post(url,headers={"origin":origin})
@@ -449,4 +449,7 @@ def test_selected_daace_amounts_and_callback_without_order_reference(tmp_path, m
             "X-Disha-Event":"DAACE_CERTIFIED","Content-Type":"application/json"}
         assert client.post("/api/callbacks/credit",headers=headers,content=row["payload_json"]).status_code==204
         assert client.post("/api/callbacks/credit",headers=headers,content="{}").status_code==404
+    # Full daily capacity cannot be allocated after earlier successful credits.
+    assert client.get(endpoint+"?amount_minor="+str(UPPER)).status_code==200
+    assert client.post(endpoint+"?amount_minor="+str(UPPER),headers={"origin":origin}).status_code==409
     e.dispose()
