@@ -1,24 +1,32 @@
 # Production and CI
 
-One permanent source repository: DISHA8.2. One persistent deployment environment: AWS production (Sydney).
+DISHA8.2 is the canonical source repository. AWS production is the persistent deployment environment; isolated CI runners provide build and test validation.
 
 ```mermaid
 flowchart LR
-    A["Main branch"] --> B["Required CI"]
-    B --> C["Tested images and website build"]
-    C --> D["Controlled AWS release"]
-    D --> E["Runtime and health verification"]
-    E --> F["Release record"]
-    classDef green fill:#ccfbf1,stroke:#0d9488,color:#134e4a
-    class A,B,C,D,E,F green
+    A[Reviewed change] --> B[Required CI]
+    B --> C{All checks pass?}
+    C -->|No| D[Repair and retest]
+    D --> B
+    C -->|Yes| E[Eligible release on main]
+    E --> F[Deploy tested artifacts]
+    F --> G[Runtime validation]
+    G --> H{Healthy?}
+    H -->|Yes| I[Release record]
+    H -->|No| J[Incident and rollback assessment]
 ```
 
-Preserve known-good release identities and backups. Required checks must pass before publishing. Runtime and website health must be verified independently; record actual results, including rollback outcomes when needed. Build validation and cloud-runtime validation are separate activities. Operational details belong in the canonical repository runbook.
+## Release acceptance
 
-### Website publishing permissions
+| Gate | Evidence required |
+| --- | --- |
+| Source | Reviewed change and immutable revision |
+| Build | Required backend, frontend and applicable integration checks |
+| Deployment | Tested artifact identity and stable service rollout |
+| Experience | Public route and checkout smoke tests |
+| Collection | Authorized live transaction evidence, RRN, certificate and callback checks where applicable |
+| Recovery | Known-good release and documented recovery procedure |
 
-The GitHub main release role needs `s3:GetObject`, `s3:PutObject`, and
-`s3:DeleteObject` on each exact index key in `ops/release-production.sh`.
-Deletion is used for rollback only when the index was absent before the release.
-When adding a published route, update the exact-key role policy alongside the
-release change. The hashed asset prefixes retain their separate upload grant.
+Passing CI is not proof of live collection success. Deployment health, signing readiness, observer connectivity and merchant callback acknowledgement must be assessed separately. Documentation-only changes do not request application deployment.
+
+Private operational runbooks, access policies, resource identifiers and credentials are excluded from this public guide.

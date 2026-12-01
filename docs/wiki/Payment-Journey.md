@@ -1,68 +1,52 @@
-# End-to-end payment journey
+# Payment journey
 
-The design separates money movement from observation and reconciliation.
+The customer pays the receiving account through UPI. DISHA manages the collection record and observes supporting evidence without taking custody of funds.
 
 ```mermaid
-%%{init: {"theme":"base","themeVariables":{"fontFamily":"Arial, sans-serif","fontSize":"13px","lineColor":"#64748b","primaryTextColor":"#172033"}}}%%
-flowchart TD
-    subgraph EXPERIENCE["01 · Customer & merchant experience"]
-        direction LR
-        M["Merchant creates an order"]
-        C["Customer opens checkout"]
-        Q["UPI ID · QR · Payment link"]
-        M --> C --> Q
+sequenceDiagram
+    actor M as Merchant
+    actor C as Customer
+    participant W as Checkout
+    participant D as DAACE
+    participant B as UPI and banks
+    participant E as Email observer
+    participant K as Signing service
+    M->>D: Create collection
+    C->>W: Open checkout
+    W->>D: Activate observation
+    W-->>C: QR and payment instructions
+    C->>B: Authorize UPI transfer
+    B-->>E: Receiving-side alert, when available
+    E->>D: Validated credit observation
+    alt Eligible matching evidence
+        D->>K: Sign evidence certificate
+        alt Signing succeeds
+            K-->>D: Signature
+            D-->>W: Certified collection status
+            D-->>M: Merchant notification when configured
+        else Signing fails
+            D-->>W: Certification unavailable
+        end
+    else Missing or unmatched evidence
+        D-->>W: Unconfirmed or expired status
     end
-
-    subgraph MONEY["02 · Direct movement of money"]
-        direction LR
-        U["Customer UPI app"]
-        PB["Payer bank"]
-        R["UPI payment rails"]
-        MB["Merchant bank account"]
-        U --> PB --> R --> MB
-    end
-
-    subgraph OBSERVE["03 · Agentic evidence channels"]
-        direction LR
-        D["Debit observer<br/>Browser return & payer signals"]
-        A["Credit observer<br/>Authorized Android / ReDroid"]
-        E["Email observer<br/>Authorized payment notifications"]
-        F["Order reconciliation<br/>Amount · Reference · Time"]
-    end
-
-    Q --> U
-    U -. "Return to checkout" .-> D
-    MB -. "Payment-related observations" .-> A
-    MB -. "Payment alerts, when available" .-> E
-    M --> F
-    D --> O["Agentic Pay<br/>Coordinated evidence assessment"]
-    A --> O
-    E --> O
-    F --> O
-    O --> N["n8n orchestration<br/>Dispatch & pending acknowledgement"]
-    N --> V{"Evidence decision"}
-    V -->|"Sufficient supporting evidence"| MATCH["Evidence matched"]
-    V -->|"Missing, conflicting or ambiguous"| REVIEW["Pending / Review"]
-    MATCH --> L["Transaction ledger & audit"]
-    REVIEW --> L
-    L --> S["Customer status · Receipt"]
-    L --> B["Merchant & Super Admin dashboards"]
-
-    classDef experience fill:#e0f2fe,stroke:#0284c7,color:#0c4a6e,stroke-width:1.5px
-    classDef money fill:#dcfce7,stroke:#16a34a,color:#14532d,stroke-width:1.5px
-    classDef observer fill:#f3e8ff,stroke:#9333ea,color:#581c87,stroke-width:1.5px
-    classDef agent fill:#0f766e,stroke:#115e59,color:#ffffff,stroke-width:2px
-    classDef outcome fill:#fef3c7,stroke:#d97706,color:#78350f,stroke-width:1.5px
-    classDef result fill:#e0e7ff,stroke:#4f46e5,color:#312e81,stroke-width:1.5px
-    class M,C,Q experience
-    class U,PB,R,MB money
-    class D,A,E,F observer
-    class O,N,V agent
-    class MATCH,REVIEW outcome
-    class L,S,B result
-    style EXPERIENCE fill:#f0f9ff,stroke:#7dd3fc,color:#0c4a6e
-    style MONEY fill:#f0fdf4,stroke:#86efac,color:#14532d
-    style OBSERVE fill:#faf5ff,stroke:#d8b4fe,color:#581c87
+    W-->>C: Status and receipt when available
 ```
 
-A customer initiates payment through their existing UPI application. Agentic Pay correlates transaction-specific supporting observations with the order. Missing, conflicting or ambiguous observations remain pending or require review. A supporting evidence match is not independently verified bank settlement.
+## Customer experience
+
+The checkout displays the amount, UPI QR and payment instructions. DAACE uses a server-enforced 60-second observation window in the current release. The customer may pay using an existing UPI app. The browser polls the backend for the resulting status; it does not certify the payment itself.
+
+## Reconciliation and receipt
+
+Matching considers the receiving account, exact amount, eligible timing, collection ownership and unused RRN. The certificate records the matched evidence and its signature. The receipt presents available transaction fields, including RRN and certificate status, and supports PDF download.
+
+| Scenario | Expected handling |
+| --- | --- |
+| Matching authorized credit and successful signing | Certified evidence record; eligible merchant notification |
+| No eligible credit during the window | Timeout without confirmation |
+| Duplicate or conflicting evidence | No second match; investigate as appropriate |
+| Signing unavailable | Do not claim certification |
+| Callback delivery failure | Delivery remains distinct from the evidence outcome; retry according to delivery policy |
+
+A timeout does not reverse a bank transfer. Late credits may require reconciliation. A collection certificate is not a bank-issued settlement confirmation.

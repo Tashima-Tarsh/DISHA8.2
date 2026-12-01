@@ -1,26 +1,42 @@
-# Agentic Pay
+# Agentic Pay and DAACE
 
-Agentic Pay coordinates order creation, receiving account management, browser observations, receiver observations, workflow dispatch and reconciliation.
+DAACE (DISHA Adaptive Agent Collection Engine) is the transaction-scoped collection component of Agentic Pay. It coordinates receiving-account ownership, observation, matching, certification and closure.
 
-| Channel | Responsibility |
-|---|---|
-| Debit observer | Transaction-scoped browser and payer-return signals |
-| Credit observer | Authorized receiver-side observations |
-| Email observer | Authorized payment-related mailbox observations |
-| Reconciliation | Match amount, account, transaction reference and timing; reject duplicates and ambiguity |
+## Collection lifecycle
 
-The ledger records evidence provenance and outcomes. Pending, expired, conflicting and unmatched transactions must remain distinguishable. Financial verification requires trustworthy evidence under an approved policy; supporting observations alone cannot establish settlement.
+```mermaid
+stateDiagram-v2
+    [*] --> RESERVED
+    RESERVED --> COPIED: Checkout activation
+    COPIED --> OBSERVING: Start observation
+    OBSERVING --> CREDIT_MATCHED: Eligible evidence
+    CREDIT_MATCHED --> CERTIFIED: Managed signature
+    CERTIFIED --> CLOSED: Finalize collection
+    RESERVED --> TIMEOUT: Reservation expires
+    COPIED --> TIMEOUT: Window expires
+    OBSERVING --> TIMEOUT: Window expires
+    CLOSED --> [*]
+    TIMEOUT --> [*]
+```
 
-## Merchant callback delivery
+This diagram shows the principal path rather than every internal transition. Resource release is a separate decision from terminal closure.
 
-A payment observation match can enqueue a merchant notification. Dispatch uses the
-authenticated device's merchant, attempts one due notification per request, and
-sends the original event fields with a stable `Idempotency-Key` across retries.
-Merchants should deduplicate by that key. A notification of a match does not
-assert financial verification.
+## Evidence policy
 
-Operators must approve exact HTTPS destination URLs via
-`AGENTIC_CALLBACK_ALLOWED_URLS` (comma-separated) and configure the corresponding
-merchant callback URL. The delivery client accepts public destinations on port
-443 and does not follow redirects. Existing outbox entries without a persisted
-payload are retained and rejected at dispatch instead of inventing a payload.
+| Control | Purpose |
+| --- | --- |
+| Account and amount | Bind credit to the designated collection |
+| Timing | Require eligible credit within the observation window |
+| RRN | Require a usable, previously unconsumed reference |
+| Ownership | Prevent overlapping collection ownership from creating duplicate attribution |
+| Provenance | Preserve evidence origin and digest; authenticate at ingestion |
+
+Browser interaction is a collection signal, not receiving-side credit proof. Email and enrolled Android channels have distinct validation requirements. The current DAACE matching path uses deterministic checks rather than an AI confidence score.
+
+## Certification and merchant notifications
+
+After matching, managed asymmetric signing produces a certificate over the canonical evidence payload. The certificate represents DISHA's evidence assertion; the current implementation does not mark it as independently financially verified.
+
+Merchant notification uses a persisted event and stable idempotency key where configured. Merchant systems should deduplicate retries and distinguish delivery acknowledgement from collection status. Destination configuration and authentication material are intentionally omitted from public documentation.
+
+See [Payment journey](Payment-Journey.md) and [Observers](Android-and-Email-Observers.md).
