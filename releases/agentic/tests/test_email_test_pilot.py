@@ -402,14 +402,20 @@ def test_selected_daace_amounts_and_callback_without_order_reference(tmp_path, m
     assert client.get(endpoint+"?amount_minor=99").status_code==422
     assert client.get(endpoint+"?amount_minor=7000001").status_code==422
 
-    # Non-preset manual amounts accepted
-    for idx,amount in enumerate([75000,250000,LOWER,UPPER]):
+    assert client.post(endpoint,headers={"origin":origin}).status_code==422
+    # Preset and non-preset amounts, including bounds
+    seen=set()
+    for idx,amount in enumerate([75000,250000,LOWER,UPPER,50000,100000,150000,200000]):
         url=endpoint+"?amount_minor="+str(amount)
         assert client.get(url).status_code==200
         result=client.post(url,headers={"origin":origin})
         assert result.status_code==200,result.text
         path=result.json()["checkout_path"]
         did=path.rsplit("/",1)[-1]
+        assert did not in seen
+        seen.add(did)
+        assert client.post(url,headers={"origin":origin}).json()["checkout_path"]==path
+        assert client.post("/api/daace/"+did+"/signal",json={"event":"copy_successful"}).status_code==202
         with e.connect() as c:
             d=agentic_daace.get_daace(c,did)
             assert d["amount_paise"]==amount
