@@ -415,7 +415,6 @@ export const Checkout: React.FC = () => {
               className="rounded-3xl bg-[#FAF8F4]/95 backdrop-blur-xl p-7 text-center shadow-[0_28px_70px_-15px_rgba(6,95,70,0.35)] space-y-5"
             >
               <div className="flex items-center justify-center gap-1.5 text-xs font-bold text-[#065F46]">
-                <Sparkles className="w-3.5 h-3.5" />
                 DISHA 8.2 Bank Credit Observed
               </div>
 
@@ -483,9 +482,9 @@ export const Checkout: React.FC = () => {
                 )}
               </div>
 
-              <div className="bg-[#F0FDF4] border border-[#86EFAC]/50 rounded-2xl p-3 text-center">
+              <div className="min-w-0 max-w-full bg-[#F0FDF4] border border-[#86EFAC]/50 rounded-2xl p-3 text-center">
                 <div className="text-[10px] uppercase tracking-widest text-[#3F6212] font-bold mb-1">DAACE certificate</div>
-                <div className="text-xs text-[#166534] font-semibold">
+                <div className="text-xs text-[#166534] font-semibold break-all leading-relaxed">
                   {daace.certificate_id}
                 </div>
               </div>
