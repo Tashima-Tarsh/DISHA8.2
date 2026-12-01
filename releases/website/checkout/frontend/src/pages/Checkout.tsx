@@ -1,3 +1,4 @@
+import QRCode from 'qrcode'
 import React, { useState, useEffect, useCallback, useRef } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import { motion, AnimatePresence } from 'framer-motion'
@@ -32,7 +33,7 @@ interface DaaceInstance {
 }
 
 const TEST_AMOUNTS = [1, 100, 200, 400, 500, 1000, 1500, 2000] as const
-const OBSERVATION_WINDOW_SECONDS = 120
+const OBSERVATION_WINDOW_SECONDS = 60
 
 type DaaceStage = 'verify' | 'pay' | 'observing' | 'certified' | 'closed' | 'unavailable' | 'expired'
 
@@ -75,6 +76,9 @@ export const Checkout: React.FC = () => {
   const [daace, setDaace] = useState<DaaceInstance | null>(null)
   const [stage, setStage] = useState<DaaceStage>('verify')
   const [copied, setCopied] = useState(false)
+  const [qr, setQr] = useState('')
+  const [clock, setClock] = useState(Date.now())
+  useEffect(() => { const timer = setInterval(() => setClock(Date.now()), 1000); return () => clearInterval(timer) }, [])
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(true)
   const [startingTest, setStartingTest] = useState(false)
@@ -125,7 +129,6 @@ export const Checkout: React.FC = () => {
       return
     }
     try {
-      setLoading(true)
       const res = await fetch(`${API_ORIGIN}/api/daace/${encodeURIComponent(daaceId)}`)
       if (res.status === 404) {
         setStage('unavailable')
@@ -139,7 +142,15 @@ export const Checkout: React.FC = () => {
         setLoading(false)
         return
       }
-      const data: DaaceInstance = await res.json()
+      let data: DaaceInstance = await res.json()
+      if (!data.terminal && !data.observation_window_ends_at) {
+        const started = await fetch(`${API_ORIGIN}/api/daace/${encodeURIComponent(daaceId)}/signal`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ event: 'checkout_opened' }) })
+        if (!started.ok) throw new Error('Observation could not start')
+        const refreshed = await fetch(`${API_ORIGIN}/api/daace/${encodeURIComponent(daaceId)}`, { cache: 'no-store' })
+        if (!refreshed.ok) throw new Error('Observation unavailable')
+        data = await refreshed.json()
+        if (!data.observation_window_ends_at && !data.terminal) throw new Error('Observation not active')
+      }
       setDaace(data)
 
       if (data.bank_rrn && data.certificate_id && data.terminal && data.state === 'CLOSED') {
@@ -197,9 +208,19 @@ export const Checkout: React.FC = () => {
     }
   }
 
+  useEffect(() => {
+    let active = true
+    setQr('')
+    if (daace?.receiving_vpa && daace.observation_window_ends_at) {
+      const uri = 'upi://pay?' + new URLSearchParams({ pa: daace.receiving_vpa, am: (daace.amount_paise / 100).toFixed(2), cu: 'INR' }).toString()
+      QRCode.toDataURL(uri, { width: 180, margin: 2 }).then(value => { if (active) setQr(value) }).catch(() => {})
+    }
+    return () => { active = false }
+  }, [daace?.receiving_vpa, daace?.amount_paise, daace?.observation_window_ends_at])
+
   const remainingSeconds = (() => {
     if (!daace?.observation_window_ends_at) return null
-    return daace.observation_window_ends_at - Math.floor(Date.now() / 1000)
+    return daace.observation_window_ends_at - Math.floor(clock / 1000)
   })()
 
   return (
@@ -374,6 +395,8 @@ export const Checkout: React.FC = () => {
                 {formatINR(daace.amount_paise)}
               </div>
 
+              {remainingSeconds !== null && remainingSeconds > 0 && qr && <img src={qr} alt="Scan to pay via UPI" className="mx-auto w-36 h-36 rounded-xl bg-white" />}
+              {remainingSeconds !== null && remainingSeconds > 0 && <button type="button" onClick={handleCopyUpi} className="text-xs font-bold text-[#065F46]">{copied ? "Copied" : "Copy UPI ID"}</button>}
               <div className="mx-auto w-fit p-3 rounded-2xl bg-white shadow-sm border border-[#E5E0D5]">
                 <div className="flex items-center gap-2">
                   <Copy className="w-4 h-4 text-[#525B58]" />
