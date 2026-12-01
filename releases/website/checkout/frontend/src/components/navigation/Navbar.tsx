@@ -72,7 +72,7 @@ export const Navbar: React.FC<NavbarProps> = () => {
             className="text-[12px] font-bold text-emerald-300 transition-all py-2 px-4 rounded-full border border-emerald-500/40 bg-emerald-950/60 hover:bg-emerald-900/80 shadow-md flex items-center gap-2 group"
           >
             <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping" />
-            <span>Try Live ₹1 Checkout</span>
+            <span>Pay Now</span>
           </a>
           <a
             href="/merchant-login"
@@ -131,7 +131,7 @@ export const Navbar: React.FC<NavbarProps> = () => {
               onClick={() => setMobileMenuOpen(false)}
               className="block w-full py-2.5 px-4 rounded-xl text-center text-xs font-bold text-emerald-300 border border-emerald-500/40 bg-emerald-950/80"
             >
-              Try Live ₹1 Checkout
+              Pay Now
             </a>
             <a
               href="/merchant-login"

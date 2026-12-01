@@ -39,7 +39,7 @@ export const HowItWorks: React.FC = () => {
           </div>
         ))}
       </div>
-      <button className="btn-primary" style={{"marginTop":"1.5rem"}} onClick={() => window.location.href='https://checkout.disha8-2.thenitishkr.in/agenticcheckouttest'}>Try the ₹1 checkout</button>
+      <button className="btn-primary" style={{"marginTop":"1.5rem"}} onClick={() => window.location.href='https://checkout.disha8-2.thenitishkr.in/agenticcheckouttest'}>Pay Now</button>
     </section>
   )
 }

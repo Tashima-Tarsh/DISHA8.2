@@ -17,7 +17,7 @@ function OpenTestCheckout() {
   useEffect(() => {
     window.location.replace(checkoutUrl)
   }, [])
-  return <a href={checkoutUrl}>Open the ₹1 checkout</a>
+  return <a href={checkoutUrl}>Pay Now</a>
 }
 
 export default function PublicSite() {
