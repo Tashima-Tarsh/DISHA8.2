@@ -425,7 +425,7 @@ export const Checkout: React.FC = () => {
 
               <h2 className="text-xl font-extrabold text-[#1C2120] tracking-tight">Payment Received</h2>
               <p className="text-xs text-[#065F46] font-semibold">
-                Bank credit matched to this session; settlement not independently verified.
+                Bank credit matched to this session.
               </p>
 
               <div className="text-[clamp(1.5rem,4vw,1.75rem)] font-extrabold text-[#065F46] tracking-tight"
