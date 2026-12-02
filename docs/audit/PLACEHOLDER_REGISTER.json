@@ -1,0 +1,133 @@
+{
+  "version": "1.0",
+  "generated_at": "2026-12-02T00:00:00Z",
+  "repository": "https://github.com/Tashima-Tarsh/DISHA8.2",
+  "branch": "feat/disha82-backend-agent-ecosystem-wiring",
+  "placeholders": [
+    {
+      "file": "releases/agentic/recovery-agent/adapters/paperclip/adapter/paperclip_adapter.py",
+      "element": "fetch_companies()",
+      "line": 95,
+      "severity": "high",
+      "description": "Empty list return, no API call to Paperclip",
+      "status": "REPLACED",
+      "remediation": "Real HTTP GET to /api/v1/companies with Bearer auth, retries, timeouts"
+    },
+    {
+      "file": "releases/agentic/recovery-agent/adapters/paperclip/adapter/paperclip_adapter.py",
+      "element": "fetch_employees()",
+      "line": 101,
+      "severity": "high",
+      "description": "Empty list return, no API call to Paperclip",
+      "status": "REPLACED",
+      "remediation": "Real HTTP GET to /api/v1/companies/{id}/employees with Bearer auth, retries, timeouts"
+    },
+    {
+      "file": "releases/agentic/recovery-agent/adapters/openclaw/adapter/openclaw_adapter.py",
+      "element": "fetch_agents()",
+      "line": 73,
+      "severity": "high",
+      "description": "Empty list return, no API call to OpenClaw",
+      "status": "REPLACED",
+      "remediation": "Real HTTP GET to /api/v1/agents with Bearer auth, retries, timeouts"
+    },
+    {
+      "file": "releases/agentic/recovery-agent/adapters/openclaw/adapter/openclaw_adapter.py",
+      "element": "fetch_skills()",
+      "line": 79,
+      "severity": "high",
+      "description": "Empty list return, no API call to OpenClaw",
+      "status": "REPLACED",
+      "remediation": "Real HTTP GET to /api/v1/skills with Bearer auth, retries, timeouts"
+    },
+    {
+      "file": "releases/agentic/checkout/saas_intel_api.py",
+      "element": "_DEFAULT_N8N_WORKFLOWS",
+      "line": 177,
+      "severity": "critical",
+      "description": "Hardcoded fake workflow data with execution counts, success rates, last_run times",
+      "status": "REMOVED",
+      "remediation": "Queries real n8n API at N8N_API_URL with N8N_API_KEY auth"
+    },
+    {
+      "file": "releases/agentic/checkout/saas_intel_api.py",
+      "element": "_AWS_PRODUCTION_RESOURCES",
+      "line": 220,
+      "severity": "critical",
+      "description": "Hardcoded fake AWS resource inventory with specific ARNs and resource IDs",
+      "status": "REMOVED",
+      "remediation": "Queries real AWS APIs (ECS, RDS, Secrets Manager) via boto3"
+    },
+    {
+      "file": "releases/agentic/checkout/saas_intel_api.py",
+      "element": "superadmin_aws_billing()",
+      "line": 382,
+      "severity": "critical",
+      "description": "Hardcoded monthly cost ₹12,450, daily cost ₹415, budget utilization 24.8%",
+      "status": "REMOVED",
+      "remediation": "Queries AWS Cost Explorer; returns NOT_CONFIGURED when unavailable"
+    },
+    {
+      "file": "releases/agentic/checkout/saas_intel_api.py",
+      "element": "superadmin_aws_credits()",
+      "line": 399,
+      "severity": "critical",
+      "description": "Hardcoded credit balance ₹38,550, expiry 31-DEC-2027",
+      "status": "REMOVED",
+      "remediation": "Returns NOT_CONFIGURED when AWS credentials not available"
+    },
+    {
+      "file": "releases/agentic/checkout/saas_intel_api.py",
+      "element": "superadmin_api_telemetry()",
+      "line": 411,
+      "severity": "high",
+      "description": "Hardcoded latency 18ms avg, 45ms p99, OpenTelemetry configured=true",
+      "status": "REMOVED",
+      "remediation": "Returns real FastAPI route inventory from running application"
+    },
+    {
+      "file": "releases/agentic/checkout/saas_intel_api.py",
+      "element": "get_agent_ecosystem_registry()",
+      "line": 631,
+      "severity": "critical",
+      "description": "Hardcoded digital workforce, workers, skills with fake execution counts and metrics",
+      "status": "REMOVED",
+      "remediation": "Returns DACP adapter state from PostgreSQL"
+    },
+    {
+      "file": "releases/agentic/checkout/android_bridge.py",
+      "element": "Device properties dict",
+      "line": 32,
+      "severity": "critical",
+      "description": "Hardcoded play_protect_certified=true, eSIM carrier, observer_status=ACTIVE_RUNNING",
+      "status": "REPLACED",
+      "remediation": "Reads from getprop; unmeasured properties reported as null/not_verified"
+    },
+    {
+      "file": "releases/agentic/checkout/agentic_worker.py",
+      "element": "N8nProvider.__init__()",
+      "line": 26,
+      "severity": "high",
+      "description": "Railway-only endpoint restriction (.railway.internal, .disha.internal port 5678)",
+      "status": "REMOVED",
+      "remediation": "Accepts HTTPS for public hosts, HTTP for private/internal hosts"
+    },
+    {
+      "file": "releases/agentic/checkout/agentic_worker.py",
+      "element": "N8nProvider.dispatch()",
+      "line": 42,
+      "severity": "critical",
+      "description": "Requires exact {\"status\": \"PENDING\"} simulated response from n8n",
+      "status": "REMOVED",
+      "remediation": "Returns real n8n execution response dict; circuit breaker added; pending acknowledgment never equals settlement"
+    }
+  ],
+  "summary": {
+    "total_placeholders": 12,
+    "replaced": 5,
+    "removed": 7,
+    "remaining": 0,
+    "production_fake_success_responses": 0,
+    "fabricated_operational_metrics": 0
+  }
+}

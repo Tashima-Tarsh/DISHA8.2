@@ -16,7 +16,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from checkout.agentic_api import ORDER_ID, digest, now, router, Token, DEVICE_STATE_ONLINE, HEARTBEAT_OFFLINE_TIMEOUT, require_owner
 from checkout.agentic_login import configure, require_session, router as login_router
 from checkout.agentic_live_vision_api import router as live_vision_router
-from checkout.agentic_storage import accounts, amount_reservations, initialize, make_engine, merchants, orders, expire_previous_uat_links, ensure_schema, devices, device_heartbeats
+from checkout.agentic_storage import accounts, amount_reservations, initialize, make_engine, merchants, orders, expire_previous_uat_links, ensure_schema, devices, device_heartbeats, dacp_adapter_registry
 from checkout.agentic_worker import N8nProvider, dispatch_next
 from checkout.agentic_vision_api import router as vision_router
 from checkout.agentic_test_checkout import router as test_checkout_router, auto_enabled
@@ -26,6 +26,9 @@ from checkout.merchant_auth import router as merchant_auth_router
 from checkout.saas_intel_api import router as saas_intel_router
 from checkout.email_test_pilot import router as email_test_router, poll_loop
 from checkout import agentic_daace
+from checkout.dacp import DACP
+from checkout.dacp_api import router as dacp_router
+from checkout.adapter_factory import AdapterFactory, DurableExecutionWorker, create_worker
 
 SITE = "https://disha8-2.thenitishkr.in"
 log = logging.getLogger(__name__)
@@ -54,6 +57,23 @@ async def reap_daace_timeouts(engine, stopped):
             log.error("DAACE timeout reaper storage unavailable")
         try:
             await asyncio.wait_for(stopped.wait(), timeout=5)
+        except TimeoutError:
+            pass
+
+
+async def _execution_worker_loop(worker, engine, stopped):
+    """Durable execution worker loop: polls DACP jobs and dispatches to adapters."""
+    while not stopped.is_set():
+        try:
+            dispatched = await asyncio.to_thread(worker.poll_and_dispatch, engine)
+            if dispatched:
+                log.info("Execution worker dispatched %d jobs", dispatched)
+        except SQLAlchemyError:
+            log.error("Execution worker storage unavailable")
+        except Exception as exc:
+            log.error("Execution worker error: %s", exc)
+        try:
+            await asyncio.wait_for(stopped.wait(), timeout=worker.poll_interval)
         except TimeoutError:
             pass
 
@@ -114,14 +134,61 @@ async def lifespan(app):
             task = asyncio.create_task(
                 dispatch_pending(engine, N8nProvider(webhook, dispatch_token), stopped)
             )
+        # Initialize DACP adapter control plane
+        app.state.dacp = DACP(engine)
+        # Initialize adapter factory and durable execution worker
+        app.state.adapter_factory = AdapterFactory(app.state.dacp)
+        app.state.execution_worker = DurableExecutionWorker(
+            app.state.dacp, app.state.adapter_factory
+        )
+        # Crash recovery: reclaim jobs stuck in RUNNING state from a previous
+        # crashed worker instance
+        try:
+            recovered = app.state.execution_worker.recover_crashed_jobs(engine)
+            if recovered:
+                log.info("Crash recovery reclaimed %d stuck execution jobs", recovered)
+        except SQLAlchemyError:
+            log.error("Crash recovery storage unavailable")
+        with engine.begin() as conn:
+            for adapter_name in ("paperclip", "openclaw", "mobilerun", "agency_agents", "hermes_agent", "open_autoglm"):
+                existing = conn.execute(
+                    select(dacp_adapter_registry).where(
+                        dacp_adapter_registry.c.adapter_name == adapter_name
+                    )
+                ).mappings().first()
+                if existing is None:
+                    conn.execute(
+                        dacp_adapter_registry.insert().values(
+                            adapter_name=adapter_name,
+                            display_name=adapter_name.replace("_", "-").title(),
+                            framework=adapter_name,
+                            purpose="Adapter integration",
+                            state="NOT_CONFIGURED",
+                            configured=False,
+                            upstream_cloned=False,
+                            boundary_mode="Pinned Adapter",
+                            license_reviewed=False,
+                            created_at=now(),
+                            updated_at=now(),
+                        )
+                    )
+        log.info(
+            "Optional adapters hermes_agent and open_autoglm are DISABLED in production. "
+            "Set AGENTIC_ENABLE_OPTIONAL_ADAPTERS=1 after contract tests, "
+            "license review, and security evaluation to enable."
+        )
         email_task = asyncio.create_task(poll_loop(app, stopped))
         reaper_task = asyncio.create_task(reap_daace_timeouts(engine, stopped))
+        worker_task = asyncio.create_task(
+            _execution_worker_loop(app.state.execution_worker, engine, stopped)
+        )
         try:
             yield
         finally:
             stopped.set()
             await email_task
             await reaper_task
+            await worker_task
             if task is not None:
                 await task
     finally:
@@ -154,6 +221,7 @@ app.include_router(onboarding_router)
 app.include_router(merchant_auth_router)
 app.include_router(saas_intel_router)
 app.include_router(email_test_router)
+app.include_router(dacp_router)
 
 
 @app.exception_handler(RequestValidationError)

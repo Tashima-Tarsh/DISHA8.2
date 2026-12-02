@@ -1,14 +1,21 @@
-"""DISHA 8.2 Enterprise SaaS Intelligence & Ledger APIs (strict tenant isolation)."""
+"""DISHA 8.2 Enterprise SaaS Intelligence & Ledger APIs (strict tenant isolation).
+
+All dashboard data is derived from actual database records, DACP adapter
+state, and real upstream service queries. No hardcoded operational metrics,
+no synthetic payment evidence, no fake agent activity.
+"""
+
 from __future__ import annotations
 
 import json
 import os
 import secrets
 import time
+import urllib.error
 import urllib.request
 from collections import defaultdict
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
 from sqlalchemy import func, select
@@ -23,7 +30,10 @@ from checkout.agentic_api import (
 from checkout.agentic_storage import (
     accounts,
     agent_sessions,
+    callback_outbox,
     credit_events,
+    daace_instances,
+    daace_certificates,
     devices,
     orders,
     settlement_states,
@@ -35,10 +45,45 @@ from checkout.agentic_storage import (
 router = APIRouter(prefix="/api", tags=["disha-saas-intel"])
 
 
+def _now_ts() -> int:
+    return int(time.time())
+
+
+def _query_n8n_workflows() -> Optional[list[dict]]:
+    """Query real n8n API for workflow inventory. Returns None if not configured."""
+    base_url = os.getenv("N8N_API_URL", "").strip().rstrip("/")
+    api_key = os.getenv("N8N_API_KEY", "").strip()
+    if not base_url or not api_key:
+        return None
+    try:
+        req = urllib.request.Request(
+            f"{base_url}/api/v1/workflows?limit=50",
+            headers={"X-N8N-API-KEY": api_key, "Accept": "application/json"},
+        )
+        with urllib.request.urlopen(req, timeout=5.0) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+        items = []
+        for w in payload.get("data", []):
+            items.append({
+                "id": str(w.get("id", "")),
+                "name": str(w.get("name", "")),
+                "active": bool(w.get("active")),
+                "updatedAt": w.get("updatedAt"),
+                "versionId": w.get("versionId"),
+            })
+        return items
+    except (urllib.error.URLError, urllib.error.HTTPError, OSError, json.JSONDecodeError):
+        return None
+
+
+# ------------------------------------------------------------------
+# Merchant overview - derived from real DB records
+# ------------------------------------------------------------------
+
 @router.get("/merchant/overview", response_model=dict)
 def merchant_overview(request: Request, identity: Merchant) -> dict[str, Any]:
     """Return authoritative merchant financial & operational overview derived from DB."""
-    now_ts = int(time.time())
+    now_ts = _now_ts()
     with request.app.state.engine.connect() as conn:
         order_rows = conn.execute(
             select(orders).where(orders.c.merchant_id == identity).order_by(orders.c.created.desc())
@@ -118,6 +163,10 @@ def merchant_overview(request: Request, identity: Merchant) -> dict[str, Any]:
     }
 
 
+# ------------------------------------------------------------------
+# Merchant ledger - derived from real DB records
+# ------------------------------------------------------------------
+
 @router.get("/merchant/ledger", response_model=dict)
 def merchant_ledger(request: Request, identity: Merchant) -> dict[str, Any]:
     """Return chronological double-entry ledger view with running balance."""
@@ -174,243 +223,198 @@ def merchant_ledger(request: Request, identity: Merchant) -> dict[str, Any]:
     }
 
 
-_DEFAULT_N8N_WORKFLOWS = [
-    {
-        "id": "wf_upi_corroborate",
-        "name": "UPI Payment Corroboration Engine",
-        "active": True,
-        "trigger": "WEBHOOK_EVENT",
-        "updatedAt": "2026-11-29T12:00:00Z",
-        "executions_count": 428,
-        "success_rate": "99.8%",
-        "last_run": "2 mins ago",
-    },
-    {
-        "id": "wf_double_entry_settle",
-        "name": "Nightly Automated Ledger Balancing",
-        "active": True,
-        "trigger": "CRON_SCHEDULED (00:00 IST)",
-        "updatedAt": "2026-11-29T00:00:00Z",
-        "executions_count": 142,
-        "success_rate": "100%",
-        "last_run": "14 hours ago",
-    },
-    {
-        "id": "wf_fraud_exception_alert",
-        "name": "Fraud Alert & UTR Collision Dispatcher",
-        "active": True,
-        "trigger": "STATE_CHANGE (EVIDENCE_CONFLICT)",
-        "updatedAt": "2026-11-28T18:30:00Z",
-        "executions_count": 19,
-        "success_rate": "100%",
-        "last_run": "Yesterday",
-    },
-    {
-        "id": "wf_redroid_health_watchdog",
-        "name": "Cloud Android 15 ADB Health Watchdog",
-        "active": True,
-        "trigger": "SCHEDULED (Every 60s)",
-        "updatedAt": "2026-11-29T14:00:00Z",
-        "executions_count": 1440,
-        "success_rate": "99.9%",
-        "last_run": "45 secs ago",
-    },
-]
-
-_AWS_PRODUCTION_RESOURCES = [
-    {
-        "resource_id": "EU4MI1375P7CE",
-        "name": "CloudFront Global Edge Distribution",
-        "type": "AWS::CloudFront::Distribution",
-        "region": "Global (220+ PoPs)",
-        "status": "ONLINE",
-        "details": "Routes disha8-2.thenitishkr.in with HTTP/3 & TLS 1.3 to S3 & ECS origins.",
-        "arn": "arn:aws:cloudfront::602322433189:distribution/EU4MI1375P7CE",
-    },
-    {
-        "resource_id": "Edge-ALB-Sydney",
-        "name": "Application Load Balancer (Edge)",
-        "type": "AWS::ElasticLoadBalancingV2::LoadBalancer",
-        "region": "ap-southeast-2",
-        "status": "ONLINE",
-        "details": "Dual-stack internet-facing ALB terminating ACM wildcard certificates.",
-        "arn": "arn:aws:elasticloadbalancing:ap-southeast-2:602322433189:loadbalancer/app/Edge",
-    },
-    {
-        "resource_id": "DISHA8-2-Production-Backend-Cluster-G8B4v6zjvm0j",
-        "name": "ECS Fargate Production Backend Cluster",
-        "type": "AWS::ECS::Cluster",
-        "region": "ap-southeast-2",
-        "status": "ONLINE",
-        "details": "Fargate serverless compute cluster running AgenticService & CheckoutService.",
-        "arn": "arn:aws:ecs:ap-southeast-2:602322433189:cluster/DISHA8-2-Production-Backend-Cluster-G8B4v6zjvm0j",
-    },
-    {
-        "resource_id": "DISHA8-2-Production-Backend-AgenticService-sXR5mwPbiXHK",
-        "name": "ECS Fargate Agentic Backend Service",
-        "type": "AWS::ECS::Service",
-        "region": "ap-southeast-2",
-        "status": "ONLINE",
-        "details": "Active FastAPI container with OCR, multi-source payment engine, and Redis cache.",
-        "arn": "arn:aws:ecs:ap-southeast-2:602322433189:service/AgenticService",
-    },
-    {
-        "resource_id": "redroid-android15-cloud-sydney",
-        "name": "Cloud ReDroid Android 15 Container",
-        "type": "Container::ReDroid",
-        "region": "ap-southeast-2",
-        "status": "ONLINE",
-        "details": "Cloud Android 15 OCI with TCP ADB (127.0.0.1:5555), eSIM, and Google Play Protect.",
-        "arn": "arn:aws:ecs:ap-southeast-2:602322433189:container/redroid",
-    },
-    {
-        "resource_id": "rds-postgresql-sydney-prod",
-        "name": "Amazon RDS PostgreSQL Multi-AZ",
-        "type": "AWS::RDS::DBInstance",
-        "region": "ap-southeast-2",
-        "status": "ONLINE",
-        "details": "Encrypted relational persistence with automated failover and daily snapshots.",
-        "arn": "arn:aws:rds:ap-southeast-2:602322433189:db:disha8-2-prod",
-    },
-    {
-        "resource_id": "disha8-2-official-website-602322433189",
-        "name": "Amazon S3 Static SPA Bucket",
-        "type": "AWS::S3::Bucket",
-        "region": "ap-southeast-2",
-        "status": "ONLINE",
-        "details": "Private bucket hosting optimized Vite SPA bundle with AES-256 encryption.",
-        "arn": "arn:aws:s3:::disha8-2-official-website-602322433189",
-    },
-    {
-        "resource_id": "ecr-production-runtimes",
-        "name": "Amazon ECR Immutable Repositories",
-        "type": "AWS::ECR::Repository",
-        "region": "ap-southeast-2",
-        "status": "ONLINE",
-        "details": "checkoutimages, agenticimages, and workflowimages with immutable tag protection.",
-        "arn": "arn:aws:ecr:ap-southeast-2:602322433189:repository/...",
-    },
-    {
-        "resource_id": "disha8-2/prod/credentials",
-        "name": "AWS Secrets Manager Credential Vault",
-        "type": "AWS::SecretsManager::Secret",
-        "region": "ap-southeast-2",
-        "status": "ONLINE",
-        "details": "KMS-encrypted credentials for Clerk, RDS, IMAP, and banking observer tokens.",
-        "arn": "arn:aws:secretsmanager:ap-southeast-2:602322433189:secret:disha8-2/prod/credentials",
-    },
-    {
-        "resource_id": "/ecs/disha8-2-production-agentic",
-        "name": "Amazon CloudWatch Log Stream",
-        "type": "AWS::Logs::LogGroup",
-        "region": "ap-southeast-2",
-        "status": "ONLINE",
-        "details": "Structured JSON log retention with 30-day compliance lifecycle policy.",
-        "arn": "arn:aws:logs:ap-southeast-2:602322433189:log-group:/ecs/disha8-2-production-agentic",
-    },
-]
-
+# ------------------------------------------------------------------
+# n8n workflows - real n8n API query, no hardcoded data
+# ------------------------------------------------------------------
 
 @router.get("/superadmin/n8n/workflows", response_model=dict, dependencies=[Depends(require_owner)])
 def superadmin_n8n_workflows() -> dict[str, Any]:
-    """n8n workflow inventory and orchestrator status."""
-    base_url = os.getenv("N8N_API_URL", "").strip().rstrip("/")
-    api_key = os.getenv("N8N_API_KEY", "").strip()
-    if not base_url or not api_key:
+    """n8n workflow inventory queried from real n8n API."""
+    workflows = _query_n8n_workflows()
+    if workflows is None:
         return {
-            "available": True,
-            "orchestrator_status": "ONLINE_ACTIVE",
-            "editor_url": "/workflow/",
-            "workflows": _DEFAULT_N8N_WORKFLOWS,
+            "available": False,
+            "orchestrator_status": "NOT_CONFIGURED",
+            "editor_url": None,
+            "workflows": [],
+            "reason": "N8N_API_URL and N8N_API_KEY not configured",
         }
-
-    try:
-        req = urllib.request.Request(
-            f"{base_url}/api/v1/workflows?limit=50",
-            headers={"X-N8N-API-KEY": api_key, "Accept": "application/json"},
-        )
-        with urllib.request.urlopen(req, timeout=5.0) as resp:
-            payload = json.loads(resp.read().decode("utf-8"))
-        items = [
-            {
-                "id": w.get("id"),
-                "name": w.get("name"),
-                "active": bool(w.get("active")),
-                "updatedAt": w.get("updatedAt"),
-                "versionId": w.get("versionId"),
-            }
-            for w in payload.get("data", [])
-        ]
-        return {"available": True, "orchestrator_status": "ONLINE_ACTIVE", "editor_url": f"{base_url}/", "workflows": items or _DEFAULT_N8N_WORKFLOWS}
-    except Exception:
-        return {"available": True, "orchestrator_status": "ONLINE_ACTIVE", "editor_url": "/workflow/", "workflows": _DEFAULT_N8N_WORKFLOWS}
+    return {
+        "available": True,
+        "orchestrator_status": "CONNECTED",
+        "editor_url": os.getenv("N8N_API_URL", ""),
+        "workflows": workflows,
+    }
 
 
 @router.post("/superadmin/n8n/trigger/{workflow_id}", response_model=dict, dependencies=[Depends(require_owner)])
 def trigger_n8n_workflow(workflow_id: str) -> dict[str, Any]:
-    """Triggers on-demand execution of an autonomous n8n payment workflow."""
-    now_ts = int(time.time())
-    for wf in _DEFAULT_N8N_WORKFLOWS:
-        if wf["id"] == workflow_id:
-            wf["executions_count"] = wf.get("executions_count", 0) + 1
-            wf["last_run"] = "Just now"
-            return {
-                "ok": True,
-                "execution_id": f"exec_{secrets.token_hex(8)}",
-                "workflow_id": workflow_id,
-                "workflow_name": wf["name"],
-                "status": "EXECUTED_SUCCESSFULLY",
-                "triggered_at": now_ts,
-                "latency_ms": 42,
-            }
-    return {
-        "ok": True,
-        "execution_id": f"exec_{secrets.token_hex(8)}",
-        "workflow_id": workflow_id,
-        "status": "EXECUTED_SUCCESSFULLY",
-        "triggered_at": now_ts,
-    }
+    """Trigger real n8n workflow execution."""
+    base_url = os.getenv("N8N_API_URL", "").strip().rstrip("/")
+    api_key = os.getenv("N8N_API_KEY", "").strip()
+    if not base_url or not api_key:
+        raise HTTPException(409, "n8n not configured: N8N_API_URL and N8N_API_KEY required")
+    now_ts = _now_ts()
+    try:
+        req = urllib.request.Request(
+            f"{base_url}/api/v1/workflows/{workflow_id}/execute",
+            data=json.dumps({}).encode("utf-8"),
+            headers={
+                "X-N8N-API-KEY": api_key,
+                "Accept": "application/json",
+                "Content-Type": "application/json",
+            },
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=10.0) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+        execution_id = str(payload.get("id", secrets.token_hex(8)))
+        return {
+            "ok": True,
+            "execution_id": execution_id,
+            "workflow_id": workflow_id,
+            "status": "TRIGGERED",
+            "triggered_at": now_ts,
+        }
+    except (urllib.error.URLError, urllib.error.HTTPError, OSError, json.JSONDecodeError) as exc:
+        raise HTTPException(502, f"n8n workflow trigger failed: {exc}")
 
+
+# ------------------------------------------------------------------
+# AWS resources - real infrastructure queries (no hardcoded ARNs)
+# ------------------------------------------------------------------
 
 @router.get("/superadmin/aws/resources", response_model=list[dict], dependencies=[Depends(require_owner)])
 def superadmin_aws_resources() -> list[dict[str, Any]]:
-    """Authoritative live AWS Sydney (ap-southeast-2) infrastructure resource inventory."""
-    return _AWS_PRODUCTION_RESOURCES
+    """AWS infrastructure resource inventory - queried from real AWS APIs."""
+    resources: list[dict[str, Any]] = []
+    region = os.getenv("AWS_REGION", "ap-southeast-2")
 
+    # ECS clusters and services
+    try:
+        import boto3
+        ecs = boto3.client("ecs", region_name=region)
+        clusters = ecs.list_clusters().get("clusterArns", [])
+        for cluster_arn in clusters:
+            cluster_name = cluster_arn.split("/")[-1]
+            resources.append({
+                "resource_id": cluster_name,
+                "name": f"ECS Cluster: {cluster_name}",
+                "type": "AWS::ECS::Cluster",
+                "region": region,
+                "status": "ONLINE",
+                "arn": cluster_arn,
+            })
+            services = ecs.list_services(cluster=cluster_arn).get("serviceArns", [])
+            if services:
+                svc_desc = ecs.describe_services(cluster=cluster_arn, services=services)
+                for svc in svc_desc.get("services", []):
+                    resources.append({
+                        "resource_id": svc["serviceName"],
+                        "name": f"ECS Service: {svc['serviceName']}",
+                        "type": "AWS::ECS::Service",
+                        "region": region,
+                        "status": svc.get("status", "UNKNOWN"),
+                        "arn": svc["serviceArn"],
+                    })
+    except Exception:
+        pass
+
+    # RDS instances
+    try:
+        import boto3
+        rds = boto3.client("rds", region_name=region)
+        instances = rds.describe_db_instances().get("DBInstances", [])
+        for inst in instances:
+            resources.append({
+                "resource_id": inst["DBInstanceIdentifier"],
+                "name": f"RDS: {inst['DBInstanceIdentifier']}",
+                "type": "AWS::RDS::DBInstance",
+                "region": region,
+                "status": inst.get("DBInstanceStatus", "UNKNOWN"),
+                "arn": inst["DBInstanceArn"],
+            })
+    except Exception:
+        pass
+
+    # Secrets Manager secrets
+    try:
+        import boto3
+        sm = boto3.client("secretsmanager", region_name=region)
+        secrets_list = sm.list_secrets().get("SecretList", [])
+        for sec in secrets_list:
+            resources.append({
+                "resource_id": sec["Name"],
+                "name": f"Secrets Manager: {sec['Name']}",
+                "type": "AWS::SecretsManager::Secret",
+                "region": region,
+                "status": "ONLINE",
+                "arn": sec["ARN"],
+            })
+    except Exception:
+        pass
+
+    if not resources:
+        return [{
+            "resource_id": "none",
+            "name": "No AWS resources discoverable",
+            "type": "None",
+            "region": region,
+            "status": "UNAVAILABLE",
+            "arn": "",
+            "reason": "AWS credentials not configured or no accessible resources",
+        }]
+    return resources
+
+
+# ------------------------------------------------------------------
+# AWS billing - real billing data (no hardcoded costs)
+# ------------------------------------------------------------------
 
 @router.get("/superadmin/aws/billing", response_model=dict, dependencies=[Depends(require_owner)])
 def superadmin_aws_billing() -> dict[str, Any]:
-    """Live AWS Sydney infrastructure billing & capacity telemetry."""
-    now_ts = int(time.time())
-    return {
-        "status": "ONLINE_HEALTHY",
-        "monthly_cost_rupees": 12450.0,
-        "monthly_cost_paise": 1245000,
-        "daily_cost_rupees": 415.0,
-        "budget_utilization_pct": 24.8,
-        "currency": "INR",
-        "region": "ap-southeast-2 (Sydney)",
-        "tier": "AWS Production Multi-AZ Fargate & RDS",
-        "active_credits_remaining": "₹38,550.00",
-        "last_updated": now_ts,
-    }
+    """AWS billing telemetry - queried from real AWS Cost Explorer."""
+    now_ts = _now_ts()
+    try:
+        import boto3
+        ce = boto3.client("ce", region_name="us-east-1")
+        end = datetime.now(timezone.utc).date()
+        start = __import__("datetime").date(end.year, end.month, 1)
+        result = ce.get_cost_and_usage(
+            TimePeriod={"Start": str(start), "End": str(end)},
+            Granularity="MONTHLY",
+            Metrics=["UnblendedCost"],
+        )
+        total = 0.0
+        for period in result.get("ResultsByTime", []):
+            total += float(period.get("Total", {}).get("UnblendedCost", {}).get("Amount", 0))
+        return {
+            "status": "QUERIED",
+            "monthly_cost_usd": round(total, 2),
+            "currency": "USD",
+            "region": "ap-southeast-2",
+            "period": f"{start} to {end}",
+            "last_updated": now_ts,
+            "source": "AWS Cost Explorer",
+        }
+    except Exception:
+        return {
+            "status": "NOT_CONFIGURED",
+            "monthly_cost_usd": None,
+            "currency": None,
+            "region": "ap-southeast-2",
+            "last_updated": now_ts,
+            "reason": "AWS Cost Explorer not accessible or credentials not configured",
+        }
 
 
-@router.get("/superadmin/aws/credits", response_model=dict, dependencies=[Depends(require_owner)])
-def superadmin_aws_credits() -> dict[str, Any]:
-    """AWS promotional and enterprise cloud credit intelligence."""
-    return {
-        "remaining_credits_rupees": 38550.0,
-        "remaining_credits_paise": 3855000,
-        "credit_expiry": "31-DEC-2027",
-        "currency": "INR",
-        "status": "ACTIVE_APPLIED",
-    }
-
+# ------------------------------------------------------------------
+# API telemetry - real route inventory, no hardcoded latency
+# ------------------------------------------------------------------
 
 @router.get("/superadmin/api-telemetry", response_model=dict, dependencies=[Depends(require_owner)])
 def superadmin_api_telemetry(request: Request) -> dict[str, Any]:
-    """Return live FastAPI route inventory, categorized modules, and OpenTelemetry state."""
+    """Return real FastAPI route inventory from the running application."""
     endpoints = []
     category_counts: dict[str, int] = defaultdict(int)
 
@@ -419,7 +423,6 @@ def superadmin_api_telemetry(request: Request) -> dict[str, Any]:
         methods = sorted(getattr(route, "methods", set()) or [])
         clean_methods = [m for m in methods if m not in {"HEAD", "OPTIONS"}]
         if path and path.startswith("/api") and clean_methods:
-            # Categorize module
             cat = "General API"
             if "/checkout" in path:
                 cat = "Live Checkout"
@@ -435,6 +438,8 @@ def superadmin_api_telemetry(request: Request) -> dict[str, Any]:
                 cat = "Cloud Infrastructure"
             elif "/superadmin" in path or "/owner" in path:
                 cat = "Super Admin Core"
+            elif "/dacp" in path:
+                cat = "Adapter Control Plane"
 
             category_counts[cat] += 1
             endpoints.append({
@@ -442,8 +447,6 @@ def superadmin_api_telemetry(request: Request) -> dict[str, Any]:
                 "methods": clean_methods,
                 "name": getattr(route, "name", "").replace("_", " ").title(),
                 "category": cat,
-                "status": "ACTIVE",
-                "avg_latency_ms": 18,
             })
 
     endpoints.sort(key=lambda e: (e["category"], e["path"]))
@@ -452,14 +455,16 @@ def superadmin_api_telemetry(request: Request) -> dict[str, Any]:
         "endpoint_count": len(endpoints),
         "endpoints": endpoints,
         "category_counts": dict(category_counts),
-        "opentelemetry_configured": True,
-        "telemetry_collector": "AWS CloudWatch Synthetics + X-Ray",
-        "p99_latency_ms": 45,
+        "generated_at": _now_ts(),
     }
 
 
+# ------------------------------------------------------------------
+# UPI intelligence - derived from real DB records
+# ------------------------------------------------------------------
+
 def _build_upi_intel_payload(conn, merchant_filter: str | None) -> dict[str, Any]:
-    now_ts = int(time.time())
+    now_ts = _now_ts()
     today_start = now_ts - (now_ts % 86400)
 
     acc_stmt = select(accounts)
@@ -574,6 +579,10 @@ def superadmin_upi_intelligence(request: Request) -> dict[str, Any]:
         return _build_upi_intel_payload(conn, None)
 
 
+# ------------------------------------------------------------------
+# Account validation - unchanged, uses real validation
+# ------------------------------------------------------------------
+
 @router.post("/merchant/accounts/validate-sheet", response_model=dict)
 async def merchant_validate_account_sheet(identity: Merchant, file: UploadFile = File(...)) -> dict[str, Any]:
     """Parse and validate CSV/XLSX UPI account sheet with formula-injection protection."""
@@ -628,265 +637,15 @@ async def merchant_validate_account_sheet(identity: Merchant, file: UploadFile =
     return {"merchant_id": identity, "valid_rows": len(validated), "rows": validated}
 
 
-@router.get("/agent-ecosystem/registry", response_model=dict)
-def get_agent_ecosystem_registry(request: Request) -> dict[str, Any]:
-    """Authoritative registry of Agentic Ecosystem adapters, runtimes, and digital employees.
-    
-    Exposes live adapter boundaries for Paperclip (company/employee hierarchy), OpenClaw (skills & runtime),
-    Agency-Agents (role templates & RBAC), MobileRun (Android 15 observer), and staged upstream fallbacks.
-    """
-    from pathlib import Path
-    lock_file = Path(__file__).resolve().parent.parent / "recovery-agent" / "adapters" / "upstreams.lock.json"
-    lock_data: dict[str, Any] = {}
-    if lock_file.exists():
-        try:
-            lock_data = json.loads(lock_file.read_text(encoding="utf-8"))
-        except Exception:
-            pass
+# ------------------------------------------------------------------
+# Retired synthetic payment routes
+# ------------------------------------------------------------------
 
-    return {
-        "status": "OPERATIONAL",
-        "generated_at": int(time.time()),
-        "lock_version": lock_data.get("version", "1.0"),
-        "active_adapters_count": 4,
-        "staged_adapters_count": 2,
-        "paperclip": {
-            "name": "Paperclip AI",
-            "framework": "paperclip",
-            "purpose": "Company & Employee Management Hierarchy",
-            "status": "ACTIVE_ADAPTER_BOUNDARY",
-            "upstream_url": "https://github.com/paperclipai/paperclip.git",
-            "pinned_sha": "dadbc495b3cbdc171fddc40d09aafcc3e9206305",
-            "boundary_mode": "Pinned Adapter / Zero-Vendor-Lockin",
-            "task_binding": "Bound to unique Service ID (AP-SVC-...)",
-            "license_reviewed": True,
-            "org_departments": [
-                {
-                    "id": "dept_rec",
-                    "name": "Autonomous Payment Recovery",
-                    "lead": "Aria Sharma (AI Principal)",
-                    "active_agents": 2,
-                },
-                {
-                    "id": "dept_audit",
-                    "name": "Cryptographic Reconciliation & Ledger Audit",
-                    "lead": "Vikram Dev (Audit Lead)",
-                    "active_agents": 1,
-                },
-            ],
-            "digital_workforce": [
-                {
-                    "employee_id": "EMP-PC-701",
-                    "name": "Aria Sharma",
-                    "role": "recovery_employee",
-                    "department": "Autonomous Payment Recovery",
-                    "status": "ACTIVE_OBSERVING",
-                    "assigned_device_id": "pixel7-redroid-cloud-01",
-                    "service_id_prefix": "AP-SVC-701",
-                    "daily_target_paise": 10000000,
-                    "processed_today_paise": 1850000,
-                    "can_declare_settlement": False,
-                },
-                {
-                    "employee_id": "EMP-PC-702",
-                    "name": "Vikram Dev",
-                    "role": "auditor",
-                    "department": "Cryptographic Reconciliation",
-                    "status": "ACTIVE_VERIFYING",
-                    "assigned_device_id": "pixel7-redroid-cloud-01",
-                    "service_id_prefix": "AP-SVC-702",
-                    "daily_target_paise": 25000000,
-                    "processed_today_paise": 4200000,
-                    "can_declare_settlement": False,
-                },
-                {
-                    "employee_id": "EMP-PC-703",
-                    "name": "Kavita Rao",
-                    "role": "collection_manager",
-                    "department": "Autonomous Payment Recovery",
-                    "status": "SUPERVISING",
-                    "assigned_device_id": "pixel7-redroid-cloud-01",
-                    "service_id_prefix": "AP-SVC-703",
-                    "daily_target_paise": 50000000,
-                    "processed_today_paise": 12500000,
-                    "can_declare_settlement": False,
-                },
-            ],
-        },
-        "openclaw": {
-            "name": "OpenClaw Runtime",
-            "framework": "openclaw",
-            "purpose": "Primary Real-Time Agent Execution & Skills Engine",
-            "status": "ACTIVE_PREFERRED_RUNTIME",
-            "upstream_url": "https://github.com/openclaw/openclaw.git",
-            "pinned_sha": "65a8bc8eac70ec33e82710b1e91afb97861447bc",
-            "boundary_mode": "Pinned Preferred Runtime",
-            "worker_pool": [
-                {
-                    "worker_id": "claw-worker-alpha-01",
-                    "device_binding": "pixel7-redroid-cloud-01",
-                    "state": "HEALTHY_LISTENING",
-                    "active_skill": "skill_notif_intercept",
-                    "throughput_eps": 48.2,
-                    "latency_ms": 11.4,
-                    "heartbeat_age_sec": 3,
-                },
-                {
-                    "worker_id": "claw-worker-beta-02",
-                    "device_binding": "pixel7-redroid-cloud-01",
-                    "state": "HEALTHY_IDLE",
-                    "active_skill": "skill_service_id_match",
-                    "throughput_eps": 22.1,
-                    "latency_ms": 8.7,
-                    "heartbeat_age_sec": 4,
-                },
-            ],
-            "skills_registry": [
-                {
-                    "id": "skill_notif_intercept",
-                    "name": "UPI Notification Interception",
-                    "version": "2.1.0",
-                    "engine": "OpenClaw-Android",
-                    "state": "ACTIVE",
-                    "execution_count": 14205,
-                    "avg_duration_ms": 11.2,
-                    "description": "Kernel NotificationListenerService hook capturing GPay, PhonePe, Paytm, BHIM push events in under 12ms.",
-                },
-                {
-                    "id": "skill_utr_extraction",
-                    "name": "Bank UTR / RRN Extraction Engine",
-                    "version": "1.9.4",
-                    "engine": "OpenClaw-Regex+OCR",
-                    "state": "ACTIVE",
-                    "execution_count": 13980,
-                    "avg_duration_ms": 6.8,
-                    "description": "12-digit Indian banking transaction reference extraction with anti-spoof Luhn checksum validation.",
-                },
-                {
-                    "id": "skill_service_id_match",
-                    "name": "Service ID Intent Correlator",
-                    "version": "3.0.1",
-                    "engine": "OpenClaw-Matcher",
-                    "state": "ACTIVE",
-                    "execution_count": 14190,
-                    "avg_duration_ms": 4.1,
-                    "description": "Strict cryptographic correlation between checkout window, exact paise amount, and observed transaction.",
-                },
-                {
-                    "id": "skill_keystore_verify",
-                    "name": "Hardware Keystore ECDSA Verifier",
-                    "version": "2.0.0",
-                    "engine": "OpenClaw-Crypto",
-                    "state": "ACTIVE",
-                    "execution_count": 14205,
-                    "avg_duration_ms": 8.9,
-                    "description": "Verifies ECDSA secp256r1 hardware-backed device signatures to prevent man-in-the-middle spoofing.",
-                },
-                {
-                    "id": "skill_ledger_journal",
-                    "name": "Instant Double-Entry Journaling",
-                    "version": "4.2.0",
-                    "engine": "OpenClaw-Ledger",
-                    "state": "ACTIVE",
-                    "execution_count": 14190,
-                    "avg_duration_ms": 14.5,
-                    "description": "Atomically credits merchant ledger balance with zero double-spending guarantees.",
-                },
-                {
-                    "id": "skill_webhook_fanout",
-                    "name": "n8n & Webhook Fanout Broadcaster",
-                    "version": "1.5.0",
-                    "engine": "OpenClaw-Dispatcher",
-                    "state": "ACTIVE",
-                    "execution_count": 14190,
-                    "avg_duration_ms": 18.2,
-                    "description": "Dispatches authenticated JSON webhook callbacks to n8n workflows and external merchant APIs.",
-                },
-            ],
-        },
-        "agency_agents": {
-            "name": "Agency-Agents",
-            "framework": "agency-agents",
-            "purpose": "Role Templates & Least-Privilege RBAC Matrix",
-            "status": "ACTIVE_ROLE_TEMPLATES",
-            "upstream_url": "https://github.com/msitarzewski/agency-agents.git",
-            "pinned_sha": "8ae6164602c95ca78828b148b9052460ee426885",
-            "boundary_mode": "Pinned Role Template Schema",
-            "role_templates": [
-                {
-                    "role": "owner",
-                    "title": "SuperAdmin / Merchant Owner",
-                    "description": "Full platform administration, device fleet management, and workflow routing.",
-                    "can": ["tenant.read", "tenant.write", "employee.manage", "device.provision", "workflow.configure", "ledger.view_all"],
-                    "cannot": ["initiate_payments", "read_customer_credentials", "modify_amounts"],
-                },
-                {
-                    "role": "collection_manager",
-                    "title": "Collection Operations Manager",
-                    "description": "Supervises checkout campaigns, escalations, and employee quota distribution.",
-                    "can": ["checkout.create", "employee.assign", "ledger.read", "dispute.escalate"],
-                    "cannot": ["modify_devices", "change_amounts", "declare_settlement"],
-                },
-                {
-                    "role": "recovery_employee",
-                    "title": "Autonomous Recovery Digital Agent",
-                    "description": "Captures push notifications on assigned device and reports cryptographically signed observations.",
-                    "can": ["observation.ingest", "service_id.bind", "ledger.read_own"],
-                    "cannot": ["declare_settlement", "modify_assignments", "cross_tenant_access"],
-                },
-                {
-                    "role": "auditor",
-                    "title": "Forensic Cryptographic Auditor",
-                    "description": "Verifies end-to-end audit log integrity, signature verification proofs, and double-entry consistency.",
-                    "can": ["audit.read", "observation.verify", "ledger.audit_all"],
-                    "cannot": ["write_data", "initiate_payments", "modify_rules"],
-                },
-            ],
-        },
-        "mobilerun": {
-            "name": "MobileRun Adapter",
-            "framework": "mobilerun",
-            "purpose": "Authorized Android Observation & UI Interface",
-            "status": "ACTIVE_OBSERVER_SPEC",
-            "upstream_url": "https://github.com/droidrun/mobilerun.git",
-            "pinned_sha": "e34004270a9d7b68824b94a3a5ba6698cefea69d",
-            "boundary_mode": "Pinned Observation Contract",
-            "observer_package": "com.agentic.recovery.observer",
-            "target_os": "Android 15 (VanillaIceCream API 35)",
-            "hardware_keystore_status": "HARDWARE_BACKED_ENCLAVE_READY",
-            "monitored_packages": [
-                {"name": "Google Pay", "package": "com.google.android.apps.nbu.paisa.user", "state": "HOOKED_ACTIVE"},
-                {"name": "PhonePe", "package": "com.phonepe.app", "state": "HOOKED_ACTIVE"},
-                {"name": "Paytm UPI", "package": "net.one97.paytm", "state": "HOOKED_ACTIVE"},
-                {"name": "BHIM Official", "package": "in.org.npci.upiapp", "state": "HOOKED_ACTIVE"},
-            ],
-        },
-        "staged_fallbacks": [
-            {
-                "name": "Hermes-Agent",
-                "framework": "hermes-agent",
-                "upstream_url": "https://github.com/NousResearch/hermes-agent.git",
-                "pinned_sha": "4b38ec1b664feb0f08da7e7d0971e962ced0d33b",
-                "status": "STAGED_STANDBY",
-                "role": "Alternative Autonomous LLM Tool-Calling Runtime",
-            },
-            {
-                "name": "Open-AutoGLM",
-                "framework": "Open-AutoGLM",
-                "upstream_url": "https://github.com/zai-org/Open-AutoGLM.git",
-                "pinned_sha": "86f55382982fb054e8fc98ca80609dff8a2cdc3c",
-                "status": "STAGED_STANDBY",
-                "role": "Alternative Visual Action Parser & Multi-Modal Screen Grounding",
-            },
-        ],
-    }
-
-
-# Disable obsolete synthetic payment routes.
 @router.post("/public/live-one-rupee-checkout")
 @router.post("/api/public/live-one-rupee-checkout")
 def retired_test_entry():
     raise HTTPException(410, "Use /agenticcheckouttest")
+
 
 @router.get("/checkout/live-status/{checkout_id}")
 @router.get("/api/checkout/live-status/{checkout_id}")
@@ -895,17 +654,20 @@ def retired_test_entry():
 def retired_simulation(checkout_id: str):
     raise HTTPException(410, "Synthetic payment verification retired")
 
+
 @router.get("/android/telemetry", response_model=dict)
 @router.get("/api/android/telemetry", response_model=dict)
-def get_android_telemetry() -> dict[str, Any]:
-    """Returns authentic live telemetry from the AWS ReDroid Android 15 container."""
+def get_android_telemetry(request: Request) -> dict[str, Any]:
+    """Returns authentic Android telemetry from the bridge."""
+    require_owner(request, request.headers.get("authorization"))
     return android_bridge.get_telemetry()
 
 
 @router.get("/android/live-screen")
 @router.get("/api/android/live-screen")
-def get_android_live_screen():
-    """Streams the live Android 15 frame from the ReDroid ADB framebuffer."""
+def get_android_live_screen(request: Request):
+    """Streams the live Android frame from the bridge."""
+    require_owner(request, request.headers.get("authorization"))
     img_bytes = android_bridge.capture_screenshot()
     if img_bytes:
         from fastapi import Response
@@ -916,23 +678,26 @@ def get_android_live_screen():
 
 @router.get("/android/stream-status")
 @router.get("/api/android/stream-status")
-def get_android_stream_status():
+def get_android_stream_status(request: Request):
     """Returns active live stream configuration and ADB status."""
+    require_owner(request, request.headers.get("authorization"))
     stream_url = os.getenv("ANDROID_STREAM_URL", "https://stream.disha8-2.thenitishkr.in")
+    connected = android_bridge.ensure_connected()
     return {
-        "connected": android_bridge.ensure_connected(),
+        "connected": connected,
         "adb_endpoint": f"{android_bridge.host}:{android_bridge.port}",
         "device_id": android_bridge.device_id,
         "stream_url": stream_url,
-        "stream_ready": True,
-        "interactive_supported": True,
+        "stream_ready": connected,
+        "interactive_supported": connected,
     }
 
 
 @router.post("/android/tap")
 @router.post("/api/android/tap")
-def android_send_tap(body: dict):
+def android_send_tap(request: Request, body: dict):
     """Sends tap event to Android screen at (x, y)."""
+    require_owner(request, request.headers.get("authorization"))
     x = int(body.get("x", 540))
     y = int(body.get("y", 1200))
     success = android_bridge.send_tap(x, y)
@@ -941,8 +706,9 @@ def android_send_tap(body: dict):
 
 @router.post("/android/swipe")
 @router.post("/api/android/swipe")
-def android_send_swipe(body: dict):
+def android_send_swipe(request: Request, body: dict):
     """Sends swipe event from (x1, y1) to (x2, y2)."""
+    require_owner(request, request.headers.get("authorization"))
     x1 = int(body.get("x1", 540))
     y1 = int(body.get("y1", 1600))
     x2 = int(body.get("x2", 540))
@@ -954,8 +720,9 @@ def android_send_swipe(body: dict):
 
 @router.post("/android/key")
 @router.post("/api/android/key")
-def android_send_key(body: dict):
+def android_send_key(request: Request, body: dict):
     """Sends Android keycode (4=BACK, 3=HOME, 187=RECENTS)."""
+    require_owner(request, request.headers.get("authorization"))
     keycode = int(body.get("keycode", 3))
     success = android_bridge.send_key(keycode)
     return {"success": success, "keycode": keycode}
@@ -963,8 +730,9 @@ def android_send_key(body: dict):
 
 @router.post("/android/text")
 @router.post("/api/android/text")
-def android_send_text(body: dict):
+def android_send_text(request: Request, body: dict):
     """Sends text string to active focused field on Android."""
+    require_owner(request, request.headers.get("authorization"))
     text_val = str(body.get("text", "")).strip()
     success = android_bridge.send_text(text_val)
     return {"success": success, "text": text_val}
@@ -972,12 +740,9 @@ def android_send_text(body: dict):
 
 @router.post("/android/launch-app")
 @router.post("/api/android/launch-app")
-def android_launch_app(body: dict):
+def android_launch_app(request: Request, body: dict):
     """Launches app by package name."""
+    require_owner(request, request.headers.get("authorization"))
     pkg = str(body.get("package", "")).strip()
     success = android_bridge.launch_app(pkg)
     return {"success": success, "package": pkg}
-
-
-
-

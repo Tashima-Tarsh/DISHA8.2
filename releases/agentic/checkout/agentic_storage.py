@@ -560,6 +560,141 @@ daace_certificates = Table(
     Column("canonical_payload", Text, nullable=False),
 )
 
+# ============================================================================
+# DACP — DISHA Adapter Control Plane
+# Centralized integration layer for all adapters (Paperclip, OpenClaw,
+# Mobilerun, Agency-Agents, Hermes, Open-AutoGLM).
+# Persisted adapter state: registry, configuration, health history, agent
+# registry, capabilities, heartbeats, assignments, execution jobs, receipts,
+# observation provenance, integration audit events.
+# ============================================================================
+
+DACP_STATES = (
+    "NOT_CONFIGURED", "DISABLED", "CONNECTING", "CONNECTED", "DEGRADED",
+    "UNREACHABLE", "AUTH_FAILED", "RATE_LIMITED", "ERROR",
+)
+
+DACP_ADAPTERS = (
+    "paperclip", "openclaw", "mobilerun", "agency_agents",
+    "hermes_agent", "open_autoglm",
+)
+
+dacp_adapter_registry = Table(
+    "ap_dacp_adapter_registry", metadata,
+    Column("adapter_name", String(64), primary_key=True),
+    Column("display_name", String(150), nullable=False),
+    Column("framework", String(64), nullable=False),
+    Column("purpose", Text, nullable=False),
+    Column("upstream_url", String(512), nullable=True),
+    Column("pinned_sha", String(64), nullable=True),
+    Column("boundary_mode", String(128), nullable=False),
+    Column("license_reviewed", Boolean, nullable=False, server_default=text("FALSE")),
+    Column("state", String(32), nullable=False, server_default=text("'NOT_CONFIGURED'")),
+    Column("configured", Boolean, nullable=False, server_default=text("FALSE")),
+    Column("upstream_cloned", Boolean, nullable=False, server_default=text("FALSE")),
+    Column("auth_mode", String(64), nullable=True),
+    Column("api_base_url", String(512), nullable=True),
+    Column("secret_arn", String(512), nullable=True),
+    Column("last_checked", BigInteger, nullable=True),
+    Column("created_at", BigInteger, nullable=False),
+    Column("updated_at", BigInteger, nullable=False),
+    Column("disabled_reason", Text, nullable=True),
+)
+
+dacp_adapter_health_history = Table(
+    "ap_dacp_adapter_health_history", metadata,
+    Column("id", String(48), primary_key=True),
+    Column("adapter_name", String(64), ForeignKey("ap_dacp_adapter_registry.adapter_name"), nullable=False, index=True),
+    Column("state", String(32), nullable=False),
+    Column("health_check_ok", Boolean, nullable=False, server_default=text("FALSE")),
+    Column("latency_ms", Integer, nullable=True),
+    Column("error_message", Text, nullable=True),
+    Column("checked_at", BigInteger, nullable=False),
+)
+
+dacp_agent_registry = Table(
+    "ap_dacp_agent_registry", metadata,
+    Column("agent_id", String(48), primary_key=True),
+    Column("adapter_name", String(64), ForeignKey("ap_dacp_adapter_registry.adapter_name"), nullable=False, index=True),
+    Column("upstream_agent_id", String(128), nullable=True),
+    Column("display_name", String(150), nullable=True),
+    Column("tenant_id", String(32), ForeignKey("ap_merchants.id"), nullable=True, index=True),
+    Column("capabilities", Text, nullable=True),
+    Column("state", String(32), nullable=False, server_default=text("'CONNECTED'")),
+    Column("last_heartbeat", BigInteger, nullable=True),
+    Column("created_at", BigInteger, nullable=False),
+    Column("updated_at", BigInteger, nullable=False),
+)
+
+dacp_agent_capabilities = Table(
+    "ap_dacp_agent_capabilities", metadata,
+    Column("id", String(48), primary_key=True),
+    Column("agent_id", String(48), ForeignKey("ap_dacp_agent_registry.agent_id"), nullable=False, index=True),
+    Column("skill_id", String(128), nullable=False),
+    Column("skill_name", String(150), nullable=False),
+    Column("version", String(32), nullable=True),
+    Column("description", Text, nullable=True),
+    Column("restricted", Boolean, nullable=False, server_default=text("FALSE")),
+    Column("created_at", BigInteger, nullable=False),
+)
+
+dacp_execution_jobs = Table(
+    "ap_dacp_execution_jobs", metadata,
+    Column("job_id", String(48), primary_key=True),
+    Column("adapter_name", String(64), ForeignKey("ap_dacp_adapter_registry.adapter_name"), nullable=False, index=True),
+    Column("agent_id", String(48), ForeignKey("ap_dacp_agent_registry.agent_id"), nullable=True, index=True),
+    Column("merchant_id", String(32), ForeignKey("ap_merchants.id"), nullable=True, index=True),
+    Column("task_type", String(64), nullable=False),
+    Column("task_payload", Text, nullable=True),
+    Column("status", String(32), nullable=False, server_default=text("'PENDING'")),
+    Column("result", Text, nullable=True),
+    Column("error_message", Text, nullable=True),
+    Column("attempts", Integer, nullable=False, server_default=text("0")),
+    Column("max_attempts", Integer, nullable=False, server_default=text("5")),
+    Column("next_retry_at", BigInteger, nullable=True),
+    Column("created_at", BigInteger, nullable=False),
+    Column("updated_at", BigInteger, nullable=False),
+    Column("completed_at", BigInteger, nullable=True),
+)
+
+dacp_execution_receipts = Table(
+    "ap_dacp_execution_receipts", metadata,
+    Column("receipt_id", String(48), primary_key=True),
+    Column("job_id", String(48), ForeignKey("ap_dacp_execution_jobs.job_id"), nullable=False, index=True),
+    Column("adapter_name", String(64), nullable=False),
+    Column("task_type", String(64), nullable=False),
+    Column("receipt_payload", Text, nullable=False),
+    Column("idempotency_key", String(128), nullable=False, unique=True),
+    Column("received_at", BigInteger, nullable=False),
+    Column("verified", Boolean, nullable=False, server_default=text("FALSE")),
+)
+
+dacp_observation_provenance = Table(
+    "ap_dacp_observation_provenance", metadata,
+    Column("provenance_id", String(48), primary_key=True),
+    Column("adapter_name", String(64), nullable=False),
+    Column("source_type", String(64), nullable=False),
+    Column("source_id", String(128), nullable=False),
+    Column("order_id", String(48), ForeignKey("ap_orders.id"), nullable=True, index=True),
+    Column("merchant_id", String(32), ForeignKey("ap_merchants.id"), nullable=True, index=True),
+    Column("amount_paise", Integer, nullable=True),
+    Column("transaction_reference", String(128), nullable=True),
+    Column("evidence_digest", String(64), nullable=False),
+    Column("received_at", BigInteger, nullable=False),
+    Column("consumed", Boolean, nullable=False, server_default=text("FALSE")),
+    Column("consumed_at", BigInteger, nullable=True),
+)
+
+dacp_integration_audit_events = Table(
+    "ap_dacp_integration_audit_events", metadata,
+    Column("id", String(48), primary_key=True),
+    Column("adapter_name", String(64), nullable=False, index=True),
+    Column("event_type", String(64), nullable=False),
+    Column("event_detail", Text, nullable=True),
+    Column("actor", String(128), nullable=True),
+    Column("created_at", BigInteger, nullable=False),
+)
+
 def isolated_database_url():
     configured = os.environ.get("AGENTIC_DATABASE_URL")
     if not configured:
@@ -621,6 +756,7 @@ def ensure_schema(engine):
             "ap_callback_outbox": {"payload_json": "TEXT", "daace_id": "VARCHAR(48)"},
             "ap_email_test_observations": {"order_reference": "VARCHAR(35)"},
             "ap_daace_instances": {"test_session_digest": "VARCHAR(48)"},
+            "ap_dacp_adapter_registry": {"secret_arn": "VARCHAR(512)"},
         }.items():
             columns = {c["name"] for c in inspector.get_columns(table)}
             for name, definition in additions.items():

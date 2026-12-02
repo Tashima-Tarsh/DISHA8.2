@@ -14,6 +14,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends tesseract-ocr t
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt && useradd --system agenticpay
 COPY checkout checkout
+COPY recovery-agent recovery-agent
 USER agenticpay
 RUN python -c "import ssl; ctx = ssl.create_default_context(cafile='/opt/disha/rds-ca.pem'); assert ctx.cert_store_stats()['x509_ca'] > 0"
 ENTRYPOINT ["python", "-m", "checkout.production_entrypoint"]
