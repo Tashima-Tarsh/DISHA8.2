@@ -281,7 +281,7 @@ export const MerchantPortal: React.FC = () => {
     const amt = Number(amountInr)
     const minor = Math.round(amt * 100)
     if (!Number.isFinite(amt) || !Number.isSafeInteger(minor) || minor < 100 || minor > 10000000 || Math.abs(amt * 100 - minor) > 0.000001) {
-      setStatusNotice('Enter an amount from ?1 to ?1,00,000 with at most two decimal places.')
+      setStatusNotice('Enter an amount from ₹1 to ₹1,00,000 with at most two decimal places.')
       return
     }
     try {
@@ -371,6 +371,7 @@ export const MerchantPortal: React.FC = () => {
 
   const orderColumns = useMemo<ColumnDef<LedgerEntry & { checkout: boolean }>[]>(
     () => [
+      { accessorKey: 'record_kind', header: 'Payment Type', cell: ({ row }) => row.original.record_kind === 'DAACE_SESSION' ? 'DAACE' : row.original.record_kind === 'BANK_CREDIT' ? 'Bank credit' : 'Checkout' },
       { accessorKey: 'order_id', header: 'Order / Record Reference', cell: ({ row }) => <span title={row.original.order_id} className="font-mono text-[11px]">{row.original.checkout ? row.original.order_id.slice(0, 16) + '.' : row.original.order_id}</span> },
       { accessorKey: 'reference', header: 'RRN', cell: ({ row }) => <span className="font-mono text-[11px]">{row.original.reference || '-'}</span> },
       { accessorKey: 'payer_name', header: 'Received From', cell: ({ row }) => <span className="text-[#525B58]">{row.original.payer_name || '-'}</span> },
@@ -385,14 +386,14 @@ export const MerchantPortal: React.FC = () => {
           return (
             <div>
               <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${entry.reconciliation_state === 'RECONCILED' ? 'bg-[#ECFDF5] text-[#065F46]' : 'bg-[#FEF3C7] text-[#B45309]'}`}>
-                {unmatched ? 'Bank credit received � order unmatched' : entry.evidence_status}
+                {unmatched ? 'Payment received · Order not linked' : entry.evidence_status}
               </span>
               {matchedEmail && <span className="mt-1 block text-[10px] text-[#525B58]">Bank email matched to this order</span>}
             </div>
           )
         },
       },
-      { id: 'checkout', header: 'Session', cell: ({ row }) => row.original.checkout ? <a href={`https://checkout.disha8-2.thenitishkr.in/checkout/${encodeURIComponent(row.original.order_id)}`} target="_blank" rel="noreferrer" className="text-[#065F46] font-semibold hover:underline">Open ?</a> : <span>-</span> },
+      { id: 'checkout', header: 'Session', cell: ({ row }) => row.original.checkout ? <a href={`https://checkout.disha8-2.thenitishkr.in/checkout/${encodeURIComponent(row.original.order_id)}`} target="_blank" rel="noreferrer" className="text-[#065F46] font-semibold hover:underline">Open ↗</a> : <span>-</span> },
     ], []
   )
 
@@ -531,7 +532,7 @@ export const MerchantPortal: React.FC = () => {
       {/* Warm Pearl Sidebar */}
       <aside
         className={`fixed lg:static inset-y-0 left-0 z-40 w-[264px] bg-white border-r border-[#E5E0D5] flex flex-col justify-between transition-transform duration-200 ${
-          sidebarOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'
+          sidebarOpen ↗ 'translate-x-0' : '-translate-x-full lg:translate-x-0'
         }`}
       >
         <div>
@@ -655,7 +656,7 @@ export const MerchantPortal: React.FC = () => {
                     {ov ? `${ov.pending_payments} / ${ov.reconciliation_exceptions}` : 'Unavailable'}
                   </div>
                   <div className="text-xs text-[#525B58] mt-1">
-                    {ov ? `${ov.failed_transactions} failed � ${ov.reversed_transactions} reversed` : 'Awaiting API'}
+                    {ov ? `${ov.failed_transactions} failed · ${ov.reversed_transactions} reversed` : 'Awaiting API'}
                   </div>
                 </div>
 
@@ -713,7 +714,7 @@ export const MerchantPortal: React.FC = () => {
                     Create Checkout Session (120s Max Window)
                   </h2>
                   <p className="text-xs text-[#525B58]">
-                    P2P rotates across registered UPIs (?70,000/day cap). P2M uses a fixed merchant UPI.
+                    P2P rotates across registered UPIs (₹70,000/day cap). P2M uses a fixed merchant UPI.
                   </p>
                 </div>
                 <form onSubmit={handleCreateCheckout} className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -799,7 +800,7 @@ export const MerchantPortal: React.FC = () => {
                   <div>
                     <h3 className="disha-saas-heading text-base font-bold text-[#1C2120]">Transaction History</h3>
                     <p className="text-xs text-[#525B58]">
-                      Observation status is tracked separately from authoritative financial verification.
+                      View payments received and their checkout status.
                     </p>
                   </div>
                   <button
@@ -869,7 +870,7 @@ export const MerchantPortal: React.FC = () => {
                     <div className="disha-tabular text-lg font-bold mt-1">{formatINR(upiIntelQ.data.summary.observed_credits_paise)}</div>
                   </div>
                   <div className="disha-card p-4">
-                    <div className="text-[10px] font-semibold uppercase tracking-wider text-[#B45309]">Pending Verify</div>
+                    <div className="text-[10px] font-semibold uppercase tracking-wider text-[#B45309]">Awaiting Match</div>
                     <div className="disha-tabular text-lg font-bold text-[#B45309] mt-1">{formatINR(upiIntelQ.data.summary.pending_verification_paise)}</div>
                   </div>
                   <div className="disha-card-champagne p-4">
@@ -918,8 +919,8 @@ export const MerchantPortal: React.FC = () => {
                         (upiIntelQ.data?.accounts || []).map((a) => (
                           <tr key={a.id}>
                             <td className="py-3 pr-4 font-mono">{a.vpa}</td>
-                            <td className="py-3 pr-4">{a.holder} � {a.bank} ({a.last4})</td>
-                            <td className="py-3 pr-4">{a.account_type}{a.mcc ? ` � ${a.mcc}` : ''}</td>
+                            <td className="py-3 pr-4">{a.holder} · {a.bank} (••••{a.last4})</td>
+                            <td className="py-3 pr-4">{a.account_type}{a.mcc ? ` · ${a.mcc}` : ''}</td>
                             <td className="py-3 pr-4">
                               <span
                                 className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
@@ -931,9 +932,9 @@ export const MerchantPortal: React.FC = () => {
                                 {a.health_status}
                               </span>
                             </td>
-                            <td className="py-3 pr-4">{a.daily_count} � {formatINR(a.daily_volume_paise)}</td>
-                            <td className="py-3 pr-4">{Math.round(a.success_rate * 100)}%</td>
-                            <td className="py-3 font-mono text-[11px]">{a.device_id ? `${a.device_id} (${a.worker_status})` : 'Unassigned'}</td>
+                            <td className="py-3 pr-4">{a.daily_count} · {formatINR(a.daily_volume_paise)}</td>
+                            <td className="py-3 pr-4">{a.daily_count > 0 && typeof a.success_rate === 'number' ? `${Math.round(a.success_rate * 100)}%` : 'N/A'}</td>
+                            <td className="py-3 font-mono text-[11px]">{observerQ.data?.receiving_vpa === a.vpa ? (observerQ.data.status === 'CONNECTED_MONITORING' ? 'Email connected' : 'Check email connection') : a.device_id ? 'Phone assigned' : 'Not connected'}</td>
                           </tr>
                         ))
                       )}
@@ -1046,7 +1047,7 @@ export const MerchantPortal: React.FC = () => {
                   <div key={d.device_id} className="p-4 rounded-xl bg-[#FAF8F4] border border-[#E5E0D5] flex items-center justify-between">
                     <div>
                       <div className="font-mono text-xs font-bold">{d.device_id}</div>
-                      <p className="text-xs text-[#525B58]">Agent: {d.agent_id || 'Not assigned'} � Last heartbeat: {d.last_heartbeat ? formatDateTimeIN(d.last_heartbeat) : 'Unavailable'} � App: {d.app_version || 'Unavailable'}</p>
+                      <p className="text-xs text-[#525B58]">Agent: {d.agent_id || 'Not assigned'} · Last heartbeat: {d.last_heartbeat ? formatDateTimeIN(d.last_heartbeat) : 'Unavailable'} · App: {d.app_version || 'Unavailable'}</p>
                     </div>
                     <span className="text-xs font-semibold">{d.state}</span>
                   </div>
@@ -1077,7 +1078,7 @@ export const MerchantPortal: React.FC = () => {
                   !runtimeAgentsQ.data?.agents.length ? <p className="text-xs text-[#525B58]">No runtime agents assigned.</p> :
                   runtimeAgentsQ.data.agents.map(agent => (
                     <div key={agent.agent_id} className="p-3 rounded-xl bg-[#FAF8F4] border border-[#E5E0D5] text-xs flex justify-between">
-                      <span>{agent.agent_id} � {agent.adapter_name}</span><span>{agent.state || 'Status unavailable'}</span>
+                      <span>{agent.agent_id} · {agent.adapter_name}</span><span>{agent.state || 'Status unavailable'}</span>
                     </div>
                   ))}
               </div>
@@ -1088,7 +1089,7 @@ export const MerchantPortal: React.FC = () => {
                   !runtimeJobsQ.data?.jobs.length ? <p className="text-xs text-[#525B58]">No execution jobs recorded.</p> :
                   runtimeJobsQ.data.jobs.map(job => (
                     <div key={job.job_id} className="p-3 rounded-xl bg-[#FAF8F4] border border-[#E5E0D5] text-xs flex justify-between">
-                      <span>{job.task_type} � {job.job_id}</span><span>{job.status}</span>
+                      <span>{job.task_type} · {job.job_id}</span><span>{job.status}</span>
                     </div>
                   ))}
               </div>
@@ -1099,7 +1100,7 @@ export const MerchantPortal: React.FC = () => {
                   !agentsQ.data?.length ? <p className="text-xs text-[#525B58]">No active observation sessions assigned.</p> :
                   agentsQ.data.map(ag => (
                     <div key={ag.agent_id} className="p-3 rounded-xl bg-[#FAF8F4] border border-[#E5E0D5] text-xs flex justify-between">
-                      <span>{ag.agent_id} � {ag.vpa} ({ag.bank})</span><span>{ag.state}</span>
+                      <span>{ag.agent_id} · {ag.vpa} ({ag.bank})</span><span>{ag.state}</span>
                     </div>
                   ))}
               </div>
@@ -1121,7 +1122,7 @@ export const MerchantPortal: React.FC = () => {
                 </div>
                 <div className="p-3 rounded-lg bg-[#FAF8F4] border border-[#E5E0D5] flex justify-between">
                   <span className="text-[#525B58]">Operational Policy</span>
-                  <span className="font-semibold">Non-custodial � Fail-closed settlement</span>
+                  <span className="font-semibold">Non-custodial · Fail-closed settlement</span>
                 </div>
               </div>
             </div>
