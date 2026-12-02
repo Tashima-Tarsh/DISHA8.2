@@ -348,7 +348,8 @@ def test_slice_received_alert_with_masked_account_and_table_rrn(monkeypatch):
     parsed=parse_verified_message(msg.as_bytes(),"owner@gmail.com","noreply@slice.bank.in","test@bank","4784",counts)
     assert parsed and parsed["amount_minor"]==100 and parsed["reference"]=="123456789012"
     assert parsed["order_reference"] is None
-    assert set(parsed)=={"reference","order_reference","amount_minor","sent_at","message_digest"}
+    assert set(parsed)=={"reference","order_reference","amount_minor","sent_at","message_digest","payer_name"}
+    assert parsed["payer_name"]=="Test Payer"
     assert not counts
 
 
