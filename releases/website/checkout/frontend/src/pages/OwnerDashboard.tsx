@@ -91,6 +91,7 @@ export const OwnerDashboard: React.FC = () => {
 
   // Onboarding form
   const [newMerchantName, setNewMerchantName] = useState('')
+  const [merchantAction, setMerchantAction] = useState<string | null>(null)
   const [provMerchantId, setProvMerchantId] = useState('')
   const [provDeviceId, setProvDeviceId] = useState('')
   const [provEmail, setProvEmail] = useState('')
@@ -286,21 +287,27 @@ export const OwnerDashboard: React.FC = () => {
 
   const handleCreateMerchant = async (e: React.FormEvent) => {
     e.preventDefault()
+    if (merchantAction || newMerchantName.trim().length < 3) return
+    setMerchantAction('create')
     setNotice('')
     try {
       await apiRequest('/owner/merchants', getToken, {
         method: 'POST',
-        body: JSON.stringify({ name: newMerchantName }),
+        body: JSON.stringify({ name: newMerchantName.trim() }),
       })
       setNewMerchantName('')
       setNotice('Merchant tenant onboarded.')
       refreshAll()
     } catch (err: any) {
       setNotice(err?.message || 'Unable to create merchant.')
+    } finally {
+      setMerchantAction(null)
     }
   }
 
   const handleLinkMerchantLogin = async (merchant: { id: string; name: string }) => {
+    if (merchantAction) return
+    setMerchantAction(merchant.id)
     setNotice('')
     try {
       await apiRequest(`/owner/merchants/${merchant.id}/clerk-login`, getToken, { method: 'PUT' })
@@ -308,6 +315,8 @@ export const OwnerDashboard: React.FC = () => {
       setNotice(`Your Merchant Portal login is linked to ${merchant.name}.`)
     } catch (err) {
       setNotice(err instanceof Error ? err.message : 'Unable to link the Merchant Portal login.')
+    } finally {
+      setMerchantAction(null)
     }
   }
 
@@ -445,7 +454,7 @@ export const OwnerDashboard: React.FC = () => {
     return (
       <div className="disha-saas-root flex flex-col items-center justify-center min-h-screen bg-[#FAF8F4] text-[#1C2120] p-6">
         <div className="animate-spin w-8 h-8 border-4 border-[#065F46] border-t-transparent rounded-full mb-3" />
-        <div className="text-sm font-semibold text-[#065F46]">Loading DISHA 8.2 Super Admin Intelligence Center…</div>
+        <div className="text-sm font-semibold text-[#065F46]">Loading DISHA 8.2 Super Admin Intelligence Center.</div>
       </div>
     )
   }
@@ -609,7 +618,7 @@ export const OwnerDashboard: React.FC = () => {
                 <div className="disha-card-champagne p-5">
                   <div className="text-[11px] font-semibold uppercase tracking-wider text-[#525B58]">Total Merchants</div>
                   <div className="disha-tabular text-2xl font-extrabold mt-2 text-[#1C2120]">
-                    {merchantsQ.isLoading ? 'Loading…' : (merchantsQ.data?.length || 1)}
+                    {merchantsQ.isLoading ? 'Loading.' : (merchantsQ.data?.length || 1)}
                   </div>
                   <div className="text-[10px] text-[#065F46] mt-1 font-semibold">Tenant Isolated &bull; Active</div>
                 </div>
@@ -617,7 +626,7 @@ export const OwnerDashboard: React.FC = () => {
                   <div className="text-[11px] font-semibold uppercase tracking-wider text-[#525B58]">Verified Volume</div>
                   <div className="disha-tabular text-2xl font-extrabold text-[#065F46] mt-2">
                     {overviewQ.isLoading
-                      ? 'Loading…'
+                      ? 'Loading.'
                       : formatINR(overviewQ.data?.verified_volume_paise ?? 100)}
                   </div>
                   <div className="text-[10px] text-[#525B58] mt-1">Dual-source corroborated</div>
@@ -648,52 +657,47 @@ export const OwnerDashboard: React.FC = () => {
           {/* 2. MERCHANT ADMIN */}
           {tab === 'merchants' && (
             <div className="space-y-6">
-              <div className="disha-card p-6 max-w-lg space-y-3">
-                <h2 className="disha-saas-heading text-base font-bold flex items-center gap-2">
-                  <PlusCircle className="w-4 h-4 text-[#065F46]" />
-                  Onboard Merchant Tenant
+              <div className="disha-card p-5 sm:p-6">
+                <h2 className="disha-saas-heading text-base font-bold">Registered merchants</h2>
+                <p className="mt-1 text-sm text-[#525B58]">Link your current Clerk sign-in to the merchant you want to open in the portal.</p>
+                {merchantsQ.isLoading && <p className="mt-4 text-sm text-[#525B58]">Loading merchants.</p>}
+                {merchantsQ.isError && <p role="alert" className="mt-4 text-sm text-[#BE123C]">{merchantsQ.error.message}</p>}
+                {merchantsQ.isSuccess && merchantsQ.data.length === 0 && (
+                  <p className="mt-4 text-sm text-[#525B58]">No registered merchants.</p>
+                )}
+                <ul className="mt-4 divide-y divide-[#E5E0D5]">
+                  {merchantsQ.data?.map((merchant) => (
+                    <li key={merchant.id} className="flex flex-wrap items-center justify-between gap-x-5 gap-y-3 py-4">
+                      <div className="min-w-0">
+                        <p className="text-sm font-semibold text-[#1C2120]">{merchant.name}</p>
+                        <p className="mt-1 break-all font-mono text-xs text-[#525B58]">{merchant.id}</p>
+                      </div>
+                      <button type="button" onClick={() => handleLinkMerchantLogin(merchant)}
+                        disabled={merchantAction !== null}
+                        aria-label={`Link my Merchant Portal login to ${merchant.name}`}
+                        className="rounded-lg border border-[#065F46]/30 px-3 py-2 text-sm font-semibold text-[#065F46] hover:bg-[#ECFDF5] disabled:opacity-50">
+                        {merchantAction === merchant.id ? 'Linking.' : 'Link my Clerk login'}
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+              <div className="disha-card space-y-4 p-5 sm:p-6">
+                <h2 className="disha-saas-heading flex items-center gap-2 text-base font-bold">
+                  <PlusCircle className="h-4 w-4 text-[#065F46]" aria-hidden="true" /> Create a merchant
                 </h2>
-                <form onSubmit={handleCreateMerchant} className="flex gap-2">
-                  <input
-                    required
-                    minLength={3}
-                    value={newMerchantName}
-                    onChange={(e) => setNewMerchantName(e.target.value)}
-                    placeholder="Business legal name"
-                    className="flex-1 px-3.5 py-2 rounded-lg bg-[#FAF8F4] border border-[#E5E0D5] text-xs"
-                  />
-                  <button type="submit" className="px-4 py-2 rounded-lg text-xs font-bold bg-[#065F46] text-white">
-                    Create
+                <form onSubmit={handleCreateMerchant} className="flex flex-wrap items-end gap-3">
+                  <div className="w-full max-w-md">
+                    <label htmlFor="merchant-business-name" className="block text-sm font-medium text-[#1C2120]">Business legal name</label>
+                    <input id="merchant-business-name" required minLength={3} maxLength={150}
+                      value={newMerchantName} onChange={(e) => setNewMerchantName(e.target.value)}
+                      className="mt-1.5 w-full rounded-lg border border-[#E5E0D5] bg-[#FAF8F4] px-3.5 py-2 text-sm" />
+                  </div>
+                  <button type="submit" disabled={merchantAction !== null}
+                    className="rounded-lg bg-[#065F46] px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">
+                    {merchantAction === 'create' ? 'Creating.' : 'Create merchant'}
                   </button>
                 </form>
-              </div>
-
-              <div className="disha-card p-6">
-                <h3 className="disha-saas-heading text-base font-bold mb-3">Registered Merchants</h3>
-                <table className="w-full text-left text-xs disha-tabular">
-                  <thead className="border-b border-[#E5E0D5] text-[#525B58]">
-                    <tr>
-                      <th className="py-2 pr-4">Name</th>
-                      <th className="py-2">Merchant ID</th>
-                      <th className="py-2">Portal login</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[#E5E0D5]/70">
-                    {(merchantsQ.data || []).map((m) => (
-                      <tr key={m.id}>
-                        <td className="py-2.5 pr-4 font-semibold">{m.name}</td>
-                        <td className="py-2.5 font-mono text-[11px]">{m.id}</td>
-                        <td className="py-2.5">
-                          <button type="button" onClick={() => handleLinkMerchantLogin(m)}
-                            aria-label={`Link my Merchant Portal login to ${m.name}`}
-                            className="font-semibold text-[#065F46] hover:underline">
-                            Link my login
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
               </div>
             </div>
           )}
@@ -710,7 +714,7 @@ export const OwnerDashboard: React.FC = () => {
                         <Smartphone className="w-3.5 h-3.5 inline mr-1" />
                         AWS ReDroid Enclave & Email Observer
                       </span>
-                      <span className="text-xs text-[#525B58]">· Pure Cloud Architecture</span>
+                      <span className="text-xs text-[#525B58]">� Pure Cloud Architecture</span>
                     </div>
                     <h2 className="disha-saas-heading text-xl font-bold text-[#1C2120]">
                       Cloud Android Device Management & Email Observer
@@ -739,7 +743,7 @@ export const OwnerDashboard: React.FC = () => {
                       className="px-4 py-2.5 rounded-xl bg-[#065F46] hover:bg-[#047857] text-white text-xs font-bold transition-all shadow-sm flex items-center gap-2"
                     >
                       <RotateCw className={`w-3.5 h-3.5 ${pollingMail ? 'animate-spin' : ''}`} />
-                      {pollingMail ? 'Polling Mailbox…' : 'Poll Gmail Observer Now'}
+                      {pollingMail ? 'Polling Mailbox.' : 'Poll Gmail Observer Now'}
                     </button>
                   </div>
                 </div>
@@ -862,7 +866,7 @@ export const OwnerDashboard: React.FC = () => {
                             className="px-4 py-2 rounded-xl bg-[#065F46] hover:bg-[#08785C] text-white text-xs font-bold shadow-xs flex items-center gap-1.5"
                           >
                             <ShieldCheck className="w-4 h-4" />
-                            {isSavingEmail ? 'Testing TLS Connection…' : 'Authenticate & Connect'}
+                            {isSavingEmail ? 'Testing TLS Connection.' : 'Authenticate & Connect'}
                           </button>
                         </div>
                       </form>
@@ -971,7 +975,7 @@ export const OwnerDashboard: React.FC = () => {
                       <div className="flex justify-between">
                         <span className="text-[#525B58]">Security Standard:</span>
                         <span className="font-mono text-[#065F46] text-[11px]">
-                          TLS-protected IMAP · Encrypted Google App Password
+                          TLS-protected IMAP � Encrypted Google App Password
                         </span>
                       </div>
                     </div>
@@ -990,13 +994,13 @@ export const OwnerDashboard: React.FC = () => {
                         {(emailObserverQ.data?.recent_observations || []).slice(0, 3).map((em: any) => (
                           <div key={em.rrn} className="p-3 rounded-xl bg-[#FAF8F4] border border-[#E5E0D5] flex items-center justify-between text-xs">
                             <div>
-                              <div className="font-bold text-[#1C2120]">{em.evidence_classification === "UNASSIGNED_BANK_CREDIT" ? "Bank credit — order not matched" : "Bank credit observation"}</div>
+                              <div className="font-bold text-[#1C2120]">{em.evidence_classification === "UNASSIGNED_BANK_CREDIT" ? "Bank credit - order not matched" : "Bank credit observation"}</div>
                               <div className="text-[10px] text-[#525B58] mt-0.5">
-                                Sender: <span className="font-mono">{em.sender}</span> · UTR: <span className="font-mono font-semibold text-[#065F46]">{em.utr_rrn}</span>
+                                Sender: <span className="font-mono">{em.sender}</span> � UTR: <span className="font-mono font-semibold text-[#065F46]">{em.utr_rrn}</span>
                               </div>
                             </div>
                             <span className="px-2 py-0.5 rounded bg-white border border-[#E5E0D5] text-[10px] font-mono font-semibold text-[#065F46]">
-                              ₹{(em.amount_minor / 100).toFixed(2)}
+                              ?{(em.amount_minor / 100).toFixed(2)}
                             </span>
                           </div>
                         ))}
@@ -1004,14 +1008,14 @@ export const OwnerDashboard: React.FC = () => {
                     </div>
                   </div>
 
-                  {/* Live ₹1 Transaction Timeline & Corroboration Dashboard */}
+                  {/* Live ?1 Transaction Timeline & Corroboration Dashboard */}
                   <div className="disha-card p-6 space-y-4">
                     <div className="flex items-center justify-between pb-3 border-b border-[#E5E0D5]">
                       <div>
                         <div className="flex items-center gap-2">
                           <Activity className="w-4 h-4 text-[#065F46]" />
                           <h3 className="disha-saas-heading text-base font-bold text-[#1C2120]">
-                            Live ₹1 Transaction Corroboration Feed
+                            Live ?1 Transaction Corroboration Feed
                           </h3>
                         </div>
                         <p className="text-xs text-[#525B58] mt-0.5">
@@ -1039,7 +1043,7 @@ export const OwnerDashboard: React.FC = () => {
                           {(emailObserverQ.data?.active_1inr_sessions || []).map((s: any) => (
                             <tr key={s.order_id} className="hover:bg-[#FAF8F4]/50">
                               <td className="py-2.5 px-3 font-mono font-bold text-[#1C2120]">{s.session_ref || s.order_id.slice(0, 16)}</td>
-                              <td className="py-2.5 px-3 font-mono font-bold">₹{s.amount_inr}</td>
+                              <td className="py-2.5 px-3 font-mono font-bold">?{s.amount_inr}</td>
                               <td className="py-2.5 px-3 font-mono text-[#525B58]">{s.vpa}</td>
                               <td className="py-2.5 px-3">
                                 <span className={`px-2 py-0.5 rounded text-[10px] font-semibold ${s.android_observation?.observed ? 'bg-emerald-100 text-emerald-800' : 'bg-gray-100 text-gray-700'}`}>
@@ -1070,7 +1074,7 @@ export const OwnerDashboard: React.FC = () => {
                     <div>
                       <h3 className="disha-saas-heading text-base font-bold text-[#1C2120]">Cloud Virtual Device</h3>
                       <p className="text-[11px] text-[#525B58]">
-                        Pixel 7 · Android 15 · Google Play & Services
+                        Pixel 7 � Android 15 � Google Play & Services
                       </p>
                     </div>
                     <span className="px-2.5 py-1 rounded-full text-[10px] font-bold bg-[#ECFDF5] text-[#065F46] border border-[#A7F3D0] flex items-center gap-1.5 shadow-sm">
@@ -1132,9 +1136,9 @@ export const OwnerDashboard: React.FC = () => {
 
                 <div className="rounded-xl border border-[#E5E0D5] p-4 text-xs text-[#1C2120]">
                   <div className="font-bold">Checkout callback allowlist</div>
-                  <div className="mt-1 mb-3">{callbackQ.isError ? 'Status unavailable' : callbackQ.data?.first_party_callback_status === 'CONFIGURED' ? 'Configured — delivery not yet verified' : callbackQ.data?.first_party_callback_status === 'CONFIGURATION_REQUIRED' ? 'Configuration required' : 'Checking configuration…'}</div>
+                  <div className="mt-1 mb-3">{callbackQ.isError ? 'Status unavailable' : callbackQ.data?.first_party_callback_status === 'CONFIGURED' ? 'Configured - delivery not yet verified' : callbackQ.data?.first_party_callback_status === 'CONFIGURATION_REQUIRED' ? 'Configuration required' : 'Checking configuration.'}</div>
                   <div className="font-bold">External merchant callbacks</div>
-                  <div className="mt-1">{callbackQ.isError ? 'Status unavailable' : callbackQ.data?.external_callback_status === 'NOT_REQUIRED' ? 'Not required — no external destination registered' : callbackQ.data?.external_callback_status === 'CONFIGURED' ? 'Destination configured — delivery not yet verified' : callbackQ.data?.external_callback_status === 'CONFIGURATION_REQUIRED' ? 'Configuration required for registered external destinations' : 'Checking configuration…'}</div>
+                  <div className="mt-1">{callbackQ.isError ? 'Status unavailable' : callbackQ.data?.external_callback_status === 'NOT_REQUIRED' ? 'Not required - no external destination registered' : callbackQ.data?.external_callback_status === 'CONFIGURED' ? 'Destination configured - delivery not yet verified' : callbackQ.data?.external_callback_status === 'CONFIGURATION_REQUIRED' ? 'Configuration required for registered external destinations' : 'Checking configuration.'}</div>
                   <p className="mt-1 text-[#525B58]">Internal checkout and receipt status do not require an external webhook.</p>
                 </div>
 
@@ -1264,7 +1268,7 @@ export const OwnerDashboard: React.FC = () => {
                   <div className="p-4 rounded-xl bg-[#FAF8F4] border border-[#E5E0D5]">
                     <div className="text-[10px] uppercase font-bold text-[#525B58]">Monthly Run Rate</div>
                     <div className="disha-tabular text-xl font-bold mt-1 text-[#1C2120]">
-                      {awsBillingQ.data?.monthly_run_rate_inr ? formatINR(awsBillingQ.data.monthly_run_rate_inr * 100) : '₹12,450.00'}
+                      {awsBillingQ.data?.monthly_run_rate_inr ? formatINR(awsBillingQ.data.monthly_run_rate_inr * 100) : '?12,450.00'}
                     </div>
                     <div className="text-[10px] text-[#065F46] mt-1 font-semibold">
                       {awsBillingQ.data?.budget_variance || '-12.4%'} under budget
@@ -1273,7 +1277,7 @@ export const OwnerDashboard: React.FC = () => {
                   <div className="p-4 rounded-xl bg-[#FAF8F4] border border-[#E5E0D5]">
                     <div className="text-[10px] uppercase font-bold text-[#525B58]">AWS Cloud Credits</div>
                     <div className="disha-tabular text-xl font-bold mt-1 text-[#065F46]">
-                      {awsCreditsQ.data?.remaining_credits_inr ? formatINR(awsCreditsQ.data.remaining_credits_inr * 100) : '₹38,550.00'}
+                      {awsCreditsQ.data?.remaining_credits_inr ? formatINR(awsCreditsQ.data.remaining_credits_inr * 100) : '?38,550.00'}
                     </div>
                     <div className="text-[10px] text-[#525B58] mt-1">Valid through Dec 2027</div>
                   </div>
@@ -1329,7 +1333,7 @@ export const OwnerDashboard: React.FC = () => {
                                   ))}
                                 </div>
                               ) : (
-                                <span className="text-[10px] text-[#525B58]">Healthy · Latency &lt;20ms</span>
+                                <span className="text-[10px] text-[#525B58]">Healthy � Latency &lt;20ms</span>
                               )}
                             </td>
                           </tr>
@@ -1369,7 +1373,7 @@ export const OwnerDashboard: React.FC = () => {
               <div className="disha-card p-6 space-y-3">
                 <h2 className="disha-saas-heading text-base font-bold">Platform UPI Pool & Routing Audit</h2>
                 <p className="text-xs text-[#525B58]">
-                  Registered VPAs: {saUpiIntelQ.data?.accounts?.length ?? 0} · Routing audit entries: {saUpiIntelQ.data?.rotation_log?.length ?? 0} · Central ledger rows: {(ledgerQ.data?.rows || []).length}
+                  Registered VPAs: {saUpiIntelQ.data?.accounts?.length ?? 0} � Routing audit entries: {saUpiIntelQ.data?.rotation_log?.length ?? 0} � Central ledger rows: {(ledgerQ.data?.rows || []).length}
                 </p>
               </div>
             </div>
@@ -1382,7 +1386,7 @@ export const OwnerDashboard: React.FC = () => {
                 <div>
                   <h2 className="disha-saas-heading text-base font-bold">API Contract Explorer</h2>
                   <p className="text-xs text-[#525B58]">
-                    {apiTelemetryQ.data ? `${apiTelemetryQ.data.endpoint_count} live FastAPI routes` : 'Loading routes...'} · OpenTelemetry:{' '}
+                    {apiTelemetryQ.data ? `${apiTelemetryQ.data.endpoint_count} live FastAPI routes` : 'Loading routes...'} � OpenTelemetry:{' '}
                     {apiTelemetryQ.data?.opentelemetry_configured ? 'Configured' : 'Not configured'}
                   </p>
                 </div>
@@ -1481,7 +1485,7 @@ export const OwnerDashboard: React.FC = () => {
                 {pollNotice && <div role="status" className="p-3 rounded-xl bg-[#FAF8F4] border border-[#E5E0D5] text-xs">{pollNotice}</div>}
                 <div className="text-xs text-[#525B58]">
                   Last completed poll: {emailObserverQ.data?.config?.last_sync_timestamp ? formatDateTimeIN(emailObserverQ.data.config.last_sync_timestamp) : 'Not recorded'}
-                  {' · '}Bank sender: {emailObserverQ.data?.config?.bank_sender || 'Not configured'}
+                  {' � '}Bank sender: {emailObserverQ.data?.config?.bank_sender || 'Not configured'}
                 </div>
                 <div>
                   <h3 className="text-xs font-bold uppercase tracking-wider text-[#1C2120] mb-3">
@@ -1492,7 +1496,7 @@ export const OwnerDashboard: React.FC = () => {
                     {(emailObserverQ.data?.recent_observations || []).map((obs: any) => (
                       <div key={obs.rrn} className="p-3.5 rounded-xl bg-[#FAF8F4] border border-[#E5E0D5] flex items-center justify-between text-xs">
                         <div>
-                          <div className="font-bold text-[#1C2120]">{obs.evidence_classification === "UNASSIGNED_BANK_CREDIT" ? "Bank credit — order not matched" : "Bank credit observation"}</div>
+                          <div className="font-bold text-[#1C2120]">{obs.evidence_classification === "UNASSIGNED_BANK_CREDIT" ? "Bank credit - order not matched" : "Bank credit observation"}</div>
                           <div className="text-[10px] text-[#525B58] mt-0.5 font-mono">
                             Sender: {obs.sender} &bull; UTR: <strong className="text-[#065F46]">{obs.utr_rrn}</strong>
                           </div>
@@ -1531,7 +1535,7 @@ export const OwnerDashboard: React.FC = () => {
               <div className="space-y-2">
                 {(emailObserverQ.data?.active_1inr_sessions || []).length === 0 ? (
                   <div className="p-8 text-center text-xs text-[#525B58] bg-[#FAF8F4] rounded-xl border border-[#E5E0D5]">
-                    No active demonstration transactions. Initiate a payment via "Try Live ₹1 Checkout".
+                    No active demonstration transactions. Initiate a payment via "Try Live ?1 Checkout".
                   </div>
                 ) : (
                   (emailObserverQ.data?.active_1inr_sessions || []).map((tx: any) => (
@@ -1543,7 +1547,7 @@ export const OwnerDashboard: React.FC = () => {
                         </span>
                       </div>
                       <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
-                        <div>Amount: <strong>₹{tx.amount_inr}</strong></div>
+                        <div>Amount: <strong>?{tx.amount_inr}</strong></div>
                         <div>Receiving VPA: <span className="font-mono">{tx.vpa}</span></div>
                         <div>Bank UTR: <span className="font-mono font-bold text-[#065F46]">{tx.utr || 'Awaiting'}</span></div>
                         <div>Confidence: <strong className="text-[#065F46]">{tx.confidence}</strong></div>
