@@ -367,10 +367,16 @@ class DurableExecutionWorker:
         """Atomically claim and dispatch the next due PENDING job.
 
         Returns the updated job record, or None if no job was available.
+        Uses PostgreSQL FOR UPDATE SKIP LOCKED for concurrent worker safety.
+        Falls back to plain SELECT for SQLite (test environments).
         """
         timestamp = int(time.time())
 
-        # Claim one due PENDING job
+        # Detect dialect for locking clause
+        dialect_name = conn.dialect.name
+        lock_clause = " FOR UPDATE SKIP LOCKED" if dialect_name == "postgresql" else ""
+
+        # Atomic claim: select one due PENDING job
         row = conn.execute(
             text(
                 "SELECT * FROM ap_dacp_execution_jobs "
@@ -378,7 +384,7 @@ class DurableExecutionWorker:
                 "AND attempts < max_attempts "
                 "AND next_retry_at <= :ts "
                 "ORDER BY created_at "
-                "LIMIT 1"
+                f"LIMIT 1{lock_clause}"
             ),
             {"ts": timestamp},
         ).mappings().first()
@@ -392,6 +398,9 @@ class DurableExecutionWorker:
         task_type = job["task_type"]
         attempts = job.get("attempts", 0) + 1
         max_attempts = job.get("max_attempts", 5)
+
+        # Generate idempotency key for this execution
+        idempotency_key = f"{job_id}:{task_type}:{attempts}"
 
         # Enforce adapter state before execution
         try:
@@ -545,12 +554,29 @@ class DurableExecutionWorker:
                 completed=False,
             )
 
-        # Record execution receipt
+        # Only mark COMPLETED if the upstream genuinely reported success
+        if result_status != "COMPLETED":
+            self._audit_event(conn, adapter_name, "EXECUTION_UNKNOWN_STATUS", {
+                "job_id": job_id,
+                "task_type": task_type,
+                "status": result_status,
+            })
+            return self._update_job(
+                conn, job_id,
+                status="PENDING",
+                error_message=f"Unknown execution status: {result_status}",
+                attempts=attempts,
+                next_retry_at=timestamp + (2 ** attempts),
+                completed=False,
+            )
+
+        # Record genuine execution receipt
         self._audit_event(conn, adapter_name, "EXECUTION_DISPATCHED", {
             "job_id": job_id,
             "task_type": task_type,
             "result": result if isinstance(result, dict) else {"raw": str(result)},
         })
+        self._record_execution_receipt(conn, job_id, adapter_name, task_type, result, idempotency_key)
 
         return self._update_job(
             conn, job_id,
@@ -558,6 +584,30 @@ class DurableExecutionWorker:
             result=result if isinstance(result, dict) else {"raw": str(result)},
             attempts=attempts,
             completed=True,
+        )
+
+    def _record_execution_receipt(
+        self,
+        conn: Connection,
+        job_id: str,
+        adapter_name: str,
+        task_type: str,
+        result: dict,
+        idempotency_key: str,
+    ) -> None:
+        """Persist a genuine execution receipt with idempotency key."""
+        now_ts = int(time.time())
+        receipt_id = "rcpt_" + uuid.uuid4().hex[:22]
+        conn.execute(
+            dacp_execution_receipts.insert().values(
+                receipt_id=receipt_id,
+                job_id=job_id,
+                adapter_name=adapter_name,
+                task_type=task_type,
+                receipt_payload=json.dumps(result if isinstance(result, dict) else {"raw": str(result)}, sort_keys=True),
+                idempotency_key=idempotency_key,
+                received_at=now_ts,
+            )
         )
 
     def _update_job(

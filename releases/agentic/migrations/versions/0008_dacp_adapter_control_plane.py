@@ -29,6 +29,8 @@ Column additions in this revision:
   timestamp for stale-health detection
   ap_dacp_execution_jobs.merchant_id (nullable VARCHAR(32), FK ap_merchants.id) —
   Tenant-scoped merchant ownership
+  ap_dacp_execution_receipts.idempotency_key (nullable VARCHAR(128)) — Idempotency
+  key for deduplicated execution receipts
   ap_dacp_observation_provenance.merchant_id (nullable VARCHAR(32), FK ap_merchants.id) —
   Tenant-scoped merchant ownership
 """
@@ -82,6 +84,16 @@ def upgrade():
         "ap_dacp_observation_provenance",
         ["merchant_id"],
     )
+    # ap_dacp_execution_receipts: add idempotency_key for deduplication
+    op.add_column(
+        "ap_dacp_execution_receipts",
+        sa.Column(
+            "idempotency_key",
+            sa.String(128),
+            nullable=False,
+            unique=True,
+        ),
+    )
 
 
 def downgrade():
@@ -100,3 +112,4 @@ def downgrade():
 
     op.drop_column("ap_dacp_adapter_registry", "last_checked")
     op.drop_column("ap_dacp_adapter_registry", "secret_arn")
+    op.drop_column("ap_dacp_execution_receipts", "idempotency_key")

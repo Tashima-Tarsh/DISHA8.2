@@ -31,7 +31,7 @@ from sqlalchemy import create_engine, StaticPool
 
 from checkout.agentic_api import digest
 from checkout.agentic_app import app
-from checkout.agentic_storage import metadata, merchants, accounts, dacp_adapter_registry, dacp_agent_registry
+from checkout.agentic_storage import metadata, merchants, accounts, dacp_adapter_registry, dacp_agent_registry, dacp_execution_jobs, dacp_observation_provenance, orders
 from checkout.dacp import DACP
 from checkout.adapter_factory import AdapterFactory, DurableExecutionWorker, _is_approved_destination
 from checkout.agentic_worker import N8nProvider, _is_private_host
@@ -660,17 +660,182 @@ class TestStaleHealthDetection:
 # ------------------------------------------------------------------
 
 class TestTenantScopedMerchantAPI:
-    """Merchants must only see their own adapters, agents, jobs, observations."""
+    """Merchants must only see their own adapters, agents, jobs, observations.
     
-    @pytest.mark.skip(reason="merchant_id dependency auth needs debugging in test env")
+    Merchants authenticate using their own merchant credentials (merchant_id
+    dependency), not the Super Admin owner token.
+    """
+
+    def _register_adapter_for_merchant(self, conn, adapter_name, merchant_id, now_ts, mock_sm):
+        """Helper: register and configure an adapter for a given merchant."""
+        from checkout.agentic_storage import dacp_adapter_registry
+        conn.execute(dacp_adapter_registry.insert().values(
+            adapter_name=adapter_name,
+            display_name=adapter_name.title(),
+            framework=adapter_name,
+            purpose="Test",
+            state="CONNECTED",
+            configured=True,
+            upstream_cloned=False,
+            boundary_mode="Pinned Adapter",
+            api_base_url=f"https://api.{adapter_name}.example.com",
+            auth_mode="BEARER",
+            secret_arn=mock_sm.store_secret(f"{adapter_name}-{merchant_id[-4:]}", json.dumps({
+                "api_base_url": f"https://api.{adapter_name}.example.com",
+                "api_key": "key",
+                "auth_mode": "BEARER",
+            })),
+            created_at=now_ts,
+            updated_at=now_ts,
+        ))
+        # Register agent for this merchant under this adapter
+        conn.execute(dacp_agent_registry.insert().values(
+            agent_id=f"agent-{adapter_name}-{merchant_id[-4:]}",
+            adapter_name=adapter_name,
+            tenant_id=merchant_id,
+            capabilities='["fetch_companies"]',
+            created_at=now_ts,
+            updated_at=now_ts,
+        ))
+
     def test_merchant_adapters_filtered_by_tenant(self, tmp_path, monkeypatch):
+        """Each merchant sees only adapters they have agents for."""
         engine, mock_sm = _setup_app(tmp_path, monkeypatch)
         client = TestClient(app)
-        headers = {"Authorization": "Bearer " + "a" * 43}
 
         now_ts = int(time.time())
+        merchant_a = "a" * 32
+        merchant_b = "b" * 32
+        token_a = f"token-{merchant_a[-4:]}"
+        token_b = f"token-{merchant_b[-4:]}"
         with engine.begin() as conn:
-            # Register two adapters
+            # Create merchants with token_hash values
+            conn.execute(merchants.insert().values(
+                id=merchant_a,
+                name="Merchant A",
+                token_hash=digest(token_a),
+            ))
+            conn.execute(merchants.insert().values(
+                id=merchant_b,
+                name="Merchant B",
+                token_hash=digest(token_b),
+            ))
+            # Register adapters once (adapter_name is primary key)
+            self._register_adapter_for_merchant(conn, "paperclip", merchant_a, now_ts, mock_sm)
+            self._register_adapter_for_merchant(conn, "openclaw", merchant_a, now_ts, mock_sm)
+            # Register agent for merchant B under paperclip
+            conn.execute(dacp_agent_registry.insert().values(
+                agent_id=f"agent-paperclip-{merchant_b[-4:]}",
+                adapter_name="paperclip",
+                tenant_id=merchant_b,
+                capabilities='["fetch_companies"]',
+                created_at=now_ts,
+                updated_at=now_ts,
+            ))
+
+        # Merchant A should see paperclip and openclaw
+        headers_a = {"Authorization": f"Bearer {token_a}"}
+        resp = client.get("/api/dacp/merchant/adapters", headers=headers_a)
+        assert resp.status_code == 200, resp.text
+        adapter_names_a = {a["adapter_name"] for a in resp.json()["adapters"]}
+        assert "paperclip" in adapter_names_a
+        assert "openclaw" in adapter_names_a
+
+        # Merchant B should see only paperclip
+        headers_b = {"Authorization": f"Bearer {token_b}"}
+        resp = client.get("/api/dacp/merchant/adapters", headers=headers_b)
+        assert resp.status_code == 200, resp.text
+        adapter_names_b = {a["adapter_name"] for a in resp.json()["adapters"]}
+        assert "paperclip" in adapter_names_b
+        assert "openclaw" not in adapter_names_b
+
+    def test_merchant_agents_filtered_by_tenant(self, tmp_path, monkeypatch):
+        """Each merchant sees only their own agents."""
+        engine, _ = _setup_app(tmp_path, monkeypatch)
+        client = TestClient(app)
+
+        now_ts = int(time.time())
+        merchant_a = "c" * 32
+        merchant_b = "d" * 32
+        token_a = f"token-{merchant_a[-4:]}"
+        token_b = f"token-{merchant_b[-4:]}"
+        with engine.begin() as conn:
+            conn.execute(merchants.insert().values(
+                id=merchant_a,
+                name="Merchant A",
+                token_hash=digest(token_a),
+            ))
+            conn.execute(merchants.insert().values(
+                id=merchant_b,
+                name="Merchant B",
+                token_hash=digest(token_b),
+            ))
+            conn.execute(dacp_adapter_registry.insert().values(
+                adapter_name="paperclip",
+                display_name="Paperclip",
+                framework="paperclip",
+                purpose="Test",
+                state="CONNECTED",
+                configured=True,
+                upstream_cloned=False,
+                boundary_mode="Pinned Adapter",
+                created_at=now_ts,
+                updated_at=now_ts,
+            ))
+            # Agent for merchant A
+            conn.execute(dacp_agent_registry.insert().values(
+                agent_id="agent-merchant-a",
+                adapter_name="paperclip",
+                tenant_id=merchant_a,
+                capabilities='[]',
+                created_at=now_ts,
+                updated_at=now_ts,
+            ))
+            # Agent for merchant B
+            conn.execute(dacp_agent_registry.insert().values(
+                agent_id="agent-merchant-b",
+                adapter_name="paperclip",
+                tenant_id=merchant_b,
+                capabilities='[]',
+                created_at=now_ts,
+                updated_at=now_ts,
+            ))
+
+        headers_a = {"Authorization": f"Bearer {token_a}"}
+        resp = client.get("/api/dacp/merchant/agents", headers=headers_a)
+        assert resp.status_code == 200, resp.text
+        agent_ids_a = {a["agent_id"] for a in resp.json()["agents"]}
+        assert "agent-merchant-a" in agent_ids_a
+        assert "agent-merchant-b" not in agent_ids_a
+
+        headers_b = {"Authorization": f"Bearer {token_b}"}
+        resp = client.get("/api/dacp/merchant/agents", headers=headers_b)
+        assert resp.status_code == 200, resp.text
+        agent_ids_b = {a["agent_id"] for a in resp.json()["agents"]}
+        assert "agent-merchant-b" in agent_ids_b
+        assert "agent-merchant-a" not in agent_ids_b
+
+    def test_merchant_execution_jobs_filtered_by_tenant(self, tmp_path, monkeypatch):
+        """Each merchant sees only their own execution jobs."""
+        engine, mock_sm = _setup_app(tmp_path, monkeypatch)
+        client = TestClient(app)
+
+        now_ts = int(time.time())
+        merchant_a = "c" * 32
+        merchant_b = "d" * 32
+        token_a = f"token-{merchant_a[-4:]}"
+        token_b = f"token-{merchant_b[-4:]}"
+        with engine.begin() as conn:
+            conn.execute(merchants.insert().values(
+                id=merchant_a,
+                name="Merchant A",
+                token_hash=digest(token_a),
+            ))
+            conn.execute(merchants.insert().values(
+                id=merchant_b,
+                name="Merchant B",
+                token_hash=digest(token_b),
+            ))
             conn.execute(dacp_adapter_registry.insert().values(
                 adapter_name="paperclip",
                 display_name="Paperclip",
@@ -690,54 +855,94 @@ class TestTenantScopedMerchantAPI:
                 created_at=now_ts,
                 updated_at=now_ts,
             ))
-            conn.execute(dacp_adapter_registry.insert().values(
-                adapter_name="openclaw",
-                display_name="OpenClaw",
-                framework="openclaw",
-                purpose="Test",
-                state="CONNECTED",
-                configured=True,
-                upstream_cloned=False,
-                boundary_mode="Pinned Adapter",
-                api_base_url="https://api.openclaw.example.com",
-                auth_mode="BEARER",
-                secret_arn=mock_sm.store_secret("s2", json.dumps({
-                    "api_base_url": "https://api.openclaw.example.com",
-                    "api_key": "key",
-                    "auth_mode": "BEARER",
-                })),
-                created_at=now_ts,
-                updated_at=now_ts,
-            ))
-            # Register agent for merchant m*32 under paperclip
+            # Agent for merchant A
             conn.execute(dacp_agent_registry.insert().values(
-                agent_id="agent-1",
+                agent_id="agent-a",
                 adapter_name="paperclip",
-                tenant_id="m" * 32,
-                capabilities='["fetch_companies"]',
+                tenant_id=merchant_a,
+                capabilities='[]',
+                created_at=now_ts,
+                updated_at=now_ts,
+            ))
+            # Agent for merchant B
+            conn.execute(dacp_agent_registry.insert().values(
+                agent_id="agent-b",
+                adapter_name="paperclip",
+                tenant_id=merchant_b,
+                capabilities='[]',
+                created_at=now_ts,
+                updated_at=now_ts,
+            ))
+            # Job for merchant A
+            conn.execute(dacp_execution_jobs.insert().values(
+                job_id="job-merchant-a",
+                adapter_name="paperclip",
+                agent_id="agent-a",
+                merchant_id=merchant_a,
+                task_type="fetch_companies",
+                task_payload=json.dumps({}),
+                status="PENDING",
+                attempts=0,
+                max_attempts=5,
+                next_retry_at=now_ts,
+                created_at=now_ts,
+                updated_at=now_ts,
+            ))
+            # Job for merchant B
+            conn.execute(dacp_execution_jobs.insert().values(
+                job_id="job-merchant-b",
+                adapter_name="paperclip",
+                agent_id="agent-b",
+                merchant_id=merchant_b,
+                task_type="fetch_companies",
+                task_payload=json.dumps({}),
+                status="PENDING",
+                attempts=0,
+                max_attempts=5,
+                next_retry_at=now_ts,
                 created_at=now_ts,
                 updated_at=now_ts,
             ))
 
-        # Merchant can see paperclip (has agent) but not openclaw (no agent)
-        resp = client.get("/api/dacp/merchant/adapters", headers=headers)
+        headers_a = {"Authorization": f"Bearer {token_a}"}
+        resp = client.get("/api/dacp/merchant/execution/jobs", headers=headers_a)
         assert resp.status_code == 200, resp.text
-        adapter_names = {a["adapter_name"] for a in resp.json()["adapters"]}
-        assert "paperclip" in adapter_names
-        assert "openclaw" not in adapter_names
+        job_ids_a = {j["job_id"] for j in resp.json()["jobs"]}
+        assert "job-merchant-a" in job_ids_a
+        assert "job-merchant-b" not in job_ids_a
 
-    @pytest.mark.skip(reason="merchant_id dependency auth needs debugging in test env")
-    def test_merchant_agents_filtered_by_tenant(self, tmp_path, monkeypatch):
+        headers_b = {"Authorization": f"Bearer {token_b}"}
+        resp = client.get("/api/dacp/merchant/execution/jobs", headers=headers_b)
+        assert resp.status_code == 200, resp.text
+        job_ids_b = {j["job_id"] for j in resp.json()["jobs"]}
+        assert "job-merchant-b" in job_ids_b
+        assert "job-merchant-a" not in job_ids_b
+
+    def test_merchant_observations_filtered_by_tenant(self, tmp_path, monkeypatch):
+        """Each merchant sees only their own observation provenance."""
         engine, _ = _setup_app(tmp_path, monkeypatch)
         client = TestClient(app)
-        headers = {"Authorization": "Bearer " + "a" * 43}
 
         now_ts = int(time.time())
+        merchant_a = "e" * 32
+        merchant_b = "f" * 32
+        token_a = f"token-{merchant_a[-4:]}"
+        token_b = f"token-{merchant_b[-4:]}"
         with engine.begin() as conn:
+            conn.execute(merchants.insert().values(
+                id=merchant_a,
+                name="Merchant A",
+                token_hash=digest(token_a),
+            ))
+            conn.execute(merchants.insert().values(
+                id=merchant_b,
+                name="Merchant B",
+                token_hash=digest(token_b),
+            ))
             conn.execute(dacp_adapter_registry.insert().values(
-                adapter_name="paperclip",
-                display_name="Paperclip",
-                framework="paperclip",
+                adapter_name="mobilerun",
+                display_name="MobileRun",
+                framework="mobilerun",
                 purpose="Test",
                 state="CONNECTED",
                 configured=True,
@@ -746,30 +951,67 @@ class TestTenantScopedMerchantAPI:
                 created_at=now_ts,
                 updated_at=now_ts,
             ))
-            # Agent for merchant m*32
-            conn.execute(dacp_agent_registry.insert().values(
-                agent_id="agent-merchant-m",
-                adapter_name="paperclip",
-                tenant_id="m" * 32,
-                capabilities='[]',
-                created_at=now_ts,
-                updated_at=now_ts,
+            # Create orders for each merchant first
+            conn.execute(orders.insert().values(
+                id="o" * 48,
+                merchant_id=merchant_a,
+                account_id="a" * 32,
+                amount_minor=10000,
+                status="PENDING",
+                created=now_ts,
+                expires=now_ts + 86400,
+                mode="P2P",
             ))
-            # Agent for a different merchant
-            conn.execute(dacp_agent_registry.insert().values(
-                agent_id="agent-other",
-                adapter_name="paperclip",
-                tenant_id="o" * 32,
-                capabilities='[]',
-                created_at=now_ts,
-                updated_at=now_ts,
+            conn.execute(orders.insert().values(
+                id="p" * 48,
+                merchant_id=merchant_b,
+                account_id="b" * 32,
+                amount_minor=20000,
+                status="PENDING",
+                created=now_ts,
+                expires=now_ts + 86400,
+                mode="P2P",
+            ))
+            # Observation for merchant A
+            conn.execute(dacp_observation_provenance.insert().values(
+                provenance_id="prov-merchant-a",
+                adapter_name="mobilerun",
+                source_type="device_notification",
+                source_id="device-001",
+                order_id="o" * 48,
+                merchant_id=merchant_a,
+                amount_paise=10000,
+                transaction_reference="ref-a",
+                evidence_digest="abc" * 22,
+                received_at=now_ts,
+            ))
+            # Observation for merchant B
+            conn.execute(dacp_observation_provenance.insert().values(
+                provenance_id="prov-merchant-b",
+                adapter_name="mobilerun",
+                source_type="device_notification",
+                source_id="device-002",
+                order_id="p" * 48,
+                merchant_id=merchant_b,
+                amount_paise=20000,
+                transaction_reference="ref-b",
+                evidence_digest="def" * 22,
+                received_at=now_ts,
             ))
 
-        resp = client.get("/api/dacp/merchant/agents", headers=headers)
+        headers_a = {"Authorization": f"Bearer {token_a}"}
+        resp = client.get("/api/dacp/merchant/observations/provenance", headers=headers_a)
         assert resp.status_code == 200, resp.text
-        agent_ids = {a["agent_id"] for a in resp.json()["agents"]}
-        assert "agent-merchant-m" in agent_ids
-        assert "agent-other" not in agent_ids
+        prov_ids_a = {p["provenance_id"] for p in resp.json()["observations"]}
+        assert "prov-merchant-a" in prov_ids_a
+        assert "prov-merchant-b" not in prov_ids_a
+
+        headers_b = {"Authorization": f"Bearer {token_b}"}
+        resp = client.get("/api/dacp/merchant/observations/provenance", headers=headers_b)
+        assert resp.status_code == 200, resp.text
+        prov_ids_b = {p["provenance_id"] for p in resp.json()["observations"]}
+        assert "prov-merchant-b" in prov_ids_b
+        assert "prov-merchant-a" not in prov_ids_b
 
 
 # ------------------------------------------------------------------

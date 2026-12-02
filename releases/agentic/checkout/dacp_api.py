@@ -416,7 +416,6 @@ def merchant_adapters(request: Request, merchant: Merchant):
     Only returns adapters that are configured and reachable. Never exposes
     platform owner tokens or credentials.
     """
-    require_owner(request, request.headers.get("authorization"))
     dacp = _dacp(request)
     with request.app.state.engine.connect() as conn:
         # Join agents -> tenant to filter by merchant
@@ -445,7 +444,6 @@ def merchant_adapters(request: Request, merchant: Merchant):
 @router.get("/merchant/agents")
 def merchant_agents(request: Request, merchant: Merchant):
     """List agents belonging to the merchant's tenant."""
-    require_owner(request, request.headers.get("authorization"))
     dacp = _dacp(request)
     with request.app.state.engine.connect() as conn:
         rows = conn.execute(
@@ -466,7 +464,6 @@ def merchant_execution_jobs(request: Request, merchant: Merchant, status: Option
 
     Joins through agents to filter by tenant_id.
     """
-    require_owner(request, request.headers.get("authorization"))
     dacp = _dacp(request)
     with request.app.state.engine.connect() as conn:
         stmt = select(dacp_execution_jobs).join(
@@ -492,7 +489,6 @@ def merchant_observations(request: Request, merchant: Merchant, limit: int = 100
 
     Joins through orders to filter by merchant_id.
     """
-    require_owner(request, request.headers.get("authorization"))
     dacp = _dacp(request)
     with request.app.state.engine.connect() as conn:
         rows = conn.execute(

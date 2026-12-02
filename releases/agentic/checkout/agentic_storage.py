@@ -664,6 +664,7 @@ dacp_execution_receipts = Table(
     Column("adapter_name", String(64), nullable=False),
     Column("task_type", String(64), nullable=False),
     Column("receipt_payload", Text, nullable=False),
+    Column("idempotency_key", String(128), nullable=False, unique=True),
     Column("received_at", BigInteger, nullable=False),
     Column("verified", Boolean, nullable=False, server_default=text("FALSE")),
 )

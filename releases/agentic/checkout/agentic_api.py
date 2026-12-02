@@ -349,12 +349,27 @@ async def import_accounts(request: Request, identity: Merchant):
 
 
 @router.get("/accounts")
-@router.get("/agents")
-def inventory(request: Request, identity: Merchant):
+def list_accounts(request: Request, identity: Merchant):
+    """List UPI receiving accounts for the authenticated merchant."""
     query = select(
-        accounts.c.id, accounts.c.vpa, accounts.c.holder, accounts.c.bank, accounts.c.last4,
-        agent_sessions.c.agent_id, agent_sessions.c.state, agent_sessions.c.expires,
-    ).join(agent_sessions).where(accounts.c.merchant_id == identity)
+        accounts.c.id, accounts.c.vpa, accounts.c.holder, accounts.c.bank,
+        accounts.c.last4, accounts.c.account_type,
+    ).where(accounts.c.merchant_id == identity).order_by(accounts.c.id)
+    with request.app.state.engine.connect() as conn:
+        return [
+            dict(row)
+            for row in conn.execute(query).mappings()
+        ]
+
+
+@router.get("/agents")
+def list_agents(request: Request, identity: Merchant):
+    """List active agent sessions for the authenticated merchant."""
+    query = select(
+        agent_sessions.c.agent_id, accounts.c.vpa, accounts.c.bank, accounts.c.last4,
+        agent_sessions.c.state, agent_sessions.c.expires,
+    ).join(accounts, agent_sessions.c.account_id == accounts.c.id
+    ).where(accounts.c.merchant_id == identity).order_by(agent_sessions.c.agent_id)
     with request.app.state.engine.connect() as conn:
         return [
             dict(row, state="AUTH_REQUIRED" if row["expires"] <= now() else row["state"])
@@ -454,7 +469,8 @@ def reserve_daily_issuance(conn, request, mobile_cipher, payable, created, mode=
 @router.get("/orders")
 def list_orders(request: Request, identity: Merchant):
     query = select(
-        orders.c.id, orders.c.amount_minor, orders.c.created, orders.c.expires, orders.c.status,
+        orders.c.id, orders.c.amount_minor, orders.c.created, orders.c.expires,
+        orders.c.status, orders.c.mode,
         amount_reservations.c.payable_minor,
         settlement_states.c.state.label("settlement_state"),
         settlement_states.c.observed_minor,
@@ -702,6 +718,7 @@ class PairingCodeOutput(BaseModel):
 
 class DeviceListItem(BaseModel):
     device_id: str
+    agent_id: str | None
     state: str
     last_heartbeat: int | None
     app_version: str | None
@@ -829,7 +846,10 @@ def list_devices(request: Request, authorization: Token = None, merchant_id_para
     now_ts = now()
     with request.app.state.engine.begin() as conn:
         rows = conn.execute(
-            select(devices).where(devices.c.merchant_id == identity).order_by(devices.c.created.desc())
+            select(
+                devices.c.device_id, devices.c.agent_id, devices.c.state,
+                devices.c.last_heartbeat, devices.c.app_version, devices.c.revoked_at,
+            ).where(devices.c.merchant_id == identity).order_by(devices.c.created.desc())
         ).mappings().all()
         results = []
         for row in rows:
@@ -844,7 +864,7 @@ def list_devices(request: Request, authorization: Token = None, merchant_id_para
                     )
                     event(conn, row["merchant_id"], "DEVICE_OFFLINE_TIMEOUT")
             results.append(DeviceListItem(
-                device_id=row["device_id"], state=state,
+                device_id=row["device_id"], agent_id=row["agent_id"], state=state,
                 last_heartbeat=row["last_heartbeat"], app_version=row["app_version"],
                 revoked_at=row["revoked_at"],
             ))

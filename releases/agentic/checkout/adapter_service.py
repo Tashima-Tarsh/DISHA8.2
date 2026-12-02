@@ -25,7 +25,7 @@ from typing import Any, Optional
 # Ensure local adapter modules are importable
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Header
 from pydantic import BaseModel
 
 # Import adapter implementations (flat module names)
@@ -62,6 +62,19 @@ _ADAPTER_NAME = os.getenv("ADAPTER_NAME", "").strip()
 _ADAPTER_API_BASE_URL = os.getenv("ADAPTER_API_BASE_URL", "").strip()
 _ADAPTER_API_KEY = os.getenv("ADAPTER_API_KEY", "").strip()
 _ADAPTER_PORT = int(os.getenv("ADAPTER_PORT", "8080"))
+_ADAPTER_SERVICE_TOKEN = os.getenv("ADAPTER_SERVICE_TOKEN", "").strip()
+
+
+def _verify_token(authorization: Optional[str] = None):
+    """Verify Bearer token for service-to-service communication."""
+    if not _ADAPTER_SERVICE_TOKEN:
+        # No token configured - allow all (dev mode)
+        return
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(401, "Missing or invalid Authorization header")
+    token = authorization[7:]  # Strip "Bearer "
+    if token != _ADAPTER_SERVICE_TOKEN:
+        raise HTTPException(401, "Invalid token")
 
 _adapter_instance: Optional[Any] = None
 _adapter_started_at: Optional[float] = None
@@ -117,8 +130,9 @@ def health():
 
 
 @app.post("/execute")
-def execute(req: ExecuteRequest):
+def execute(req: ExecuteRequest, authorization: Optional[str] = Header(None)):
     """Execute a typed task against the adapter."""
+    _verify_token(authorization)
     try:
         adapter = _get_adapter()
         execute_fn = getattr(adapter, "execute_task", None)
@@ -133,8 +147,9 @@ def execute(req: ExecuteRequest):
 
 
 @app.get("/status")
-def status():
+def status(authorization: Optional[str] = Header(None)):
     """Adapter configuration and reachability status."""
+    _verify_token(authorization)
     try:
         adapter = _get_adapter()
         status = adapter.status()
