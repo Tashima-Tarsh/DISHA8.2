@@ -218,7 +218,7 @@ def merchant_ledger(request: Request, identity: Merchant) -> dict[str, Any]:
         entries.append({"order_id": identifier, "timestamp": int(timestamp),
             "timestamp_source": timestamp_source, "record_kind": record_kind, "rail": rail,
             "direction": direction, "amount_paise": int(amount),
-            "account_vpa": vpa_by_acc.get(account, "—"), "reference": rrn or "—",
+            "account_vpa": vpa_by_acc.get(account, "-"), "reference": rrn or "-",
             "payer_name": payer(account, rrn, digest), "evidence_status": state,
             "reconciliation_state": reconciliation})
         if rrn:
@@ -525,7 +525,7 @@ def _build_upi_intel_payload(conn, merchant_filter: str | None) -> dict[str, Any
     worker_stmt = select(workers)
     rot_stmt = select(upi_rotation_log).order_by(upi_rotation_log.c.created.desc()).limit(50)
     ord_stmt = select(orders)
-    ce_stmt = select(credit_events)
+    ce_stmt = select(credit_events).where(credit_events.c.observation_direction == "CREDIT")
 
     if merchant_filter is not None:
         acc_stmt = acc_stmt.where(accounts.c.merchant_id == merchant_filter)
@@ -567,7 +567,27 @@ def _build_upi_intel_payload(conn, merchant_filter: str | None) -> dict[str, Any
         if (o.get("mode") or "P2P") == "P2P" and int(o["created"]) >= today_start and o["status"] != "EXPIRED":
             p2p_today_paise += amt
 
-    observed_paise = sum(int(c["amount_paise"] or 0) for c in ce_rows)
+    account_ids = [a["id"] for a in acc_rows]
+    observed_by_reference = {}
+    # Bank evidence takes precedence when a device reports the same credit.
+    for table, reference, amount in (
+        (daace_bank_evidence, daace_bank_evidence.c.rrn, daace_bank_evidence.c.amount_paise),
+        (email_test_observations, email_test_observations.c.reference, email_test_observations.c.amount_minor),
+        (email_unassigned_credits, email_unassigned_credits.c.reference, email_unassigned_credits.c.amount_minor),
+    ):
+        rows = conn.execute(select(table.c.account_id, reference, amount).where(
+            table.c.account_id.in_(account_ids), reference.is_not(None),
+        ))
+        for account_id, rrn, paise in rows:
+            observed_by_reference.setdefault((account_id, rrn), int(paise))
+    observed_without_reference = 0
+    for credit in ce_rows:
+        reference = credit["transaction_reference"]
+        if reference:
+            observed_by_reference.setdefault((credit["receiving_account_id"], reference), int(credit["amount_paise"]))
+        else:
+            observed_without_reference += int(credit["amount_paise"])
+    observed_paise = observed_without_reference + sum(observed_by_reference.values())
 
     enriched_accounts = []
     for a in acc_rows:
