@@ -196,6 +196,22 @@ export const OwnerDashboard: React.FC = () => {
     enabled: isAuthorized,
   })
 
+  const adapterInventoryQ = useQuery({
+    queryKey: ['sa-dacp-adapters'],
+    queryFn: () => apiRequest<{adapters: {adapter_name: string; state: string}[]}>('/dacp/adapters', getToken),
+    enabled: isAuthorized && tab === 'agents',
+  })
+  const agentInventoryQ = useQuery({
+    queryKey: ['sa-dacp-agents'],
+    queryFn: () => apiRequest<{agents: {agent_id: string; adapter_name: string; state?: string}[]}>('/dacp/agents', getToken),
+    enabled: isAuthorized && tab === 'agents',
+  })
+  const agentJobsQ = useQuery({
+    queryKey: ['sa-dacp-jobs'],
+    queryFn: () => apiRequest<{jobs: {job_id: string; task_type: string; status: string}[]}>('/dacp/execution/jobs', getToken),
+    enabled: isAuthorized && tab === 'agents',
+  })
+
   const emailObserverQ = useQuery({
     queryKey: ['sa-email-observer'],
     queryFn: () => apiRequest<any>('/superadmin/email-observer/status', getToken),
@@ -235,7 +251,7 @@ export const OwnerDashboard: React.FC = () => {
           port: parseInt(imapPortInput, 10),
         }),
       })
-      setEmailSaveSuccess('Mailbox verified & connected! TLS handshake successful.')
+      setEmailSaveSuccess('Email connected successfully.')
       queryClient.invalidateQueries({ queryKey: ['sa-email-observer'] })
       setTimeout(() => {
         setShowEmailModal(false)
@@ -321,7 +337,7 @@ export const OwnerDashboard: React.FC = () => {
         getToken,
         { method: 'POST' }
       )
-      setNotice(`Workflow ${workflowId} executed successfully (${res.latency_ms ?? 'unavailable'}ms latency).`)
+      setNotice(res.ok ? `Workflow request accepted: ${res.status}` : `Workflow request failed: ${res.status}`)
       queryClient.invalidateQueries({ queryKey: ['sa-n8n'] })
     } catch (err: any) {
       setNotice(`Trigger failed: ${err.message || 'Workflow offline'}`)
@@ -363,7 +379,7 @@ export const OwnerDashboard: React.FC = () => {
       {
         accessorKey: 'device_type',
         header: 'Kind',
-        cell: ({ row }) => (row.original.device_id.includes('Mobile') ? 'Emulator (AVD)' : row.original.device_type),
+        cell: ({ row }) => row.original.device_type,
       },
       { accessorKey: 'worker_count', header: 'Workers' },
       {
@@ -477,18 +493,18 @@ export const OwnerDashboard: React.FC = () => {
   }
 
   const navItems: { id: AdminTab; label: string; icon: React.ReactNode }[] = [
-    { id: 'executive', label: 'Executive Intelligence', icon: <LayoutGrid className="w-4 h-4" /> },
+    { id: 'executive', label: 'Overview', icon: <LayoutGrid className="w-4 h-4" /> },
     { id: 'merchants', label: 'Merchant Admin', icon: <Users className="w-4 h-4" /> },
-    { id: 'fleet', label: 'Android Fleet (ReDroid)', icon: <Smartphone className="w-4 h-4" /> },
-    { id: 'agents', label: 'Agent Intelligence', icon: <Network className="w-4 h-4" /> },
+    { id: 'fleet', label: 'Android Phones', icon: <Smartphone className="w-4 h-4" /> },
+    { id: 'agents', label: 'Agents', icon: <Network className="w-4 h-4" /> },
     { id: 'email', label: 'Email Observer', icon: <Mail className="w-4 h-4" /> },
     { id: 'n8n', label: 'n8n Orchestration', icon: <Workflow className="w-4 h-4" /> },
-    { id: 'aws', label: 'AWS Infrastructure', icon: <Cloud className="w-4 h-4" /> },
-    { id: 'finance', label: 'Central Financial', icon: <Landmark className="w-4 h-4" /> },
-    { id: 'api', label: 'API Intelligence', icon: <Code2 className="w-4 h-4" /> },
-    { id: 'security', label: 'Security Intelligence', icon: <ShieldAlert className="w-4 h-4" /> },
-    { id: 'transactions', label: 'Transaction Intelligence', icon: <Receipt className="w-4 h-4" /> },
-    { id: 'audit', label: 'System Audit Ledger', icon: <ScrollText className="w-4 h-4" /> },
+    { id: 'aws', label: 'Cloud Resources', icon: <Cloud className="w-4 h-4" /> },
+    { id: 'finance', label: 'Payments', icon: <Landmark className="w-4 h-4" /> },
+    { id: 'api', label: 'Service Status', icon: <Code2 className="w-4 h-4" /> },
+    { id: 'security', label: 'Security', icon: <ShieldAlert className="w-4 h-4" /> },
+    { id: 'transactions', label: 'Transactions', icon: <Receipt className="w-4 h-4" /> },
+    { id: 'audit', label: 'Activity Log', icon: <ScrollText className="w-4 h-4" /> },
   ]
 
   const adminEmail =
@@ -626,7 +642,7 @@ export const OwnerDashboard: React.FC = () => {
                   <div className="text-[10px] text-[#525B58] mt-1">Recorded verified volume</div>
                 </div>
                 <div className="disha-card p-5">
-                  <div className="text-[11px] font-semibold uppercase tracking-wider text-[#525B58]">Android Fleet (ReDroid)</div>
+                  <div className="text-[11px] font-semibold uppercase tracking-wider text-[#525B58]">Android Phones</div>
                   <div className="disha-tabular text-2xl font-extrabold text-[#1C2120] mt-2 flex items-center gap-2">
                     <span>{fleetQ.data?.total_devices ?? 'Unavailable'} Enrolled</span>
                     <span className="w-2.5 h-2.5 rounded-full bg-[#10B981] animate-pulse" />
@@ -691,15 +707,15 @@ export const OwnerDashboard: React.FC = () => {
                     <div className="flex items-center gap-2 mb-1">
                       <span className="disha-badge border-[#065F46]/20 bg-[#065F46]/10 text-[#065F46] font-semibold text-xs">
                         <Smartphone className="w-3.5 h-3.5 inline mr-1" />
-                        AWS ReDroid Enclave & Email Observer
+                        Phone & Payment Monitoring
                       </span>
-                      <span className="text-xs text-[#525B58]">· Pure Cloud Architecture</span>
+                      <span className="text-xs text-[#525B58]"></span>
                     </div>
                     <h2 className="disha-saas-heading text-xl font-bold text-[#1C2120]">
-                      Cloud Android Device Management & Email Observer
+                      Android Phones & Payment Monitoring
                     </h2>
                     <p className="text-xs text-[#525B58] mt-1 max-w-3xl leading-relaxed">
-                      Operates within AWS ap-southeast-2 without local Windows, Python, ADB, or scrcpy dependencies. Corroborates incoming UPI payments via native Android 15 NotificationListenerService and authenticated read-only Gmail IMAP observations.
+                      Manage your phones and review incoming bank payments.
                     </p>
                   </div>
 
@@ -713,7 +729,7 @@ export const OwnerDashboard: React.FC = () => {
                       className="px-4 py-2.5 rounded-xl bg-white hover:bg-[#FAF8F4] text-[#1C2120] border border-[#E5E0D5] text-xs font-bold transition-all shadow-xs flex items-center gap-2"
                     >
                       <Mail className="w-3.5 h-3.5 text-[#065F46]" />
-                      Configure Mailbox
+                      Connect Email
                     </button>
                     <button
                       type="button"
@@ -722,7 +738,7 @@ export const OwnerDashboard: React.FC = () => {
                       className="px-4 py-2.5 rounded-xl bg-[#065F46] hover:bg-[#047857] text-white text-xs font-bold transition-all shadow-sm flex items-center gap-2"
                     >
                       <RotateCw className={`w-3.5 h-3.5 ${pollingMail ? 'animate-spin' : ''}`} />
-                      {pollingMail ? 'Polling Mailbox.' : 'Poll Gmail Observer Now'}
+                      {pollingMail ? 'Checking payments…' : 'Check for Payments'}
                     </button>
                   </div>
                 </div>
@@ -744,8 +760,8 @@ export const OwnerDashboard: React.FC = () => {
                             <Mail className="w-4 h-4" />
                           </div>
                           <div>
-                            <h3 className="font-bold text-[#1C2120] text-sm">Configure Authorized Payment Mailbox</h3>
-                            <p className="text-[11px] text-[#525B58]">TLS-protected IMAP connection for bank credit alerts</p>
+                            <h3 className="font-bold text-[#1C2120] text-sm">Connect Payment Email</h3>
+                            <p className="text-[11px] text-[#525B58]">Connect the email address that receives your bank alerts.</p>
                           </div>
                         </div>
                         <button
@@ -772,8 +788,8 @@ export const OwnerDashboard: React.FC = () => {
 
                         <div className="space-y-1">
                           <div className="flex justify-between items-center">
-                            <label className="text-xs font-bold text-[#1C2120]">Google App Password (16 chars)</label>
-                            <span className="text-[10px] text-[#065F46] font-semibold">Zero-Custody</span>
+                            <label className="text-xs font-bold text-[#1C2120]">Google app password</label>
+                            
                           </div>
                           <input
                             type="password"
@@ -790,10 +806,11 @@ export const OwnerDashboard: React.FC = () => {
 
                         <div className="space-y-2">
                           <label className="text-xs font-bold">Registered receiving UPI ID</label>
-                          <input required value={receivingVpaInput} onChange={e=>setReceivingVpaInput(e.target.value)} className="w-full px-3 py-2 border rounded-xl" placeholder="Registered VPA" />
-                          <label className="text-xs font-bold">Exact bank credit-alert sender</label>
+                          <input required value={receivingVpaInput} onChange={e=>setReceivingVpaInput(e.target.value)} className="w-full px-3 py-2 border rounded-xl" placeholder="UPI ID" />
+                          <label className="text-xs font-bold">Bank alert email address</label>
                           <input required type="email" value={bankSenderInput} onChange={e=>setBankSenderInput(e.target.value)} className="w-full px-3 py-2 border rounded-xl" placeholder="Actual bank sender" />
                         </div>
+                        <details className="text-xs text-[#525B58]"><summary className="cursor-pointer">Advanced email settings</summary>
                         <div className="grid grid-cols-2 gap-3">
                           <div className="space-y-1">
                             <label className="text-xs font-bold text-[#1C2120]">IMAP Host</label>
@@ -816,6 +833,8 @@ export const OwnerDashboard: React.FC = () => {
                             />
                           </div>
                         </div>
+
+                        </details>
 
                         {emailSaveError && (
                           <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800 flex items-center gap-2">
@@ -845,7 +864,7 @@ export const OwnerDashboard: React.FC = () => {
                             className="px-4 py-2 rounded-xl bg-[#065F46] hover:bg-[#08785C] text-white text-xs font-bold shadow-xs flex items-center gap-1.5"
                           >
                             <ShieldCheck className="w-4 h-4" />
-                            {isSavingEmail ? 'Testing TLS Connection.' : 'Authenticate & Connect'}
+                            {isSavingEmail ? 'Connecting…' : 'Connect'}
                           </button>
                         </div>
                       </form>
@@ -862,19 +881,19 @@ export const OwnerDashboard: React.FC = () => {
                     <div className="flex items-center justify-between pb-3 border-b border-[#E5E0D5]">
                       <div>
                         <h3 className="disha-saas-heading text-base font-bold text-[#1C2120]">
-                          Cloud Android runtime status
+                          Phone Status
                         </h3>
                         <p className="text-xs text-[#525B58]">
-                          Registered device connectivity; no hardware certification claimed.
+                          View your registered phones.
                         </p>
                       </div>
                       <span className="px-2.5 py-1 rounded-full text-[10px] font-bold bg-[#ECFDF5] text-[#065F46] border border-[#A7F3D0] flex items-center gap-1.5">
                         <span className="w-2 h-2 rounded-full bg-[#10B981] animate-pulse" />
-                        {fleetQ.isError ? 'Status unavailable' : 'See registered fleet'}
+                        {fleetQ.isError ? 'Status unavailable' : 'See phones'}
                       </span>
                     </div>
 
-                    <div className="text-xs text-[#525B58]">Device telemetry unavailable until the assigned runtime is connected. SIM, Play certification and hardware attestation are not verified.</div>
+                    <div className="text-xs text-[#525B58]">Live phone status is not available yet.</div>
                   </div>
 
                   {/* Authorized Email Observer Section */}
@@ -884,54 +903,54 @@ export const OwnerDashboard: React.FC = () => {
                         <div className="flex items-center gap-2">
                           <Mail className="w-4 h-4 text-[#065F46]" />
                           <h3 className="disha-saas-heading text-base font-bold text-[#1C2120]">
-                            Authorized Email Observer (Gmail Read-Only)
+                            Payment Email
                           </h3>
                         </div>
                         <p className="text-xs text-[#525B58] mt-0.5">
-                          Monitors incoming payment credit notifications as supporting corroboration evidence.
+                          Checks bank emails for money received.
                         </p>
                       </div>
                       <span className="px-2.5 py-1 rounded-full text-[10px] font-bold bg-[#ECFDF5] text-[#065F46] border border-[#A7F3D0]">
-                        {emailObserverQ.data?.config?.status || 'NOT_CONFIGURED'}
+                        {emailObserverQ.isError ? 'Unavailable' : emailObserverQ.data?.config?.status === 'CONNECTED_MONITORING' ? 'Connected' : emailObserverQ.data?.config?.status ? 'Check connection' : 'Not connected'}
                       </span>
                     </div>
 
                     <div className="p-3.5 rounded-xl bg-[#FAF8F4] border border-[#E5E0D5] space-y-2 text-xs">
                       <div className="flex justify-between">
-                        <span className="text-[#525B58]">Authorized Account:</span>
+                        <span className="text-[#525B58]">Email address</span>
                         <span className="font-mono font-bold text-[#1C2120]">
                           {emailObserverQ.data?.config?.authorized_email || 'Not configured'}
                         </span>
                       </div>
                       <div className="flex justify-between">
-                        <span className="text-[#525B58]">Provider & Protocol:</span>
+                        <span className="text-[#525B58]">Email provider</span>
                         <span className="font-medium text-[#1C2120]">
-                          {emailObserverQ.data?.config?.provider || 'Gmail IMAP read-only access'}
+                          {emailObserverQ.data?.config?.provider ? 'Gmail' : 'Not connected'}
                         </span>
                       </div>
                       <div className="flex justify-between">
-                        <span className="text-[#525B58]">Security Standard:</span>
+                        <span className="text-[#525B58]">Access</span>
                         <span className="font-mono text-[#065F46] text-[11px]">
-                          TLS-protected IMAP · Encrypted Google App Password
+                          Read-only email
                         </span>
                       </div>
                     </div>
 
                     {/* Disclaimer Banner */}
                     <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-[11px] text-amber-900 leading-relaxed">
-                      <strong>Verification Policy Disclosure:</strong> Authenticated bank credits can trigger a credit notification. An unmatched credit does not confirm a checkout order or financial settlement.
+                      Bank credits are shown when received. A checkout is marked paid only when its payment is matched.
                     </div>
 
                     {/* Recent Observed Mail Notifications Table */}
                     <div>
                       <h4 className="text-xs font-bold uppercase tracking-wider text-[#525B58] mb-2.5">
-                        Recent Ingested Payment Notifications
+                        Recent Payments Received
                       </h4>
                       <div className="space-y-2">
                         {(emailObserverQ.data?.recent_observations || []).slice(0, 3).map((em: any) => (
                           <div key={em.rrn} className="p-3 rounded-xl bg-[#FAF8F4] border border-[#E5E0D5] flex items-center justify-between text-xs">
                             <div>
-                              <div className="font-bold text-[#1C2120]">{em.evidence_classification === "UNASSIGNED_BANK_CREDIT" ? "Bank credit - order not matched" : "Bank credit observation"}</div>
+                              <div className="font-bold text-[#1C2120]">{em.evidence_classification === "UNASSIGNED_BANK_CREDIT" ? "Payment received · Order not linked" : "Payment received"}</div>
                               <div className="text-[10px] text-[#525B58] mt-0.5">
                                 Sender: <span className="font-mono">{em.sender}</span> · UTR: <span className="font-mono font-semibold text-[#065F46]">{em.utr_rrn}</span>
                               </div>
@@ -952,16 +971,14 @@ export const OwnerDashboard: React.FC = () => {
                         <div className="flex items-center gap-2">
                           <Activity className="w-4 h-4 text-[#065F46]" />
                           <h3 className="disha-saas-heading text-base font-bold text-[#1C2120]">
-                            Live ₹1 Transaction Corroboration Feed
+                            Payment Sessions
                           </h3>
                         </div>
                         <p className="text-xs text-[#525B58] mt-0.5">
-                          Real-time 9-state transaction matching engine with dual Android and Gmail evidence.
+                          Review recorded payment sessions.
                         </p>
                       </div>
-                      <span className="text-xs font-mono font-bold text-[#065F46]">
-                        Confidence: 99.9%
-                      </span>
+                      
                     </div>
 
                     <div className="overflow-x-auto">
@@ -970,9 +987,9 @@ export const OwnerDashboard: React.FC = () => {
                           <tr className="bg-[#FAF8F4] text-[#525B58] border-b border-[#E5E0D5]">
                             <th className="py-2.5 px-3 font-semibold">Session ID</th>
                             <th className="py-2.5 px-3 font-semibold">Amount</th>
-                            <th className="py-2.5 px-3 font-semibold">Receiving VPA</th>
-                            <th className="py-2.5 px-3 font-semibold">Android Observer</th>
-                            <th className="py-2.5 px-3 font-semibold">Gmail Observer</th>
+                            <th className="py-2.5 px-3 font-semibold">Receiving UPI ID</th>
+                            <th className="py-2.5 px-3 font-semibold">Phone status</th>
+                            <th className="py-2.5 px-3 font-semibold">Email status</th>
                             <th className="py-2.5 px-3 font-semibold">State</th>
                           </tr>
                         </thead>
@@ -984,12 +1001,12 @@ export const OwnerDashboard: React.FC = () => {
                               <td className="py-2.5 px-3 font-mono text-[#525B58]">{s.vpa}</td>
                               <td className="py-2.5 px-3">
                                 <span className={`px-2 py-0.5 rounded text-[10px] font-semibold ${s.android_observation?.observed ? 'bg-emerald-100 text-emerald-800' : 'bg-gray-100 text-gray-700'}`}>
-                                  {s.android_observation?.observed ? 'HOOKED' : 'LISTENING'}
+                                  {s.android_observation?.observed ? 'Received' : 'Not recorded'}
                                 </span>
                               </td>
                               <td className="py-2.5 px-3">
                                 <span className={`px-2 py-0.5 rounded text-[10px] font-semibold ${s.email_observation?.observed ? 'bg-emerald-100 text-emerald-800' : 'bg-gray-100 text-gray-700'}`}>
-                                  {s.email_observation?.observed ? 'CORRELATED' : 'MONITORING'}
+                                  {s.email_observation?.observed ? 'Matched' : 'Not recorded'}
                                 </span>
                               </td>
                               <td className="py-2.5 px-3">
@@ -1006,8 +1023,8 @@ export const OwnerDashboard: React.FC = () => {
                 </div>
 
                 <div className="lg:col-span-5 disha-card p-6 space-y-3">
-                  <h3 className="disha-saas-heading text-base font-bold">Cloud Android Workspace</h3>
-                  <p className="text-xs text-[#525B58]">Live device transport is not verified in this release. Registered devices are listed from the fleet API.</p>
+                  <h3 className="disha-saas-heading text-base font-bold">My Android Phones</h3>
+                  <p className="text-xs text-[#525B58]">Live screen unavailable. Registered phones appear below.</p>
                   <DataTable data={fleetQ.data?.fleet ?? []} columns={fleetColumns} emptyMessage={fleetQ.isError ? 'Fleet unavailable.' : 'No registered devices.'} />
                 </div>
               </div>
@@ -1016,7 +1033,20 @@ export const OwnerDashboard: React.FC = () => {
 
           {/* 4. AGENT INTELLIGENCE CENTER */}
           {tab === 'agents' && (
-            <div className="disha-card p-6 space-y-2"><h2 className="disha-saas-heading text-base font-bold">Agent runtime inventory</h2><p className="text-xs text-[#525B58]">Live agent execution has not been verified. Demo worker records, simulated tests and synthetic dispatch acknowledgements are not displayed.</p></div>
+            <div className="space-y-4">
+              <div className="disha-card p-6 space-y-3">
+                <h2 className="disha-saas-heading text-base font-bold">Connected Services</h2>
+                {adapterInventoryQ.isError ? <p>Service status unavailable.</p> : adapterInventoryQ.isLoading ? <p>Loading…</p> : !adapterInventoryQ.data?.adapters?.length ? <p>No services registered.</p> : adapterInventoryQ.data.adapters.map(a => <div key={a.adapter_name} className="flex justify-between border-b py-2 text-xs"><span>{a.adapter_name}</span><span>{a.state === 'CONNECTED' ? 'Connected' : a.state === 'NOT_CONFIGURED' ? 'Not connected' : a.state}</span></div>)}
+              </div>
+              <div className="disha-card p-6 space-y-3">
+                <h2 className="disha-saas-heading text-base font-bold">Registered Agents</h2>
+                {agentInventoryQ.isError ? <p>Agent list unavailable.</p> : agentInventoryQ.isLoading ? <p>Loading…</p> : !agentInventoryQ.data?.agents?.length ? <p>No agents registered.</p> : agentInventoryQ.data.agents.map(a => <div key={a.agent_id} className="flex justify-between border-b py-2 text-xs"><span>{a.agent_id} · {a.adapter_name}</span><span>{a.state || 'Status unavailable'}</span></div>)}
+              </div>
+              <div className="disha-card p-6 space-y-3">
+                <h2 className="disha-saas-heading text-base font-bold">Agent Activity</h2>
+                {agentJobsQ.isError ? <p>Activity unavailable.</p> : agentJobsQ.isLoading ? <p>Loading…</p> : !agentJobsQ.data?.jobs?.length ? <p>No jobs recorded.</p> : agentJobsQ.data.jobs.map(j => <div key={j.job_id} className="flex justify-between border-b py-2 text-xs"><span>{j.task_type} · {j.job_id}</span><span>{j.status}</span></div>)}
+              </div>
+            </div>
           )}
 
           {/* 5. n8n AGENTIC ORCHESTRATOR */}
@@ -1291,7 +1321,7 @@ export const OwnerDashboard: React.FC = () => {
               <div className="disha-card p-6 space-y-3">
                 <h2 className="disha-saas-heading text-base font-bold">Platform UPI Pool & Routing Audit</h2>
                 <p className="text-xs text-[#525B58]">
-                  Registered VPAs: {saUpiIntelQ.data?.accounts?.length ?? 0} · Routing audit entries: {saUpiIntelQ.data?.rotation_log?.length ?? 0} · Central ledger rows: {(ledgerQ.data?.rows || []).length}
+                  UPI IDs: {saUpiIntelQ.data?.accounts?.length ?? 0} · Routing audit entries: {saUpiIntelQ.data?.rotation_log?.length ?? 0} · Central ledger rows: {(ledgerQ.data?.rows || []).length}
                 </p>
               </div>
             </div>
@@ -1318,28 +1348,28 @@ export const OwnerDashboard: React.FC = () => {
             <div className="disha-card p-6 space-y-3">
               <h2 className="disha-saas-heading text-base font-bold">Security & Audit Intelligence</h2>
               <p className="text-xs text-[#525B58]">
-                Tenant isolation enforced via Clerk RS256 JWKS verification. Security events: {Array.isArray(securityQ.data) ? securityQ.data.length : 'Unavailable'}.
+                Recorded security events: {Array.isArray(securityQ.data) ? securityQ.data.length : 'Unavailable'}.
               </p>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2">
                 <div className="p-4 rounded-xl bg-[#FAF8F4] border border-[#E5E0D5]">
-                  <div className="text-[10px] uppercase font-bold text-[#525B58]">WAF Integrity</div>
+                  <div className="text-[10px] uppercase font-bold text-[#525B58]">Website protection</div>
                   <div className="text-sm font-bold text-[#065F46] mt-1 flex items-center gap-1.5">
                     <ShieldCheck className="w-4 h-4" />
-                    Enforced (Cloudflare)
+                    Status not measured
                   </div>
                 </div>
                 <div className="p-4 rounded-xl bg-[#FAF8F4] border border-[#E5E0D5]">
                   <div className="text-[10px] uppercase font-bold text-[#525B58]">Credential Storage</div>
                   <div className="text-sm font-bold text-[#065F46] mt-1 flex items-center gap-1.5">
                     <CheckCircle2 className="w-4 h-4" />
-                    AES-256-GCM Encrypted
+                    Status not measured
                   </div>
                 </div>
                 <div className="p-4 rounded-xl bg-[#FAF8F4] border border-[#E5E0D5]">
-                  <div className="text-[10px] uppercase font-bold text-[#525B58]">ADB Public Exposure</div>
+                  <div className="text-[10px] uppercase font-bold text-[#525B58]">Phone access</div>
                   <div className="text-sm font-bold text-[#065F46] mt-1 flex items-center gap-1.5">
                     <CheckCircle2 className="w-4 h-4" />
-                    0 Open External Ports
+                    Status not measured
                   </div>
                 </div>
               </div>
@@ -1353,10 +1383,10 @@ export const OwnerDashboard: React.FC = () => {
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-3 border-b border-[#E5E0D5]">
                   <div>
                     <h2 className="disha-saas-heading text-base font-bold text-[#1C2120]">
-                      Authorized Payment Mailbox Observer
+                      Payment Email
                     </h2>
                     <p className="text-xs text-[#525B58]">
-                      Monitors incoming payment credit notifications as supporting corroboration evidence.
+                      Checks bank emails for money received.
                     </p>
                   </div>
                   <div className="flex items-center gap-2">
@@ -1366,7 +1396,7 @@ export const OwnerDashboard: React.FC = () => {
                       className="px-4 py-2 rounded-xl bg-white border border-[#E5E0D5] text-xs font-bold hover:bg-[#FAF8F4] flex items-center gap-2"
                     >
                       <Mail className="w-3.5 h-3.5 text-[#065F46]" />
-                      Configure Mailbox
+                      Connect Email
                     </button>
                     <button
                       type="button"
@@ -1375,56 +1405,56 @@ export const OwnerDashboard: React.FC = () => {
                       className="px-4 py-2 rounded-xl bg-[#065F46] text-white text-xs font-bold hover:bg-[#08785C] flex items-center gap-2"
                     >
                       <RotateCw className={`w-3.5 h-3.5 ${pollingMail ? 'animate-spin' : ''}`} />
-                      Poll Inbox
+                      Check for Payments
                     </button>
                   </div>
                 </div>
 
                 <div className="p-4 rounded-2xl bg-[#FAF8F4] border border-[#E5E0D5] grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
                   <div>
-                    <span className="text-[#525B58]">Authorized Account:</span>
+                    <span className="text-[#525B58]">Email address</span>
                     <div className="font-mono font-bold text-[#1C2120] mt-0.5">
                       {emailObserverQ.data?.config?.authorized_email || 'Not configured'}
                     </div>
                   </div>
                   <div>
-                    <span className="text-[#525B58]">Connection Protocol:</span>
-                    <div className="font-semibold text-[#1C2120] mt-0.5">TLS-protected IMAP (imap.gmail.com:993)</div>
+                    <span className="text-[#525B58]">Access</span>
+                    <div className="font-semibold text-[#1C2120] mt-0.5">Read-only email</div>
                   </div>
                   <div>
                     <span className="text-[#525B58]">Status:</span>
                     <div className="font-bold text-[#065F46] mt-0.5 flex items-center gap-1.5">
                       <span className="w-2 h-2 rounded-full bg-[#10B981] animate-pulse" />
-                      {emailObserverQ.data?.config?.status || 'NOT_CONFIGURED'}
+                      {emailObserverQ.isError ? 'Unavailable' : emailObserverQ.data?.config?.status === 'CONNECTED_MONITORING' ? 'Connected' : emailObserverQ.data?.config?.status ? 'Check connection' : 'Not connected'}
                     </div>
                   </div>
                 </div>
 
                 {pollNotice && <div role="status" className="p-3 rounded-xl bg-[#FAF8F4] border border-[#E5E0D5] text-xs">{pollNotice}</div>}
                 <div className="text-xs text-[#525B58]">
-                  Last completed poll: {emailObserverQ.data?.config?.last_sync_timestamp ? formatDateTimeIN(emailObserverQ.data.config.last_sync_timestamp) : 'Not recorded'}
+                  Last checked: {emailObserverQ.data?.config?.last_sync_timestamp ? formatDateTimeIN(emailObserverQ.data.config.last_sync_timestamp) : 'Not recorded'}
                   {' · '}Bank sender: {emailObserverQ.data?.config?.bank_sender || 'Not configured'}
                 </div>
                 <div>
                   <h3 className="text-xs font-bold uppercase tracking-wider text-[#1C2120] mb-3">
-                    Ingested Bank Credit Notifications
+                    Payments Received
                   </h3>
                   <div className="space-y-2">
-                    {!(emailObserverQ.data?.recent_observations || []).length && <p className="text-xs text-[#525B58]">No accepted bank credit notifications yet.</p>}
+                    {!(emailObserverQ.data?.recent_observations || []).length && <p className="text-xs text-[#525B58]">No bank credits recorded yet.</p>}
                     {(emailObserverQ.data?.recent_observations || []).map((obs: any) => (
                       <div key={obs.rrn} className="p-3.5 rounded-xl bg-[#FAF8F4] border border-[#E5E0D5] flex items-center justify-between text-xs">
                         <div>
-                          <div className="font-bold text-[#1C2120]">{obs.evidence_classification === "UNASSIGNED_BANK_CREDIT" ? "Bank credit - order not matched" : "Bank credit observation"}</div>
+                          <div className="font-bold text-[#1C2120]">{obs.evidence_classification === "UNASSIGNED_BANK_CREDIT" ? "Payment received · Order not linked" : "Payment received"}</div>
                           <div className="text-[10px] text-[#525B58] mt-0.5 font-mono">
                             Sender: {obs.sender} &bull; UTR: <strong className="text-[#065F46]">{obs.utr_rrn}</strong>
                           </div>
                         </div>
                         <div className="text-right">
                           <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-[#ECFDF5] text-[#065F46]">
-                            {obs.evidence_classification === "UNASSIGNED_BANK_CREDIT" ? "UNASSIGNED CREDIT" : "SUPPORTING EVIDENCE"}
+                            {obs.evidence_classification === "UNASSIGNED_BANK_CREDIT" ? "Order not linked" : "Bank credit received"}
                           </span>
                           {obs.evidence_classification === "UNASSIGNED_BANK_CREDIT" && (
-                            <div className="text-[10px] font-semibold mt-1">Credit callback: {obs.callback_status || "NOT_QUEUED"}</div>
+                            <div className="text-[10px] font-semibold mt-1">Notification: {obs.callback_status || "NOT_QUEUED"}</div>
                           )}
                           <div className="text-[10px] text-[#525B58] mt-1">{formatDateTimeIN(obs.timestamp)}</div>
                         </div>
@@ -1442,10 +1472,10 @@ export const OwnerDashboard: React.FC = () => {
               <div className="flex items-center justify-between pb-3 border-b border-[#E5E0D5]">
                 <div>
                   <h2 className="disha-saas-heading text-base font-bold text-[#1C2120]">
-                    9-State Transaction Lifecycle Inspector
+                    Payment History
                   </h2>
                   <p className="text-xs text-[#525B58]">
-                    Real-time transaction states from initiation through dual-source corroboration and double-entry settlement.
+                    Review recorded payment status and bank references.
                   </p>
                 </div>
               </div>
@@ -1466,9 +1496,9 @@ export const OwnerDashboard: React.FC = () => {
                       </div>
                       <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
                         <div>Amount: <strong>₹{tx.amount_inr}</strong></div>
-                        <div>Receiving VPA: <span className="font-mono">{tx.vpa}</span></div>
+                        <div>Receiving UPI ID: <span className="font-mono">{tx.vpa}</span></div>
                         <div>Bank UTR: <span className="font-mono font-bold text-[#065F46]">{tx.utr || 'Awaiting'}</span></div>
-                        <div>Confidence: <strong className="text-[#065F46]">{tx.confidence}</strong></div>
+                        
                       </div>
                     </div>
                   ))
@@ -1483,15 +1513,15 @@ export const OwnerDashboard: React.FC = () => {
               <div className="flex items-center justify-between pb-3 border-b border-[#E5E0D5]">
                 <div>
                   <h2 className="disha-saas-heading text-base font-bold text-[#1C2120]">
-                    Cryptographic Audit Trail
+                    Activity Log
                   </h2>
                   <p className="text-xs text-[#525B58]">
-                    Recorded system audit events when available.
+                    Recorded account and system activity.
                   </p>
                 </div>
               </div>
               <div className="p-4 rounded-xl bg-[#FAF8F4] border border-[#E5E0D5] text-xs font-mono space-y-1.5 text-[#525B58]">
-                <div>Audit event feed is not connected. No integrity or security assertions are generated here.</div>
+                <div>Activity unavailable.</div>
               </div>
             </div>
           )}
