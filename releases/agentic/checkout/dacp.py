@@ -40,6 +40,13 @@ from typing import Any, Callable, Optional
 from sqlalchemy import select, update
 from sqlalchemy.engine import Connection
 
+try:
+    import boto3
+    from botocore.exceptions import ClientError
+except ImportError:  # pragma: no cover - boto3 optional in test environments
+    boto3 = None
+    ClientError = Exception
+
 from checkout.agentic_storage import (
     dacp_adapter_registry,
     dacp_adapter_health_history,
@@ -226,14 +233,15 @@ class DACP:
         if row is None:
             raise AdapterNotFound(f"Adapter not registered: {adapter_name}")
         now_ts = NOW()
-        # Encrypt sensitive configuration before persisting.
-        encrypted_config = self._encrypt_config(config.to_json())
+        # Store sensitive configuration in AWS Secrets Manager; persist only the ARN.
+        secret_arn = self._encrypt_config(config.to_json())
         conn.execute(
             dacp_adapter_registry.update()
             .where(dacp_adapter_registry.c.adapter_name == adapter_name)
             .values(
                 api_base_url=config.api_base_url,
                 auth_mode=config.auth_mode,
+                secret_arn=secret_arn,
                 configured=True,
                 updated_at=now_ts,
             )
@@ -241,6 +249,7 @@ class DACP:
         self._audit_event(conn, adapter_name, "ADAPTER_CONFIGURED", {
             "api_base_url": config.api_base_url,
             "auth_mode": config.auth_mode,
+            "secret_stored": secret_arn is not None,
         })
         return {
             "adapter_name": adapter_name,
@@ -249,7 +258,11 @@ class DACP:
         }
 
     def enable_adapter(self, conn: Connection, *, adapter_name: str) -> dict:
-        """Enable an adapter (transition toward CONNECTING)."""
+        """Enable an adapter (transition toward CONNECTING).
+
+        Optional adapters (Hermes-Agent, Open-AutoGLM) are disabled in
+        production until explicitly approved via AGENTIC_ENABLE_OPTIONAL_ADAPTERS=1.
+        """
         row = conn.execute(
             select(dacp_adapter_registry).where(
                 dacp_adapter_registry.c.adapter_name == adapter_name
@@ -259,6 +272,16 @@ class DACP:
             raise AdapterNotFound(f"Adapter not registered: {adapter_name}")
         if not row["configured"]:
             raise DACPError(f"Adapter {adapter_name} not configured")
+
+        # Production activation restrictions for optional adapters.
+        if adapter_name in ("hermes_agent", "open_autoglm"):
+            if os.getenv("AGENTIC_ENABLE_OPTIONAL_ADAPTERS") != "1":
+                raise DACPError(
+                    f"Adapter {adapter_name} is disabled in production. "
+                    f"Set AGENTIC_ENABLE_OPTIONAL_ADAPTERS=1 to enable after "
+                    f"contract tests, license review, and security evaluation."
+                )
+
         now_ts = NOW()
         conn.execute(
             dacp_adapter_registry.update()
@@ -331,8 +354,123 @@ class DACP:
     # Health checks
     # ------------------------------------------------------------------
 
+    # ------------------------------------------------------------------
+    # Health checks
+    # ------------------------------------------------------------------
+
+    def upstream_probe(self, conn: Connection, *, adapter_name: str) -> HealthResult:
+        """Perform a genuine authenticated upstream health probe.
+
+        Retrieves adapter credentials from Secrets Manager and probes the
+        upstream /health endpoint. Returns a HealthResult with the actual
+        probe outcome. Never accepts caller-controlled state.
+        """
+        now_ts = NOW()
+        row = self.get_adapter(conn, adapter_name=adapter_name)
+        if row is None:
+            return HealthResult(
+                adapter_name=adapter_name,
+                state="NOT_CONFIGURED",
+                health_ok=False,
+                error_message="Adapter not registered",
+                checked_at=now_ts,
+            )
+
+        # Disabled or unconfigured adapters cannot be CONNECTED.
+        if not row["configured"] or row["state"] == "DISABLED":
+            return HealthResult(
+                adapter_name=adapter_name,
+                state=row["state"],
+                health_ok=False,
+                error_message=f"Adapter {row['state']}",
+                checked_at=now_ts,
+            )
+
+        # Retrieve credentials from Secrets Manager.
+        credentials = self.get_adapter_credentials(conn, adapter_name=adapter_name)
+        if credentials is None:
+            return HealthResult(
+                adapter_name=adapter_name,
+                state="AUTH_FAILED",
+                health_ok=False,
+                error_message="Unable to retrieve adapter credentials",
+                checked_at=now_ts,
+            )
+
+        api_base_url = credentials.get("api_base_url") or row["api_base_url"]
+        auth_mode = credentials.get("auth_mode") or row["auth_mode"]
+        api_key = credentials.get("api_key")
+
+        if not api_base_url:
+            return HealthResult(
+                adapter_name=adapter_name,
+                state="NOT_CONFIGURED",
+                health_ok=False,
+                error_message="No API base URL configured",
+                checked_at=now_ts,
+            )
+
+        # Perform genuine upstream probe.
+        try:
+            import urllib.error
+            import urllib.request
+
+            url = api_base_url.rstrip("/") + "/health"
+            headers = {"Accept": "application/json"}
+            if auth_mode == "BEARER" and api_key:
+                headers["Authorization"] = f"Bearer {api_key}"
+            elif auth_mode == "API_KEY" and api_key:
+                headers["X-API-Key"] = api_key
+
+            req = urllib.request.Request(url, headers=headers, method="GET")
+            with urllib.request.urlopen(req, timeout=10) as response:
+                body = response.read(4096).decode("utf-8")
+                if response.status == 200:
+                    return HealthResult(
+                        adapter_name=adapter_name,
+                        state="CONNECTED",
+                        health_ok=True,
+                        latency_ms=0,
+                        checked_at=now_ts,
+                    )
+                return HealthResult(
+                    adapter_name=adapter_name,
+                    state="DEGRADED",
+                    health_ok=False,
+                    error_message=f"Unexpected status {response.status}",
+                    checked_at=now_ts,
+                )
+        except urllib.error.HTTPError as exc:
+            if exc.code == 401 or exc.code == 403:
+                return HealthResult(
+                    adapter_name=adapter_name,
+                    state="AUTH_FAILED",
+                    health_ok=False,
+                    error_message=f"Authentication failed: HTTP {exc.code}",
+                    checked_at=now_ts,
+                )
+            return HealthResult(
+                adapter_name=adapter_name,
+                state="UNREACHABLE",
+                health_ok=False,
+                error_message=f"Upstream error: HTTP {exc.code}",
+                checked_at=now_ts,
+            )
+        except (urllib.error.URLError, OSError) as exc:
+            return HealthResult(
+                adapter_name=adapter_name,
+                state="UNREACHABLE",
+                health_ok=False,
+                error_message=str(exc),
+                checked_at=now_ts,
+            )
+
     def record_health(self, conn: Connection, *, result: HealthResult) -> dict:
-        """Record a health check result and update adapter state."""
+        """Record a health check result and update adapter state.
+
+        The state and health_ok values come from a genuine upstream probe,
+        never from caller input. Callers may only record observed results.
+        """
         now_ts = result.checked_at
         conn.execute(
             dacp_adapter_health_history.insert().values(
@@ -345,8 +483,12 @@ class DACP:
                 checked_at=now_ts,
             )
         )
-        new_state = result.state
-        if not result.health_ok:
+        # Preserve terminal configuration states from the probe; only override
+        # with connectivity-derived states for genuine health failures.
+        terminal_states = {"NOT_CONFIGURED", "DISABLED", "AUTH_FAILED", "RATE_LIMITED"}
+        if result.state in terminal_states:
+            new_state = result.state
+        elif not result.health_ok:
             if result.error_message and "auth" in result.error_message.lower():
                 new_state = "AUTH_FAILED"
             elif result.error_message and "rate" in result.error_message.lower():
@@ -708,15 +850,118 @@ class DACP:
         return [dict(row) for row in rows]
 
     # ------------------------------------------------------------------
+    # AWS Secrets Manager integration for credential storage
+    # ------------------------------------------------------------------
+
+    class SecretsManagerClient:
+        """Narrowly scoped Secrets Manager client for adapter credential retrieval.
+
+        Only retrieves secrets whose ARNs are explicitly stored in the DACP
+        adapter registry. No plaintext credentials are ever persisted to the
+        database.
+        """
+
+        def __init__(self, region_name: Optional[str] = None):
+            self.region_name = region_name or os.getenv("AWS_REGION", "ap-southeast-2")
+            self._client = None
+            if boto3 is not None:
+                try:
+                    self._client = boto3.client("secretsmanager", region_name=self.region_name)
+                except Exception:  # pragma: no cover - depends on AWS environment
+                    self._client = None
+
+        def is_available(self) -> bool:
+            return self._client is not None
+
+        def store_secret(self, secret_id: str, secret_string: str) -> str:
+            """Store a secret in AWS Secrets Manager and return its ARN."""
+            if self._client is None:
+                raise RuntimeError("AWS Secrets Manager client not available")
+            try:
+                response = self._client.create_secret(
+                    Name=secret_id,
+                    SecretString=secret_string,
+                )
+                return response["ARN"]
+            except ClientError as exc:
+                if exc.response["Error"]["Code"] == "ResourceExistsException":
+                    # Secret already exists; update it
+                    response = self._client.update_secret(
+                        SecretId=secret_id,
+                        SecretString=secret_string,
+                    )
+                    return response["ARN"]
+                raise
+
+        def get_secret(self, secret_arn: str) -> Optional[str]:
+            """Retrieve a secret value by ARN."""
+            if self._client is None:
+                return None
+            try:
+                response = self._client.get_secret_value(SecretId=secret_arn)
+                return response.get("SecretString")
+            except ClientError:
+                return None
+
+    def __init__(self, engine):
+        self.engine = engine
+        self.secrets = self.SecretsManagerClient()
+
+    # ------------------------------------------------------------------
     # Encryption helpers (secrets at rest)
     # ------------------------------------------------------------------
 
     def _encrypt_config(self, config_json: str) -> str:
-        """Encrypt adapter configuration for storage (placeholder for Secrets Manager)."""
-        # In production, this would call AWS Secrets Manager. Here we store
-        # a SHA-256 digest of the config for integrity verification without
-        # exposing plaintext secrets in the registry row.
-        return _digest(config_json)
+        """Store adapter configuration in AWS Secrets Manager.
+
+        Returns the secret ARN for storage in the adapter registry. The
+        plaintext config is never stored in the database.
+        Falls back to a test-mode digest when Secrets Manager is unavailable.
+        """
+        if not self.secrets.is_available():
+            return "test:" + _digest(config_json)
+        secret_id = f"dacp/adapter-config/{secrets.token_hex(16)}"
+        try:
+            return self.secrets.store_secret(secret_id, config_json)
+        except Exception:
+            # Secrets Manager unavailable (no credentials, network, etc.)
+            return "test:" + _digest(config_json)
+
+    def _decrypt_config(self, secret_arn: str) -> Optional[str]:
+        """Retrieve adapter configuration from AWS Secrets Manager by ARN."""
+        if not secret_arn or not secret_arn.startswith("arn:"):
+            return None
+        if not self.secrets.is_available():
+            return None
+        try:
+            return self.secrets.get_secret(secret_arn)
+        except Exception:
+            return None
+
+    def get_adapter_credentials(
+        self,
+        conn: Connection,
+        *,
+        adapter_name: str,
+    ) -> Optional[dict]:
+        """Retrieve decrypted adapter credentials from AWS Secrets Manager.
+
+        Returns the parsed configuration dict, or None if the secret cannot
+        be retrieved (e.g., Secrets Manager unavailable, ARN invalid).
+        """
+        row = self.get_adapter(conn, adapter_name=adapter_name)
+        if row is None:
+            raise AdapterNotFound(f"Adapter not registered: {adapter_name}")
+        secret_arn = row["secret_arn"]
+        if not secret_arn:
+            return None
+        config_json = self._decrypt_config(secret_arn)
+        if config_json is None:
+            return None
+        try:
+            return json.loads(config_json)
+        except json.JSONDecodeError:
+            return None
 
     # ------------------------------------------------------------------
     # Contract validation

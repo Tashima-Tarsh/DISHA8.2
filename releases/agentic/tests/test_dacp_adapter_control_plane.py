@@ -137,15 +137,11 @@ def test_dacp_health_check(tmp_path, monkeypatch):
         "purpose": "Company management",
     }, headers=headers)
 
-    resp = client.post("/api/dacp/adapters/paperclip/health", json={
-        "state": "CONNECTED",
-        "health_ok": True,
-        "latency_ms": 42,
-    }, headers=headers)
+    # Unconfigured adapter cannot be CONNECTED - probe returns NOT_CONFIGURED
+    resp = client.post("/api/dacp/adapters/paperclip/health", headers=headers)
     assert resp.status_code == 200, resp.text
-    assert resp.json()["state"] == "CONNECTED"
-    assert resp.json()["health_ok"] is True
-    assert resp.json()["latency_ms"] == 42
+    assert resp.json()["state"] == "NOT_CONFIGURED"
+    assert resp.json()["health_ok"] is False
 
     # Health history
     resp = client.get("/api/dacp/adapters/paperclip/health-history", headers=headers)

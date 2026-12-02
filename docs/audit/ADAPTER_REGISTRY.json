@@ -18,6 +18,7 @@
       "reachable": false,
       "license_reviewed": false,
       "implementation_file": "releases/agentic/recovery-agent/adapters/paperclip/adapter/paperclip_adapter.py",
+      "dockerfile": "releases/agentic/Dockerfile.adapter-paperclip",
       "operations": [
         "fetch_companies",
         "fetch_employees",
@@ -43,6 +44,7 @@
       "reachable": false,
       "license_reviewed": false,
       "implementation_file": "releases/agentic/recovery-agent/adapters/openclaw/adapter/openclaw_adapter.py",
+      "dockerfile": "releases/agentic/Dockerfile.adapter-openclaw",
       "operations": [
         "fetch_agents",
         "fetch_skills",
@@ -74,6 +76,7 @@
       "reachable": false,
       "license_reviewed": false,
       "implementation_file": "releases/agentic/recovery-agent/adapters/mobilerun/adapter/mobilerun_adapter.py",
+      "dockerfile": "releases/agentic/Dockerfile.adapter-mobilerun",
       "operations": [
         "discover_devices",
         "confirm_connectivity",
@@ -106,6 +109,7 @@
       "reachable": true,
       "license_reviewed": false,
       "implementation_file": "releases/agentic/recovery-agent/adapters/agency-agents/adapter.py",
+      "dockerfile": "releases/agentic/Dockerfile.adapter-agency-agents",
       "operations": [
         "get_role",
         "list_roles",
@@ -141,8 +145,10 @@
       "reachable": false,
       "license_reviewed": false,
       "implementation_file": null,
+      "dockerfile": null,
       "operations": [],
       "disabled_reason": "Disabled in production until contract tests, license reviews and comparative evaluations pass",
+      "activation_restriction": "Requires AGENTIC_ENABLE_OPTIONAL_ADAPTERS=1",
       "can_declare_settlement": false,
       "tenant_scoped": true
     },
@@ -160,8 +166,10 @@
       "reachable": false,
       "license_reviewed": false,
       "implementation_file": null,
+      "dockerfile": null,
       "operations": [],
       "disabled_reason": "Disabled in production until security, reliability and practical value demonstrated",
+      "activation_restriction": "Requires AGENTIC_ENABLE_OPTIONAL_ADAPTERS=1",
       "can_declare_settlement": false,
       "tenant_scoped": true
     }

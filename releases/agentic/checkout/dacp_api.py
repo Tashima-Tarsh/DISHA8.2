@@ -24,7 +24,6 @@ from checkout.dacp import (
     DACPError,
     AdapterNotConnected,
     AdapterNotFound,
-    HealthResult,
 )
 
 router = APIRouter(prefix="/api/dacp", tags=["dacp"])
@@ -179,7 +178,15 @@ def list_adapters(request: Request):
     require_owner(request, request.headers.get("authorization"))
     dacp = _dacp(request)
     with request.app.state.engine.connect() as conn:
-        return dacp.list_adapters(conn)
+        adapters = dacp.list_adapters(conn)
+    return {
+        "adapters": adapters,
+        "total": len(adapters),
+        "connected": sum(1 for a in adapters if a["state"] == "CONNECTED"),
+        "disabled": sum(1 for a in adapters if a["state"] == "DISABLED"),
+        "not_configured": sum(1 for a in adapters if a["state"] == "NOT_CONFIGURED"),
+        "generated_at": int(time.time()),
+    }
 
 
 @router.get("/adapters/{adapter_name}")
@@ -209,16 +216,9 @@ def validate_adapter(request: Request, adapter_name: str):
 async def record_health(request: Request, adapter_name: str):
     require_owner(request, request.headers.get("authorization"))
     dacp = _dacp(request)
-    body = await _read_json(request)
-    result = HealthResult(
-        adapter_name=adapter_name,
-        state=body.get("state", "CONNECTED"),
-        health_ok=bool(body.get("health_ok", True)),
-        latency_ms=body.get("latency_ms"),
-        error_message=body.get("error_message"),
-        checked_at=int(body.get("checked_at", int(time.time()))),
-    )
+    # Perform a genuine upstream probe; never accept caller-controlled state.
     with request.app.state.engine.begin() as conn:
+        result = dacp.upstream_probe(conn, adapter_name=adapter_name)
         return dacp.record_health(conn, result=result)
 
 
@@ -227,7 +227,11 @@ def get_health_history(request: Request, adapter_name: str, limit: int = 50):
     require_owner(request, request.headers.get("authorization"))
     dacp = _dacp(request)
     with request.app.state.engine.connect() as conn:
-        return dacp.get_health_history(conn, adapter_name=adapter_name, limit=limit)
+        history = dacp.get_health_history(conn, adapter_name=adapter_name, limit=limit)
+    return {
+        "adapter_name": adapter_name,
+        "history": history,
+    }
 
 
 # ------------------------------------------------------------------
@@ -263,7 +267,11 @@ def list_agents(request: Request, adapter_name: Optional[str] = None):
     require_owner(request, request.headers.get("authorization"))
     dacp = _dacp(request)
     with request.app.state.engine.connect() as conn:
-        return dacp.list_agents(conn, adapter_name=adapter_name)
+        agents = dacp.list_agents(conn, adapter_name=adapter_name)
+    return {
+        "agents": agents,
+        "total": len(agents),
+    }
 
 
 # ------------------------------------------------------------------
@@ -300,7 +308,11 @@ def list_execution_jobs(request: Request, adapter_name: Optional[str] = None, st
     require_owner(request, request.headers.get("authorization"))
     dacp = _dacp(request)
     with request.app.state.engine.connect() as conn:
-        return dacp.list_execution_jobs(conn, adapter_name=adapter_name, status=status)
+        jobs = dacp.list_execution_jobs(conn, adapter_name=adapter_name, status=status)
+    return {
+        "jobs": jobs,
+        "total": len(jobs),
+    }
 
 
 @router.post("/execution/jobs/{job_id}/update")
@@ -373,7 +385,11 @@ def list_audit_events(request: Request, adapter_name: Optional[str] = None, limi
     require_owner(request, request.headers.get("authorization"))
     dacp = _dacp(request)
     with request.app.state.engine.connect() as conn:
-        return dacp.list_audit_events(conn, adapter_name=adapter_name, limit=limit)
+        events = dacp.list_audit_events(conn, adapter_name=adapter_name, limit=limit)
+    return {
+        "events": events,
+        "total": len(events),
+    }
 
 
 # ------------------------------------------------------------------

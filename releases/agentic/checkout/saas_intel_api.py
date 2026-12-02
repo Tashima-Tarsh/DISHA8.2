@@ -35,12 +35,6 @@ from checkout.agentic_storage import (
     daace_instances,
     daace_certificates,
     devices,
-    dacp_adapter_registry,
-    dacp_adapter_health_history,
-    dacp_agent_registry,
-    dacp_execution_jobs,
-    dacp_integration_audit_events,
-    dacp_observation_provenance,
     orders,
     settlement_states,
     upi_health,
@@ -53,36 +47,6 @@ router = APIRouter(prefix="/api", tags=["disha-saas-intel"])
 
 def _now_ts() -> int:
     return int(time.time())
-
-
-def _dacp_adapter_state(conn, adapter_name: str) -> dict:
-    """Get current DACP adapter state and latest health."""
-    row = conn.execute(
-        select(dacp_adapter_registry).where(
-            dacp_adapter_registry.c.adapter_name == adapter_name
-        )
-    ).mappings().first()
-    if row is None:
-        return {
-            "adapter_name": adapter_name,
-            "state": "NOT_CONFIGURED",
-            "configured": False,
-            "reachable": False,
-        }
-    health = conn.execute(
-        select(dacp_adapter_health_history)
-        .where(dacp_adapter_health_history.c.adapter_name == adapter_name)
-        .order_by(dacp_adapter_health_history.c.checked_at.desc())
-        .limit(1)
-    ).mappings().first()
-    return {
-        "adapter_name": adapter_name,
-        "state": row["state"],
-        "configured": bool(row["configured"]),
-        "reachable": bool(health["health_check_ok"]) if health else False,
-        "latency_ms": health["latency_ms"] if health else None,
-        "last_checked": health["checked_at"] if health else None,
-    }
 
 
 def _query_n8n_workflows() -> Optional[list[dict]]:
@@ -256,121 +220,6 @@ def merchant_ledger(request: Request, identity: Merchant) -> dict[str, Any]:
         "opening_balance_paise": 0,
         "closing_balance_paise": running_paise,
         "entries": entries[:200],
-    }
-
-
-# ------------------------------------------------------------------
-# DACP adapter registry - real adapter state from DACP
-# ------------------------------------------------------------------
-
-@router.get("/dacp/adapters", response_model=dict)
-def dacp_adapters(request: Request):
-    """Return real DACP adapter registry state."""
-    with request.app.state.engine.connect() as conn:
-        rows = conn.execute(
-            select(dacp_adapter_registry).order_by(dacp_adapter_registry.c.adapter_name)
-        ).mappings().all()
-        adapters = []
-        for row in rows:
-            health = conn.execute(
-                select(dacp_adapter_health_history)
-                .where(dacp_adapter_health_history.c.adapter_name == row["adapter_name"])
-                .order_by(dacp_adapter_health_history.c.checked_at.desc())
-                .limit(1)
-            ).mappings().first()
-            adapters.append({
-                "adapter_name": row["adapter_name"],
-                "display_name": row["display_name"],
-                "framework": row["framework"],
-                "purpose": row["purpose"],
-                "state": row["state"],
-                "configured": bool(row["configured"]),
-                "upstream_cloned": bool(row["upstream_cloned"]),
-                "reachable": bool(health["health_check_ok"]) if health else False,
-                "latency_ms": health["latency_ms"] if health else None,
-                "license_reviewed": bool(row["license_reviewed"]),
-            })
-    return {
-        "adapters": adapters,
-        "total": len(adapters),
-        "connected": sum(1 for a in adapters if a["state"] == "CONNECTED"),
-        "disabled": sum(1 for a in adapters if a["state"] == "DISABLED"),
-        "not_configured": sum(1 for a in adapters if a["state"] == "NOT_CONFIGURED"),
-        "generated_at": _now_ts(),
-    }
-
-
-@router.get("/dacp/adapters/{adapter_name}/health-history", response_model=dict)
-def dacp_adapter_health(request: Request, adapter_name: str, limit: int = 50):
-    """Return real health check history for an adapter."""
-    with request.app.state.engine.connect() as conn:
-        rows = conn.execute(
-            select(dacp_adapter_health_history)
-            .where(dacp_adapter_health_history.c.adapter_name == adapter_name)
-            .order_by(dacp_adapter_health_history.c.checked_at.desc())
-            .limit(limit)
-        ).mappings().all()
-    return {
-        "adapter_name": adapter_name,
-        "history": [dict(row) for row in rows],
-    }
-
-
-# ------------------------------------------------------------------
-# DACP agents - real agent registry from DACP
-# ------------------------------------------------------------------
-
-@router.get("/dacp/agents", response_model=dict)
-def dacp_agents(request: Request, adapter_name: Optional[str] = None):
-    """Return real DACP agent registry."""
-    with request.app.state.engine.connect() as conn:
-        stmt = select(dacp_agent_registry)
-        if adapter_name is not None:
-            stmt = stmt.where(dacp_agent_registry.c.adapter_name == adapter_name)
-        rows = conn.execute(stmt.order_by(dacp_agent_registry.c.agent_id)).mappings().all()
-    return {
-        "agents": [dict(row) for row in rows],
-        "total": len(rows),
-    }
-
-
-# ------------------------------------------------------------------
-# DACP execution jobs - real execution jobs from DACP
-# ------------------------------------------------------------------
-
-@router.get("/dacp/execution/jobs", response_model=dict)
-def dacp_list_execution_jobs(request: Request, adapter_name: Optional[str] = None, status: Optional[str] = None):
-    """Return real DACP execution jobs."""
-    with request.app.state.engine.connect() as conn:
-        stmt = select(dacp_execution_jobs)
-        if adapter_name is not None:
-            stmt = stmt.where(dacp_execution_jobs.c.adapter_name == adapter_name)
-        if status is not None:
-            stmt = stmt.where(dacp_execution_jobs.c.status == status)
-        rows = conn.execute(stmt.order_by(dacp_execution_jobs.c.created_at.desc())).mappings().all()
-    return {
-        "jobs": [dict(row) for row in rows],
-        "total": len(rows),
-    }
-
-
-# ------------------------------------------------------------------
-# DACP audit events - real audit trail from DACP
-# ------------------------------------------------------------------
-
-@router.get("/dacp/audit/events", response_model=dict)
-def dacp_audit_events(request: Request, adapter_name: Optional[str] = None, limit: int = 100):
-    """Return real DACP integration audit events."""
-    with request.app.state.engine.connect() as conn:
-        stmt = select(dacp_integration_audit_events)
-        if adapter_name is not None:
-            stmt = stmt.where(dacp_integration_audit_events.c.adapter_name == adapter_name)
-        rows = conn.execute(
-            stmt.order_by(dacp_integration_audit_events.c.created_at.desc()).limit(limit)
-        ).mappings().all()
-    return {
-        "events": [dict(row) for row in rows],
-        "total": len(rows),
     }
 
 
@@ -808,15 +657,17 @@ def retired_simulation(checkout_id: str):
 
 @router.get("/android/telemetry", response_model=dict)
 @router.get("/api/android/telemetry", response_model=dict)
-def get_android_telemetry() -> dict[str, Any]:
+def get_android_telemetry(request: Request) -> dict[str, Any]:
     """Returns authentic Android telemetry from the bridge."""
+    require_owner(request, request.headers.get("authorization"))
     return android_bridge.get_telemetry()
 
 
 @router.get("/android/live-screen")
 @router.get("/api/android/live-screen")
-def get_android_live_screen():
+def get_android_live_screen(request: Request):
     """Streams the live Android frame from the bridge."""
+    require_owner(request, request.headers.get("authorization"))
     img_bytes = android_bridge.capture_screenshot()
     if img_bytes:
         from fastapi import Response
@@ -827,8 +678,9 @@ def get_android_live_screen():
 
 @router.get("/android/stream-status")
 @router.get("/api/android/stream-status")
-def get_android_stream_status():
+def get_android_stream_status(request: Request):
     """Returns active live stream configuration and ADB status."""
+    require_owner(request, request.headers.get("authorization"))
     stream_url = os.getenv("ANDROID_STREAM_URL", "https://stream.disha8-2.thenitishkr.in")
     connected = android_bridge.ensure_connected()
     return {
@@ -843,8 +695,9 @@ def get_android_stream_status():
 
 @router.post("/android/tap")
 @router.post("/api/android/tap")
-def android_send_tap(body: dict):
+def android_send_tap(request: Request, body: dict):
     """Sends tap event to Android screen at (x, y)."""
+    require_owner(request, request.headers.get("authorization"))
     x = int(body.get("x", 540))
     y = int(body.get("y", 1200))
     success = android_bridge.send_tap(x, y)
@@ -853,8 +706,9 @@ def android_send_tap(body: dict):
 
 @router.post("/android/swipe")
 @router.post("/api/android/swipe")
-def android_send_swipe(body: dict):
+def android_send_swipe(request: Request, body: dict):
     """Sends swipe event from (x1, y1) to (x2, y2)."""
+    require_owner(request, request.headers.get("authorization"))
     x1 = int(body.get("x1", 540))
     y1 = int(body.get("y1", 1600))
     x2 = int(body.get("x2", 540))
@@ -866,8 +720,9 @@ def android_send_swipe(body: dict):
 
 @router.post("/android/key")
 @router.post("/api/android/key")
-def android_send_key(body: dict):
+def android_send_key(request: Request, body: dict):
     """Sends Android keycode (4=BACK, 3=HOME, 187=RECENTS)."""
+    require_owner(request, request.headers.get("authorization"))
     keycode = int(body.get("keycode", 3))
     success = android_bridge.send_key(keycode)
     return {"success": success, "keycode": keycode}
@@ -875,8 +730,9 @@ def android_send_key(body: dict):
 
 @router.post("/android/text")
 @router.post("/api/android/text")
-def android_send_text(body: dict):
+def android_send_text(request: Request, body: dict):
     """Sends text string to active focused field on Android."""
+    require_owner(request, request.headers.get("authorization"))
     text_val = str(body.get("text", "")).strip()
     success = android_bridge.send_text(text_val)
     return {"success": success, "text": text_val}
@@ -884,8 +740,9 @@ def android_send_text(body: dict):
 
 @router.post("/android/launch-app")
 @router.post("/api/android/launch-app")
-def android_launch_app(body: dict):
+def android_launch_app(request: Request, body: dict):
     """Launches app by package name."""
+    require_owner(request, request.headers.get("authorization"))
     pkg = str(body.get("package", "")).strip()
     success = android_bridge.launch_app(pkg)
     return {"success": success, "package": pkg}

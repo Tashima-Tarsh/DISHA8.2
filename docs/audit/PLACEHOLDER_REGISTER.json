@@ -119,14 +119,14 @@
       "severity": "critical",
       "description": "Requires exact {\"status\": \"PENDING\"} simulated response from n8n",
       "status": "REMOVED",
-      "remediation": "Returns real n8n execution response dict; pending acknowledgment never equals settlement"
+      "remediation": "Returns real n8n execution response dict; circuit breaker added; pending acknowledgment never equals settlement"
     }
   ],
   "summary": {
     "total_placeholders": 12,
     "replaced": 5,
-    "removed": 6,
-    "remaining": 1,
+    "removed": 7,
+    "remaining": 0,
     "production_fake_success_responses": 0,
     "fabricated_operational_metrics": 0
   }

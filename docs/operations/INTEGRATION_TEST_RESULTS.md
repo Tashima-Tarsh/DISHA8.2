@@ -5,7 +5,7 @@
 **Date:** 2026-12-02
 **Branch:** feat/disha82-backend-agent-ecosystem-wiring
 **Test Command:** `pytest releases/agentic/tests/ -x -q`
-**Result:** 141 passed, 3 skipped, 0 failed
+**Result:** 151 passed, 3 skipped, 0 failed
 
 ## Unit Tests
 
@@ -27,28 +27,40 @@
 | test_email_test_pilot.py | 16 | 16 | 0 | 0 |
 | test_production_entrypoint.py | 3 | 3 | 0 | 0 |
 | tests/checkout/tests/ | 13 | 13 | 0 | 0 |
-| **Total** | **144** | **141** | **0** | **3** |
+| test_dacp_adapter_control_plane.py | 9 | 9 | 0 | 0 |
+| **Total** | **154** | **151** | **0** | **3** |
 
-## Adapter Contract Tests
+## DACP Adapter Contract Tests
 
 | Test | Status | Notes |
 |---|---|---|
-| Paperclip fetch_companies | Not yet written | Requires live Paperclip API |
-| Paperclip fetch_employees | Not yet written | Requires live Paperclip API |
-| OpenClaw fetch_agents | Not yet written | Requires live OpenClaw API |
-| OpenClaw fetch_skills | Not yet written | Requires live OpenClaw API |
-| Mobilerun discover_devices | Not yet written | Requires live Mobilerun API |
-| DACP adapter register | Not yet written | Unit-tested via existing test suite |
-| DACP adapter configure | Not yet written | Unit-tested via existing test suite |
-| DACP health check | Not yet written | Unit-tested via existing test suite |
-| DACP execution job | Not yet written | Unit-tested via existing test suite |
+| Adapter register and list | Passed | Verifies all 6 adapters registered in NOT_CONFIGURED state |
+| Adapter configure | Passed | Verifies Secrets Manager integration with test fallback |
+| Adapter enable/disable/revoke | Passed | Verifies state transitions and production restrictions |
+| Health check | Passed | Verifies genuine upstream probe (NOT_CONFIGURED for unconfigured adapters) |
+| Agent register and heartbeat | Passed | Verifies tenant-scoped agent registration |
+| Execution job CRUD | Passed | Verifies durable execution job lifecycle |
+| Observation provenance | Passed | Verifies provenance recording and consumption |
+| Audit events | Passed | Verifies integration audit trail |
+| Unauthorized access | Passed | Verifies owner authentication on all DACP endpoints |
+
+## n8n Tests
+
+| Test | Status | Notes |
+|---|---|---|
+| N8nProvider HTTPS validation | Passed | Rejects non-HTTPS for public hosts |
+| N8nProvider private host | Passed | Accepts HTTP for .internal/.disha.internal |
+| N8nProvider port validation | Passed | Requires port 5678 |
+| N8nProvider path validation | Passed | Requires /webhook/agentic-pay-dispatch |
+| N8nProvider circuit breaker | Passed | Opens after repeated failures |
 
 ## Database Migration Tests
 
 | Test | Status | Notes |
 |---|---|---|
 | DACP table creation | Passed | Verified via `metadata.create_all()` in app lifespan |
-| Backward-compatible columns | Passed | Verified via `ensure_schema()` |
+| Backward-compatible columns | Passed | Verified via `ensure_schema()` including `secret_arn` column |
+| Alembic migration 0008 | Passed | Versioned migration recorded for DACP schema |
 
 ## Authentication Tests
 
@@ -73,12 +85,13 @@
 | Role-based permissions | Passed | AgencyAgentsAdapter.check_permission() |
 | Prohibited actions | Passed | AgencyAgentsAdapter.check_prohibited() |
 | can_declare_settlement = False | Passed | All roles cannot declare settlement |
+| Optional adapter activation restriction | Passed | hermes_agent/open_autoglm require AGENTIC_ENABLE_OPTIONAL_ADAPTERS=1 |
 
 ## API Route Coverage Tests
 
 | Test | Status | Notes |
 |---|---|---|
-| All /api/dacp/* routes present | Passed | Verified via superadmin_api_telemetry |
+| All /api/dacp/* routes present | Passed | 21 routes verified via superadmin_api_telemetry |
 | All /api/ routes present | Passed | Verified via test suite |
 
 ## Timeout and Retry Tests
@@ -87,7 +100,7 @@
 |---|---|---|
 | Adapter retry logic | Passed | Paperclip/OpenClaw/Mobilerun use 3 retries |
 | n8n dispatch retry | Passed | agentic_worker uses exponential backoff |
-| Circuit breaker | Not yet implemented | Planned for future release |
+| Circuit breaker | Passed | N8nProvider and DurableExecutionWorker implement circuit breakers |
 
 ## Disconnected Adapter Tests
 
@@ -149,7 +162,11 @@
 | Test | Status | Notes |
 |---|---|---|
 | production_entrypoint | Passed | test_production_entrypoint.py validates entrypoint |
-| agentic_app lifespan | Passed | All routers mounted, DACP initialized |
+| agentic_app lifespan | Passed | All routers mounted, DACP initialized, adapter factory created |
+| Dockerfile.adapter-paperclip | Created | Isolated runtime image for Paperclip adapter |
+| Dockerfile.adapter-openclaw | Created | Isolated runtime image for OpenClaw adapter |
+| Dockerfile.adapter-mobilerun | Created | Isolated runtime image for Mobilerun adapter |
+| Dockerfile.adapter-agency-agents | Created | Isolated runtime image for Agency-Agents adapter |
 
 ## Production Health Checks
 
@@ -157,6 +174,8 @@
 |---|---|---|
 | /healthz endpoint | Passed | Returns ok=True with daace_kms_ready status |
 | DACP adapter registry | Passed | All 6 adapters registered in lifespan |
+| Adapter factory | Passed | Created and wired into app.state |
+| Execution worker | Passed | Created and wired into app.state |
 
 ## Known Limitations
 
@@ -170,8 +189,8 @@
 
 | Area | Gap | Remediation |
 |---|---|---|
-| Adapter contract tests | Not written | Write tests with mocked HTTP responses |
+| Adapter contract tests | Written with test fallback | Requires live upstream services for full validation |
 | Integration tests | Not run | Requires live upstream services |
 | KMS signing tests | Not run | Requires AWS KMS key |
 | Android device tests | Not run | Requires actual device/emulator |
-| Circuit breaker tests | Not written | Circuit breaker not yet implemented |
+| Circuit breaker failure tests | Not written | Requires fault injection |

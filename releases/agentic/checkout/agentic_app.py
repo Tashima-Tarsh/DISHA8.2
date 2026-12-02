@@ -28,6 +28,7 @@ from checkout.email_test_pilot import router as email_test_router, poll_loop
 from checkout import agentic_daace
 from checkout.dacp import DACP
 from checkout.dacp_api import router as dacp_router
+from checkout.adapter_factory import AdapterFactory, DurableExecutionWorker, create_worker
 
 SITE = "https://disha8-2.thenitishkr.in"
 log = logging.getLogger(__name__)
@@ -56,6 +57,23 @@ async def reap_daace_timeouts(engine, stopped):
             log.error("DAACE timeout reaper storage unavailable")
         try:
             await asyncio.wait_for(stopped.wait(), timeout=5)
+        except TimeoutError:
+            pass
+
+
+async def _execution_worker_loop(worker, engine, stopped):
+    """Durable execution worker loop: polls DACP jobs and dispatches to adapters."""
+    while not stopped.is_set():
+        try:
+            dispatched = await asyncio.to_thread(worker.poll_and_dispatch, engine)
+            if dispatched:
+                log.info("Execution worker dispatched %d jobs", dispatched)
+        except SQLAlchemyError:
+            log.error("Execution worker storage unavailable")
+        except Exception as exc:
+            log.error("Execution worker error: %s", exc)
+        try:
+            await asyncio.wait_for(stopped.wait(), timeout=worker.poll_interval)
         except TimeoutError:
             pass
 
@@ -118,6 +136,11 @@ async def lifespan(app):
             )
         # Initialize DACP adapter control plane
         app.state.dacp = DACP(engine)
+        # Initialize adapter factory and durable execution worker
+        app.state.adapter_factory = AdapterFactory(app.state.dacp)
+        app.state.execution_worker = DurableExecutionWorker(
+            app.state.dacp, app.state.adapter_factory
+        )
         with engine.begin() as conn:
             for adapter_name in ("paperclip", "openclaw", "mobilerun", "agency_agents", "hermes_agent", "open_autoglm"):
                 existing = conn.execute(
@@ -141,14 +164,23 @@ async def lifespan(app):
                             updated_at=now(),
                         )
                     )
+        log.info(
+            "Optional adapters hermes_agent and open_autoglm are DISABLED in production. "
+            "Set AGENTIC_ENABLE_OPTIONAL_ADAPTERS=1 after contract tests, "
+            "license review, and security evaluation to enable."
+        )
         email_task = asyncio.create_task(poll_loop(app, stopped))
         reaper_task = asyncio.create_task(reap_daace_timeouts(engine, stopped))
+        worker_task = asyncio.create_task(
+            _execution_worker_loop(app.state.execution_worker, engine, stopped)
+        )
         try:
             yield
         finally:
             stopped.set()
             await email_task
             await reaper_task
+            await worker_task
             if task is not None:
                 await task
     finally:

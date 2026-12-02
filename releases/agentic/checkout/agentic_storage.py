@@ -594,6 +594,7 @@ dacp_adapter_registry = Table(
     Column("upstream_cloned", Boolean, nullable=False, server_default=text("FALSE")),
     Column("auth_mode", String(64), nullable=True),
     Column("api_base_url", String(512), nullable=True),
+    Column("secret_arn", String(512), nullable=True),
     Column("created_at", BigInteger, nullable=False),
     Column("updated_at", BigInteger, nullable=False),
     Column("disabled_reason", Text, nullable=True),
@@ -751,6 +752,7 @@ def ensure_schema(engine):
             "ap_callback_outbox": {"payload_json": "TEXT", "daace_id": "VARCHAR(48)"},
             "ap_email_test_observations": {"order_reference": "VARCHAR(35)"},
             "ap_daace_instances": {"test_session_digest": "VARCHAR(48)"},
+            "ap_dacp_adapter_registry": {"secret_arn": "VARCHAR(512)"},
         }.items():
             columns = {c["name"] for c in inspector.get_columns(table)}
             for name, definition in additions.items():

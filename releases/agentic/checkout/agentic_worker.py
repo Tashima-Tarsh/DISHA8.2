@@ -11,7 +11,7 @@ import json
 import os
 import time
 import hashlib
-from typing import Any, Protocol
+from typing import Any, Optional, Protocol
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import Request, build_opener, urlopen
@@ -32,7 +32,13 @@ class N8nProvider:
     Accepts any HTTPS webhook URL (no Railway restriction). Sends durable
     job payloads to n8n and returns the real execution response. A pending
     acknowledgment is never treated as settlement.
+
+    Includes a circuit breaker that opens after repeated failures to
+    prevent cascading calls to an unhealthy upstream.
     """
+
+    _CIRCUIT_FAILURE_THRESHOLD = 5
+    _CIRCUIT_RESET_TIMEOUT = 300  # seconds
 
     def __init__(self, url: str, token: str):
         endpoint = urlsplit(url)
@@ -61,6 +67,56 @@ class N8nProvider:
             raise RuntimeError("n8n webhook must not include userinfo")
         self.url = url
         self.token = token
+        self._circuit_failures = 0
+        self._circuit_state = "CLOSED"
+        self._circuit_last_failure: Optional[float] = None
+
+    def _circuit_closed(self) -> bool:
+        if self._circuit_state == "OPEN":
+            if self._circuit_last_failure and (
+                time.time() - self._circuit_last_failure > self._CIRCUIT_RESET_TIMEOUT
+            ):
+                self._circuit_state = "HALF_OPEN"
+                return True
+            return False
+        return True
+
+    def _circuit_record_failure(self):
+        self._circuit_failures += 1
+        self._circuit_last_failure = time.time()
+        if self._circuit_failures >= self._CIRCUIT_FAILURE_THRESHOLD:
+            self._circuit_state = "OPEN"
+
+    def _circuit_record_success(self):
+        self._circuit_failures = 0
+        self._circuit_state = "CLOSED"
+
+    def dispatch(self, order_id: str, account_id: str) -> dict[str, Any]:
+        if not self._circuit_closed():
+            raise URLError("Circuit breaker is OPEN for n8n upstream")
+        payload = json.dumps({"order_id": order_id, "account_id": account_id}).encode("utf-8")
+        headers = {
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {self.token}",
+            "Idempotency-Key": order_id,
+            "X-Disha-Event": "VERIFICATION_REQUESTED",
+        }
+        req = Request(self.url, data=payload, headers=headers, method="POST")
+        try:
+            with urlopen(req, timeout=10) as response:
+                body = response.read(8192).decode("utf-8")
+        except HTTPError as exc:
+            body = exc.read(8192).decode("utf-8", errors="replace")
+            self._circuit_record_failure()
+            raise URLError(f"n8n returned HTTP {exc.code}: {body}") from exc
+        except (URLError, OSError) as exc:
+            self._circuit_record_failure()
+            raise
+        self._circuit_record_success()
+        try:
+            return json.loads(body)
+        except json.JSONDecodeError:
+            return {"raw": body}
 
 
 def _is_private_host(hostname: str) -> bool:
@@ -80,28 +136,6 @@ def _is_private_host(hostname: str) -> bool:
         if octets[0] == 192 and octets[1] == 168:
             return True
     return False
-
-    def dispatch(self, order_id: str, account_id: str) -> dict[str, Any]:
-        payload = json.dumps({"order_id": order_id, "account_id": account_id}).encode("utf-8")
-        headers = {
-            "Content-Type": "application/json",
-            "Authorization": f"Bearer {self.token}",
-            "Idempotency-Key": order_id,
-            "X-Disha-Event": "VERIFICATION_REQUESTED",
-        }
-        req = Request(self.url, data=payload, headers=headers, method="POST")
-        try:
-            with urlopen(req, timeout=10) as response:
-                body = response.read(8192).decode("utf-8")
-        except HTTPError as exc:
-            body = exc.read(8192).decode("utf-8", errors="replace")
-            raise URLError(f"n8n returned HTTP {exc.code}: {body}") from exc
-        except (URLError, OSError):
-            raise
-        try:
-            return json.loads(body)
-        except json.JSONDecodeError:
-            return {"raw": body}
 
 
 def dispatch_next(engine, provider: EvidenceProvider) -> bool:

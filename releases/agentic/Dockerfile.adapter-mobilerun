@@ -1,0 +1,6 @@
+FROM python:3.12-slim
+WORKDIR /app
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+RUN pip install --no-cache-dir requests
+COPY recovery-agent/adapters/mobilerun/adapter/mobilerun_adapter.py ./mobilerun_adapter.py
+ENTRYPOINT ["python", "-c", "from mobilerun_adapter import MobilerunAdapter; a = MobilerunAdapter(); print('MobilerunAdapter imported OK:', a.status())"]
