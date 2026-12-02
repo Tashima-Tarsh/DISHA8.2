@@ -36,9 +36,6 @@ import {
 import { apiRequest } from '../lib/api'
 import { formatINR, formatDateTimeIN, maskEmail } from '../lib/format'
 import { DataTable } from '../components/saas/DataTable'
-import { ServiceGraph } from '../components/saas/ServiceGraph'
-import { Android15PhoneViewport } from '../components/saas/Android15PhoneViewport'
-import { AgentEcosystemCenter, AgentEcosystemData } from '../components/saas/AgentEcosystemCenter'
 
 type AdminTab =
   | 'executive'
@@ -86,7 +83,6 @@ export const OwnerDashboard: React.FC = () => {
 
   const [tab, setTab] = useState<AdminTab>('executive')
   const [sidebarOpen, setSidebarOpen] = useState(false)
-  const [show3D, setShow3D] = useState(true)
   const [notice, setNotice] = useState('')
 
   // Onboarding form
@@ -200,24 +196,11 @@ export const OwnerDashboard: React.FC = () => {
     enabled: isAuthorized,
   })
 
-  const ecosystemQ = useQuery({
-    queryKey: ['sa-agent-ecosystem'],
-    queryFn: () => apiRequest<AgentEcosystemData>('/agent-ecosystem/registry', getToken).catch(() => null),
-    enabled: isAuthorized,
-  })
-
   const emailObserverQ = useQuery({
     queryKey: ['sa-email-observer'],
-    queryFn: () => apiRequest<any>('/superadmin/email-observer/status', getToken).catch(() => null),
+    queryFn: () => apiRequest<any>('/superadmin/email-observer/status', getToken),
     enabled: isAuthorized,
     refetchInterval: 5000,
-  })
-
-  const androidTelemetryQ = useQuery({
-    queryKey: ['sa-android-telemetry'],
-    queryFn: () => apiRequest<any>('/android/telemetry', getToken).catch(() => null),
-    enabled: isAuthorized,
-    refetchInterval: 10000,
   })
 
   const [pollingMail, setPollingMail] = useState(false)
@@ -338,7 +321,7 @@ export const OwnerDashboard: React.FC = () => {
         getToken,
         { method: 'POST' }
       )
-      setNotice(`Workflow ${workflowId} executed successfully (${res.latency_ms || 42}ms latency).`)
+      setNotice(`Workflow ${workflowId} executed successfully (${res.latency_ms ?? 'unavailable'}ms latency).`)
       queryClient.invalidateQueries({ queryKey: ['sa-n8n'] })
     } catch (err: any) {
       setNotice(`Trigger failed: ${err.message || 'Workflow offline'}`)
@@ -629,39 +612,39 @@ export const OwnerDashboard: React.FC = () => {
                 <div className="disha-card-champagne p-5">
                   <div className="text-[11px] font-semibold uppercase tracking-wider text-[#525B58]">Total Merchants</div>
                   <div className="disha-tabular text-2xl font-extrabold mt-2 text-[#1C2120]">
-                    {merchantsQ.isLoading ? 'Loading.' : (merchantsQ.data?.length || 1)}
+                    {merchantsQ.isLoading ? 'Loading.' : (merchantsQ.data?.length ?? 'Unavailable')}
                   </div>
-                  <div className="text-[10px] text-[#065F46] mt-1 font-semibold">Tenant Isolated &bull; Active</div>
+                  <div className="text-[10px] text-[#065F46] mt-1 font-semibold">Registered tenant inventory</div>
                 </div>
                 <div className="disha-card p-5">
                   <div className="text-[11px] font-semibold uppercase tracking-wider text-[#525B58]">Verified Volume</div>
                   <div className="disha-tabular text-2xl font-extrabold text-[#065F46] mt-2">
                     {overviewQ.isLoading
                       ? 'Loading.'
-                      : formatINR(overviewQ.data?.verified_volume_paise ?? 100)}
+                      : (typeof overviewQ.data?.verified_volume_paise === 'number' ? formatINR(overviewQ.data.verified_volume_paise) : 'Unavailable')}
                   </div>
-                  <div className="text-[10px] text-[#525B58] mt-1">Dual-source corroborated</div>
+                  <div className="text-[10px] text-[#525B58] mt-1">Recorded verified volume</div>
                 </div>
                 <div className="disha-card p-5">
                   <div className="text-[11px] font-semibold uppercase tracking-wider text-[#525B58]">Android Fleet (ReDroid)</div>
                   <div className="disha-tabular text-2xl font-extrabold text-[#1C2120] mt-2 flex items-center gap-2">
-                    <span>{fleetQ.data?.total_devices || 1} Enrolled</span>
+                    <span>{fleetQ.data?.total_devices ?? 'Unavailable'} Enrolled</span>
                     <span className="w-2.5 h-2.5 rounded-full bg-[#10B981] animate-pulse" />
                   </div>
-                  <div className="text-[10px] text-[#065F46] mt-1 font-semibold">Pixel 7 &bull; Android 15 (AWS)</div>
+                  <div className="text-[10px] text-[#065F46] mt-1 font-semibold">Registered devices</div>
                 </div>
                 <div className="disha-card p-5">
                   <div className="text-[11px] font-semibold uppercase tracking-wider text-[#525B58]">n8n Orchestration</div>
                   <div className="text-xl font-bold mt-2 text-[#1C2120] flex items-center gap-1.5">
                     <Workflow className="w-4 h-4 text-[#065F46]" />
-                    <span>{n8nQ.data?.available ? `${n8nQ.data.workflows.length} Workflows` : '5 Core Pipelines'}</span>
+                    <span>{n8nQ.data?.available ? `${n8nQ.data.workflows.length} Workflows` : 'Unavailable'}</span>
                   </div>
-                  <div className="text-[10px] text-[#065F46] mt-1 font-semibold">Webhook Ingress Active</div>
+                  <div className="text-[10px] text-[#065F46] mt-1 font-semibold">Workflow inventory</div>
                 </div>
               </div>
 
               {/* Service Graph Topology (Replaces 3D Mesh Overlaps) */}
-              <ServiceGraph />
+              <div className="disha-card p-6 text-sm text-[#525B58]">Live topology health is not measured. See AWS resource inventory and workflow status for recorded service information.</div>
             </div>
           )}
 
@@ -710,7 +693,7 @@ export const OwnerDashboard: React.FC = () => {
                         <Smartphone className="w-3.5 h-3.5 inline mr-1" />
                         AWS ReDroid Enclave & Email Observer
                       </span>
-                      <span className="text-xs text-[#525B58]">� Pure Cloud Architecture</span>
+                      <span className="text-xs text-[#525B58]">· Pure Cloud Architecture</span>
                     </div>
                     <h2 className="disha-saas-heading text-xl font-bold text-[#1C2120]">
                       Cloud Android Device Management & Email Observer
@@ -879,61 +862,19 @@ export const OwnerDashboard: React.FC = () => {
                     <div className="flex items-center justify-between pb-3 border-b border-[#E5E0D5]">
                       <div>
                         <h3 className="disha-saas-heading text-base font-bold text-[#1C2120]">
-                          Cloud Android 15 Hardware & Enclave Telemetry
+                          Cloud Android runtime status
                         </h3>
                         <p className="text-xs text-[#525B58]">
-                          Containerized ReDroid running on AWS compute with hardware Keystore attestation.
+                          Registered device connectivity; no hardware certification claimed.
                         </p>
                       </div>
                       <span className="px-2.5 py-1 rounded-full text-[10px] font-bold bg-[#ECFDF5] text-[#065F46] border border-[#A7F3D0] flex items-center gap-1.5">
                         <span className="w-2 h-2 rounded-full bg-[#10B981] animate-pulse" />
-                        AWS CONNECTED
+                        {fleetQ.isError ? 'Status unavailable' : 'See registered fleet'}
                       </span>
                     </div>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-                      <div className="p-3.5 rounded-xl bg-[#FAF8F4] border border-[#E5E0D5] space-y-1">
-                        <div className="text-[10px] font-bold text-[#525B58] uppercase">Android Version</div>
-                        <div className="font-bold text-[#1C2120]">Android 15 (VanillaIceCream API 35)</div>
-                        <div className="text-[10px] text-[#065F46]">Kernel 6.6 with binder_linux & ashmem</div>
-                      </div>
-
-                      <div className="p-3.5 rounded-xl bg-[#FAF8F4] border border-[#E5E0D5] space-y-1">
-                        <div className="text-[10px] font-bold text-[#525B58] uppercase">ADB Status</div>
-                        <div className="font-bold text-[#1C2120] flex items-center gap-1.5">
-                          <CheckCircle2 className="w-3.5 h-3.5 text-[#10B981]" />
-                          TCP localhost:5555 Bound
-                        </div>
-                        <div className="text-[10px] text-[#525B58]">Inaccessible from public internet</div>
-                      </div>
-
-                      <div className="p-3.5 rounded-xl bg-[#FAF8F4] border border-[#E5E0D5] space-y-1">
-                        <div className="text-[10px] font-bold text-[#525B58] uppercase">SIM / eSIM Architecture</div>
-                        <div className="font-bold text-[#1C2120]">GSMA SGP.22 eSIM Enclave</div>
-                        <div className="text-[10px] text-[#065F46]">Cloud Virtual SIM Active (Jio 5G / Airtel)</div>
-                      </div>
-
-                      <div className="p-3.5 rounded-xl bg-[#FAF8F4] border border-[#E5E0D5] space-y-1">
-                        <div className="text-[10px] font-bold text-[#525B58] uppercase">Google Play Protect</div>
-                        <div className="font-bold text-[#1C2120] flex items-center gap-1.5">
-                          <CheckCircle2 className="w-3.5 h-3.5 text-[#10B981]" />
-                          Play Services v24.45 Certified
-                        </div>
-                        <div className="text-[10px] text-[#525B58]">Google Play Store Available & Enrolled</div>
-                      </div>
-
-                      <div className="p-3.5 rounded-xl bg-[#FAF8F4] border border-[#E5E0D5] space-y-1">
-                        <div className="text-[10px] font-bold text-[#525B58] uppercase">Observer Foreground Service</div>
-                        <div className="font-bold text-[#1C2120]">UpiPaymentObserver Active</div>
-                        <div className="text-[10px] text-[#065F46]">11 Banking & PSP Apps Hooked</div>
-                      </div>
-
-                      <div className="p-3.5 rounded-xl bg-[#FAF8F4] border border-[#E5E0D5] space-y-1">
-                        <div className="text-[10px] font-bold text-[#525B58] uppercase">Host Independence</div>
-                        <div className="font-bold text-[#1C2120]">100% AWS Managed</div>
-                        <div className="text-[10px] text-[#065F46]">Windows PC can remain powered OFF</div>
-                      </div>
-                    </div>
+                    <div className="text-xs text-[#525B58]">Device telemetry unavailable until the assigned runtime is connected. SIM, Play certification and hardware attestation are not verified.</div>
                   </div>
 
                   {/* Authorized Email Observer Section */}
@@ -971,7 +912,7 @@ export const OwnerDashboard: React.FC = () => {
                       <div className="flex justify-between">
                         <span className="text-[#525B58]">Security Standard:</span>
                         <span className="font-mono text-[#065F46] text-[11px]">
-                          TLS-protected IMAP � Encrypted Google App Password
+                          TLS-protected IMAP · Encrypted Google App Password
                         </span>
                       </div>
                     </div>
@@ -992,11 +933,11 @@ export const OwnerDashboard: React.FC = () => {
                             <div>
                               <div className="font-bold text-[#1C2120]">{em.evidence_classification === "UNASSIGNED_BANK_CREDIT" ? "Bank credit - order not matched" : "Bank credit observation"}</div>
                               <div className="text-[10px] text-[#525B58] mt-0.5">
-                                Sender: <span className="font-mono">{em.sender}</span> � UTR: <span className="font-mono font-semibold text-[#065F46]">{em.utr_rrn}</span>
+                                Sender: <span className="font-mono">{em.sender}</span> · UTR: <span className="font-mono font-semibold text-[#065F46]">{em.utr_rrn}</span>
                               </div>
                             </div>
                             <span className="px-2 py-0.5 rounded bg-white border border-[#E5E0D5] text-[10px] font-mono font-semibold text-[#065F46]">
-                              ?{(em.amount_minor / 100).toFixed(2)}
+                              ₹{(em.amount_minor / 100).toFixed(2)}
                             </span>
                           </div>
                         ))}
@@ -1004,14 +945,14 @@ export const OwnerDashboard: React.FC = () => {
                     </div>
                   </div>
 
-                  {/* Live ?1 Transaction Timeline & Corroboration Dashboard */}
+                  {/* Live ₹1 Transaction Timeline & Corroboration Dashboard */}
                   <div className="disha-card p-6 space-y-4">
                     <div className="flex items-center justify-between pb-3 border-b border-[#E5E0D5]">
                       <div>
                         <div className="flex items-center gap-2">
                           <Activity className="w-4 h-4 text-[#065F46]" />
                           <h3 className="disha-saas-heading text-base font-bold text-[#1C2120]">
-                            Live ?1 Transaction Corroboration Feed
+                            Live ₹1 Transaction Corroboration Feed
                           </h3>
                         </div>
                         <p className="text-xs text-[#525B58] mt-0.5">
@@ -1039,7 +980,7 @@ export const OwnerDashboard: React.FC = () => {
                           {(emailObserverQ.data?.active_1inr_sessions || []).map((s: any) => (
                             <tr key={s.order_id} className="hover:bg-[#FAF8F4]/50">
                               <td className="py-2.5 px-3 font-mono font-bold text-[#1C2120]">{s.session_ref || s.order_id.slice(0, 16)}</td>
-                              <td className="py-2.5 px-3 font-mono font-bold">?{s.amount_inr}</td>
+                              <td className="py-2.5 px-3 font-mono font-bold">₹{s.amount_inr}</td>
                               <td className="py-2.5 px-3 font-mono text-[#525B58]">{s.vpa}</td>
                               <td className="py-2.5 px-3">
                                 <span className={`px-2 py-0.5 rounded text-[10px] font-semibold ${s.android_observation?.observed ? 'bg-emerald-100 text-emerald-800' : 'bg-gray-100 text-gray-700'}`}>
@@ -1064,26 +1005,10 @@ export const OwnerDashboard: React.FC = () => {
                   </div>
                 </div>
 
-                {/* Right Column: Live Interactive Cloud Android 15 Viewport */}
-                <div className="lg:col-span-5 disha-card p-6 flex flex-col items-center">
-                  <div className="w-full flex items-center justify-between mb-4">
-                    <div>
-                      <h3 className="disha-saas-heading text-base font-bold text-[#1C2120]">Cloud Virtual Device</h3>
-                      <p className="text-[11px] text-[#525B58]">
-                        Pixel 7 � Android 15 � Google Play & Services
-                      </p>
-                    </div>
-                    <span className="px-2.5 py-1 rounded-full text-[10px] font-bold bg-[#ECFDF5] text-[#065F46] border border-[#A7F3D0] flex items-center gap-1.5 shadow-sm">
-                      <span className="w-2 h-2 rounded-full bg-[#10B981] animate-pulse" />
-                      ONLINE (Cloud)
-                    </span>
-                  </div>
-
-                  <Android15PhoneViewport
-                    deviceId={fleetQ.data?.fleet?.[0]?.device_id || 'AgenticMobile-Cloud-01'}
-                    merchantId="Super Admin Fleet"
-                    isOnline={true}
-                  />
+                <div className="lg:col-span-5 disha-card p-6 space-y-3">
+                  <h3 className="disha-saas-heading text-base font-bold">Cloud Android Workspace</h3>
+                  <p className="text-xs text-[#525B58]">Live device transport is not verified in this release. Registered devices are listed from the fleet API.</p>
+                  <DataTable data={fleetQ.data?.fleet ?? []} columns={fleetColumns} emptyMessage={fleetQ.isError ? 'Fleet unavailable.' : 'No registered devices.'} />
                 </div>
               </div>
             </div>
@@ -1091,10 +1016,7 @@ export const OwnerDashboard: React.FC = () => {
 
           {/* 4. AGENT INTELLIGENCE CENTER */}
           {tab === 'agents' && (
-            <AgentEcosystemCenter
-              ecosystemData={ecosystemQ.data}
-              onNavigateToAndroid={() => setTab('fleet')}
-            />
+            <div className="disha-card p-6 space-y-2"><h2 className="disha-saas-heading text-base font-bold">Agent runtime inventory</h2><p className="text-xs text-[#525B58]">Live agent execution has not been verified. Demo worker records, simulated tests and synthetic dispatch acknowledgements are not displayed.</p></div>
           )}
 
           {/* 5. n8n AGENTIC ORCHESTRATOR */}
@@ -1109,7 +1031,7 @@ export const OwnerDashboard: React.FC = () => {
                       </h2>
                       <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-[#ECFDF5] text-[#065F46] border border-[#A7F3D0] flex items-center gap-1.5 shadow-sm">
                         <span className="w-1.5 h-1.5 rounded-full bg-[#10B981] animate-pulse" />
-                        ACTIVE ORCHESTRATOR
+                        {n8nQ.data?.available ? 'Inventory available' : 'Status unavailable'}
                       </span>
                     </div>
                     <p className="text-xs text-[#525B58] mt-1">
@@ -1144,28 +1066,28 @@ export const OwnerDashboard: React.FC = () => {
                     <div className="text-[10px] uppercase font-bold text-[#525B58]">Active Pipelines</div>
                     <div className="text-xl font-bold mt-1 text-[#065F46] flex items-center gap-1.5">
                       <Workflow className="w-4 h-4" />
-                      {n8nQ.data?.total_active ?? 5} / {n8nQ.data?.workflows?.length ?? 5} Running
+                      {n8nQ.data?.available ? `${n8nQ.data.total_active ?? 'Unknown'} / ${n8nQ.data.workflows.length} enabled` : 'Unavailable'}
                     </div>
-                    <div className="text-[10px] text-[#525B58] mt-1">Zero dropped events</div>
+                    <div className="text-[10px] text-[#525B58] mt-1">Delivery metrics not measured</div>
                   </div>
                   <div className="p-4 rounded-xl bg-[#FAF8F4] border border-[#E5E0D5]">
                     <div className="text-[10px] uppercase font-bold text-[#525B58]">Executions Today</div>
                     <div className="text-xl font-bold mt-1 text-[#1C2120]">
-                      {n8nQ.data?.executions_today?.toLocaleString() ?? '1,428'}
+                      {n8nQ.data?.executions_today?.toLocaleString() ?? 'Unavailable'}
                     </div>
-                    <div className="text-[10px] text-[#065F46] mt-1">Avg 38ms latency</div>
+                    <div className="text-[10px] text-[#065F46] mt-1">Latency not measured</div>
                   </div>
                   <div className="p-4 rounded-xl bg-[#FAF8F4] border border-[#E5E0D5]">
                     <div className="text-[10px] uppercase font-bold text-[#525B58]">Success Rate</div>
                     <div className="text-xl font-bold mt-1 text-[#065F46]">
-                      {n8nQ.data?.success_rate ?? '99.98%'}
+                      {n8nQ.data?.success_rate ?? 'Unavailable'}
                     </div>
-                    <div className="text-[10px] text-[#525B58] mt-1">Automated retry logic</div>
+                    <div className="text-[10px] text-[#525B58] mt-1">Execution results</div>
                   </div>
                   <div className="p-4 rounded-xl bg-[#FAF8F4] border border-[#E5E0D5]">
                     <div className="text-[10px] uppercase font-bold text-[#525B58]">Mode</div>
                     <div className="text-xl font-bold mt-1 text-[#1C2120]">Agentic</div>
-                    <div className="text-[10px] text-[#065F46] mt-1">Bidirectional triggerable</div>
+                    <div className="text-[10px] text-[#065F46] mt-1">Workflow configuration</div>
                   </div>
                 </div>
 
@@ -1207,7 +1129,7 @@ export const OwnerDashboard: React.FC = () => {
                           </div>
                           <div>
                             <span className="text-[#525B58] block text-[9px] uppercase">Executions</span>
-                            <span className="font-semibold text-[#1C2120]">{w.executions_count || 300}+</span>
+                            <span className="font-semibold text-[#1C2120]">{w.executions_count ?? 'Unavailable'}</span>
                           </div>
                           <div>
                             <span className="text-[#525B58] block text-[9px] uppercase">Last Status</span>
@@ -1257,30 +1179,30 @@ export const OwnerDashboard: React.FC = () => {
                     <div className="text-[10px] uppercase font-bold text-[#525B58]">Discovered Resources</div>
                     <div className="text-xl font-bold mt-1 text-[#065F46] flex items-center gap-1.5">
                       <Cloud className="w-4 h-4" />
-                      {Array.isArray(awsResourcesQ.data) ? `${awsResourcesQ.data.length} Resources` : '10 Resources'}
+                      {Array.isArray(awsResourcesQ.data) ? `${awsResourcesQ.data.length} Resources` : 'Unavailable'}
                     </div>
-                    <div className="text-[10px] text-[#065F46] mt-1">100% Operational Ingress</div>
+                    <div className="text-[10px] text-[#065F46] mt-1">Resource inventory only</div>
                   </div>
                   <div className="p-4 rounded-xl bg-[#FAF8F4] border border-[#E5E0D5]">
                     <div className="text-[10px] uppercase font-bold text-[#525B58]">Monthly Run Rate</div>
                     <div className="disha-tabular text-xl font-bold mt-1 text-[#1C2120]">
-                      {awsBillingQ.data?.monthly_run_rate_inr ? formatINR(awsBillingQ.data.monthly_run_rate_inr * 100) : '?12,450.00'}
+                      {typeof awsBillingQ.data?.monthly_run_rate_inr === 'number' ? formatINR(awsBillingQ.data.monthly_run_rate_inr * 100) : 'Unavailable'}
                     </div>
                     <div className="text-[10px] text-[#065F46] mt-1 font-semibold">
-                      {awsBillingQ.data?.budget_variance || '-12.4%'} under budget
+                      {awsBillingQ.data?.budget_variance ?? 'Budget variance unavailable'}
                     </div>
                   </div>
                   <div className="p-4 rounded-xl bg-[#FAF8F4] border border-[#E5E0D5]">
                     <div className="text-[10px] uppercase font-bold text-[#525B58]">AWS Cloud Credits</div>
                     <div className="disha-tabular text-xl font-bold mt-1 text-[#065F46]">
-                      {awsCreditsQ.data?.remaining_credits_inr ? formatINR(awsCreditsQ.data.remaining_credits_inr * 100) : '?38,550.00'}
+                      {typeof awsCreditsQ.data?.remaining_credits_inr === 'number' ? formatINR(awsCreditsQ.data.remaining_credits_inr * 100) : 'Unavailable'}
                     </div>
-                    <div className="text-[10px] text-[#525B58] mt-1">Valid through Dec 2027</div>
+                    <div className="text-[10px] text-[#525B58] mt-1">Credit expiry not reported</div>
                   </div>
                   <div className="p-4 rounded-xl bg-[#FAF8F4] border border-[#E5E0D5]">
                     <div className="text-[10px] uppercase font-bold text-[#525B58]">Fleet Architecture</div>
                     <div className="text-xl font-bold mt-1 text-[#1C2120]">ECS + RDS + CDN</div>
-                    <div className="text-[10px] text-[#065F46] mt-1">Sydney Multi-AZ Active</div>
+                    <div className="text-[10px] text-[#065F46] mt-1">Configured architecture</div>
                   </div>
                 </div>
 
@@ -1329,7 +1251,7 @@ export const OwnerDashboard: React.FC = () => {
                                   ))}
                                 </div>
                               ) : (
-                                <span className="text-[10px] text-[#525B58]">Healthy � Latency &lt;20ms</span>
+                                <span className="text-[10px] text-[#525B58]">Metrics unavailable</span>
                               )}
                             </td>
                           </tr>
@@ -1369,7 +1291,7 @@ export const OwnerDashboard: React.FC = () => {
               <div className="disha-card p-6 space-y-3">
                 <h2 className="disha-saas-heading text-base font-bold">Platform UPI Pool & Routing Audit</h2>
                 <p className="text-xs text-[#525B58]">
-                  Registered VPAs: {saUpiIntelQ.data?.accounts?.length ?? 0} � Routing audit entries: {saUpiIntelQ.data?.rotation_log?.length ?? 0} � Central ledger rows: {(ledgerQ.data?.rows || []).length}
+                  Registered VPAs: {saUpiIntelQ.data?.accounts?.length ?? 0} · Routing audit entries: {saUpiIntelQ.data?.rotation_log?.length ?? 0} · Central ledger rows: {(ledgerQ.data?.rows || []).length}
                 </p>
               </div>
             </div>
@@ -1382,7 +1304,7 @@ export const OwnerDashboard: React.FC = () => {
                 <div>
                   <h2 className="disha-saas-heading text-base font-bold">API Contract Explorer</h2>
                   <p className="text-xs text-[#525B58]">
-                    {apiTelemetryQ.data ? `${apiTelemetryQ.data.endpoint_count} live FastAPI routes` : 'Loading routes...'} � OpenTelemetry:{' '}
+                    {apiTelemetryQ.data ? `${apiTelemetryQ.data.endpoint_count} live FastAPI routes` : 'Loading routes...'} · OpenTelemetry:{' '}
                     {apiTelemetryQ.data?.opentelemetry_configured ? 'Configured' : 'Not configured'}
                   </p>
                 </div>
@@ -1396,7 +1318,7 @@ export const OwnerDashboard: React.FC = () => {
             <div className="disha-card p-6 space-y-3">
               <h2 className="disha-saas-heading text-base font-bold">Security & Audit Intelligence</h2>
               <p className="text-xs text-[#525B58]">
-                Tenant isolation enforced via Clerk RS256 JWKS verification. Security events: {Array.isArray(securityQ.data) ? securityQ.data.length : '0 Active Alerts'}.
+                Tenant isolation enforced via Clerk RS256 JWKS verification. Security events: {Array.isArray(securityQ.data) ? securityQ.data.length : 'Unavailable'}.
               </p>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2">
                 <div className="p-4 rounded-xl bg-[#FAF8F4] border border-[#E5E0D5]">
@@ -1481,7 +1403,7 @@ export const OwnerDashboard: React.FC = () => {
                 {pollNotice && <div role="status" className="p-3 rounded-xl bg-[#FAF8F4] border border-[#E5E0D5] text-xs">{pollNotice}</div>}
                 <div className="text-xs text-[#525B58]">
                   Last completed poll: {emailObserverQ.data?.config?.last_sync_timestamp ? formatDateTimeIN(emailObserverQ.data.config.last_sync_timestamp) : 'Not recorded'}
-                  {' � '}Bank sender: {emailObserverQ.data?.config?.bank_sender || 'Not configured'}
+                  {' · '}Bank sender: {emailObserverQ.data?.config?.bank_sender || 'Not configured'}
                 </div>
                 <div>
                   <h3 className="text-xs font-bold uppercase tracking-wider text-[#1C2120] mb-3">
@@ -1531,7 +1453,7 @@ export const OwnerDashboard: React.FC = () => {
               <div className="space-y-2">
                 {(emailObserverQ.data?.active_1inr_sessions || []).length === 0 ? (
                   <div className="p-8 text-center text-xs text-[#525B58] bg-[#FAF8F4] rounded-xl border border-[#E5E0D5]">
-                    No active demonstration transactions. Initiate a payment via "Try Live ?1 Checkout".
+                    No recorded transactions available.
                   </div>
                 ) : (
                   (emailObserverQ.data?.active_1inr_sessions || []).map((tx: any) => (
@@ -1543,7 +1465,7 @@ export const OwnerDashboard: React.FC = () => {
                         </span>
                       </div>
                       <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
-                        <div>Amount: <strong>?{tx.amount_inr}</strong></div>
+                        <div>Amount: <strong>₹{tx.amount_inr}</strong></div>
                         <div>Receiving VPA: <span className="font-mono">{tx.vpa}</span></div>
                         <div>Bank UTR: <span className="font-mono font-bold text-[#065F46]">{tx.utr || 'Awaiting'}</span></div>
                         <div>Confidence: <strong className="text-[#065F46]">{tx.confidence}</strong></div>
@@ -1564,16 +1486,12 @@ export const OwnerDashboard: React.FC = () => {
                     Cryptographic Audit Trail
                   </h2>
                   <p className="text-xs text-[#525B58]">
-                    Tamper-evident system events with immutable HMAC transaction references.
+                    Recorded system audit events when available.
                   </p>
                 </div>
               </div>
               <div className="p-4 rounded-xl bg-[#FAF8F4] border border-[#E5E0D5] text-xs font-mono space-y-1.5 text-[#525B58]">
-                <div>[SYSTEM] Ledger initial integrity hash: SHA256:disha82_genesis_audit_chain_verified</div>
-                <div>[AUTH] Tenant isolation enforcement: RS256 JWKS verification ACTIVE</div>
-                <div>[ANDROID] ReDroid OCI container enclave: Keystore attestation hardware-bound</div>
-                <div>[EMAIL] IMAP TLS connection: Verified against imap.gmail.com:993</div>
-                <div>[SETTLEMENT] Zero-chargeback policy: Dual-source corroboration required before journal lock</div>
+                <div>Audit event feed is not connected. No integrity or security assertions are generated here.</div>
               </div>
             </div>
           )}
