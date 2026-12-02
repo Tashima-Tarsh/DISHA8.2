@@ -1,22 +1,25 @@
-# DISHA 8.2 · Knowledge Center
+# DISHA 8.2 | Product and engineering knowledge center
 
-**Agentic Pay — ZERO TOLL**  
-Powered by DishaNitish Technologies Pvt Ltd.
+**Agentic Pay · ZERO TOLL**
 
-DISHA 8.2 is a non-custodial UPI payment orchestration and verification platform. It combines checkout, direct bank-to-bank payments, evidence coordination, merchant reconciliation and operational intelligence.
+Your business. Your money. Your direction.
 
-| Explore | Purpose |
-|---|---|
-| [Product and Zero Toll](Product-and-Zero-Toll.md) | Product purpose and benefits |
-| [Payment Journey](Payment-Journey.md) | End-to-end transaction flow |
-| [Platform Architecture](Platform-Architecture.md) | System architecture and cloud foundation |
-| [Agentic Pay](Agentic-Pay.md) | Evidence assessment and reconciliation |
-| [Android and Email Observers](Android-and-Email-Observers.md) | Authorized observation channels |
+DISHA combines non-custodial UPI collection, transaction evidence, receipts and merchant operations. This knowledge center explains product behavior, logical architecture and release discipline without exposing confidential operational information.
+
+| Product guide | Description |
+| --- | --- |
+| [Product and Zero Toll](Product-and-Zero-Toll.md) | Product proposition and commercial philosophy |
+| [Payment journey](Payment-Journey.md) | End-to-end collection sequence and exception paths |
+| [Platform architecture](Platform-Architecture.md) | System context, components and deployment boundaries |
+| [Agentic Pay and DAACE](Agentic-Pay.md) | Collection lifecycle, matching, certification and callbacks |
+| [Evidence observers](Android-and-Email-Observers.md) | Email, Android and browser roles |
 | [Merchant and Super Admin](Merchant-and-Super-Admin.md) | Business workspaces |
-| [Security and Privacy](Security-and-Privacy.md) | Security principles |
-| [Production and CI](Production-and-CI.md) | Release process |
-| [Project Management](Project-Management.md) | Work tracking and quality gates |
-| [Research and Experiments](Research-and-Experiments.md) | Research discipline |
-| [Commercial Licensing](Commercial-Licensing.md) | Proprietary terms |
+| [Security and privacy](Security-and-Privacy.md) | Security principles |
+| [Production and CI](Production-and-CI.md) | Release acceptance and operational discipline |
+| [Project management](Project-Management.md) | Work tracking and quality gates |
+| [Research and experiments](Research-and-Experiments.md) | Research discipline |
+| [Commercial licensing](Commercial-Licensing.md) | Proprietary terms |
 
-[Official website](https://disha8-2.thenitishkr.in/) · [Super Admin dashboard](https://superadmin.disha8-2.thenitishkr.in/)
+[Official website](https://disha8-2.thenitishkr.in/) · [Merchant workspace](https://merchant.disha8-2.thenitishkr.in/)
+
+DishaNitish Technologies Pvt Ltd.

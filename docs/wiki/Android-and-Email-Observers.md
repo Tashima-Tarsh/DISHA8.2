@@ -1,9 +1,25 @@
-# Android and email observers
+# Evidence observers
 
-The Android integration design uses an authorized receiver device, enrollment, heartbeat, reconnect and transaction-scoped observations. The ReDroid/cloud-agent source is a candidate cloud integration.
+Agentic Pay separates payer interaction from receiving-side observations. An observation is evaluated against its source, authorization and transaction context.
 
-Email observations may provide supporting transaction references and amounts from an authorized mailbox.
+| Source | Role | Boundary |
+| --- | --- | --- |
+| Checkout/browser | Collection activation and supporting interaction signals | Cannot establish receiving-side credit |
+| Email observer | Authorized credit notification ingestion | Validate origin, account, amount, reference and timing before matching |
+| Android receiver | Enrolled device observations and health | Device notification alone does not establish settlement |
+| Cloud Android candidate | Receiver integration design | Runtime availability requires independent verification |
 
-The payer uses the existing UPI app; a receiver observer is a separate role. Device properties, a network icon, a screenshot or a notification do not independently prove settlement, certification or a carrier subscription.
+```mermaid
+flowchart LR
+    B[Browser signal] --> D[Collection context]
+    E[Authorized email] --> V[Ingestion validation]
+    A[Enrolled Android] --> O[Observer integration]
+    V --> D
+    O --> R[Evidence assessment]
+    D --> R
+    R --> S[Recorded outcome]
+```
 
-Validate actual device identity, authorized connectivity, live display, observer status and recovery separately from APK compilation and mocked contract tests. Only collect authorized, necessary information and never publish mailbox contents or payment records.
+The email-backed DAACE path is implemented in the Agentic backend. Android enrollment, connectivity and observation delivery must be verified independently of APK compilation. The diagram is a logical view, not a claim that all observer channels currently certify DAACE collections.
+
+Never publish mailbox contents, receiving account details, device credentials or customer payment records. See [Agentic Pay and DAACE](Agentic-Pay.md).

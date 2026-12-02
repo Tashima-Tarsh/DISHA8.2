@@ -144,8 +144,9 @@ export const Checkout: React.FC = () => {
 
   const fetchDaace = useCallback(async () => {
     if (!daaceId) {
-      setStage('unavailable')
-      setError('Missing payment session reference.')
+      setStage('verify')
+      setDaace(null)
+      setError('')
       setLoading(false)
       return
     }
@@ -206,11 +207,11 @@ export const Checkout: React.FC = () => {
   }, [fetchDaace])
 
   useEffect(() => {
-    if (stage === 'certified' || stage === 'closed' || stage === 'rto_failed' || stage === 'unavailable' || stage === 'expired' || loading) return
+    if (!daaceId || stage === 'certified' || stage === 'closed' || stage === 'rto_failed' || stage === 'unavailable' || stage === 'expired' || loading) return
     clearPoll()
     pollRef.current = setInterval(fetchDaace, 3000)
     return () => clearPoll()
-  }, [stage, fetchDaace, loading, clearPoll])
+  }, [daaceId, stage, fetchDaace, loading, clearPoll])
 
   const handleCopyUpi = async () => {
     if (!daace?.receiving_vpa || !daaceId) return
@@ -308,6 +309,7 @@ export const Checkout: React.FC = () => {
                       className="w-full max-w-xs px-4 py-3 rounded-xl text-center text-lg font-bold text-[#1C2120] bg-white border border-[#A7F3D0] focus:ring-2 focus:ring-[#065F46] outline-none"
                     />
                     {amountError && <p className="text-xs text-[#B45309]">{amountError}</p>}
+                    {error && <p role="alert" className="text-xs text-[#B45309]">{error}</p>}
                     <p className="text-[10px] text-[#525B58] uppercase tracking-wider">
                       Minimum ₹1 · Maximum ₹70,000
                     </p>
