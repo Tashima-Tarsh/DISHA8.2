@@ -730,9 +730,12 @@ def test_workspace_no_fake_power_or_cross_merchant_screen(api, monkeypatch):
     client, engine, merchant, _ = api
     monkeypatch.delenv("ANDROID_WORKSPACE_BINDINGS", raising=False)
     device_id = "DeviceAAAA"
-    other_token = "fixture-merchant-token"
+    other = client.post("/api/owner/merchants", json={"name": "Other Shop"}, headers=owner_headers())
+    assert other.status_code == 201
+    other_token = other.json()["token"]
+    other_headers = {"Authorization": "Bearer " + other_token}
+    assert client.get("/api/android/devices", headers=other_headers).status_code == 200
     with engine.begin() as conn:
-        conn.execute(merchants.insert().values(id="b" * 32, name="Other", token_hash=hashlib.sha256(other_token.encode()).hexdigest()))
         conn.execute(devices.insert().values(device_id=device_id, merchant_id=merchant, agent_id="AGENT-0001",
             public_key_pem="fixture", state="OFFLINE", created=now()))
     assert client.get("/api/android/device/" + device_id + "/live-screen",
