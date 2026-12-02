@@ -22,10 +22,21 @@ import {
   Upload,
 } from 'lucide-react'
 
-import { apiRequest } from '../lib/api'
+import { apiRequest, ApiError } from '../lib/api'
 import { formatINR, formatDateTimeIN, maskEmail } from '../lib/format'
 import { EChartCard } from '../components/saas/EChartCard'
 import { DataTable } from '../components/saas/DataTable'
+
+// Merchant traffic follows the merchant host, not the shared checkout host.
+async function merchantApiRequest<T>(
+  path: string,
+  getToken: () => Promise<string | null>,
+  options: RequestInit = {},
+): Promise<T> {
+  const token = await getToken()
+  if (!token) throw new ApiError(401, 'Merchant session unavailable. Please sign in again.')
+  return apiRequest<T>(`https://merchant.disha8-2.thenitishkr.in/api${path}`, () => Promise.resolve(token), options)
+}
 
 type MerchantTab = 'overview' | 'payments' | 'ledger' | 'upi' | 'android' | 'agents' | 'support'
 
@@ -131,20 +142,20 @@ export const MerchantPortal: React.FC = () => {
 
   const overviewQ = useQuery({
     queryKey: ['merchant-overview', user?.id],
-    queryFn: () => apiRequest<OverviewData>('/merchant/overview', getToken),
+    queryFn: () => merchantApiRequest<OverviewData>('/merchant/overview', getToken),
     enabled,
   })
 
   const ordersQ = useQuery({
     queryKey: ['merchant-orders', user?.id],
-    queryFn: () => apiRequest<OrderRow[]>('/orders', getToken),
+    queryFn: () => merchantApiRequest<OrderRow[]>('/orders', getToken),
     enabled,
   })
 
   const ledgerQ = useQuery({
     queryKey: ['merchant-ledger', user?.id],
     queryFn: () =>
-      apiRequest<{ opening_balance_paise: number; closing_balance_paise: number; entries: LedgerEntry[] }>(
+      merchantApiRequest<{ opening_balance_paise: number; closing_balance_paise: number; entries: LedgerEntry[] }>(
         '/merchant/ledger',
         getToken
       ),
@@ -153,44 +164,44 @@ export const MerchantPortal: React.FC = () => {
 
   const accountsQ = useQuery({
     queryKey: ['merchant-accounts', user?.id],
-    queryFn: () => apiRequest<UpiAccount[]>('/accounts', getToken),
+    queryFn: () => merchantApiRequest<UpiAccount[]>('/accounts', getToken),
     enabled,
   })
 
   const devicesQ = useQuery({
     queryKey: ['merchant-devices', user?.id],
-    queryFn: () => apiRequest<DeviceRow[]>('/android/devices', getToken),
+    queryFn: () => merchantApiRequest<DeviceRow[]>('/android/devices', getToken),
     enabled,
   })
 
   const agentsQ = useQuery({
     queryKey: ['merchant-agents', user?.id],
-    queryFn: () => apiRequest<AgentRow[]>('/agents', getToken),
+    queryFn: () => merchantApiRequest<AgentRow[]>('/agents', getToken),
     enabled,
   })
 
   const ecosystemQ = useQuery({
     queryKey: ['merchant-agent-ecosystem', user?.id],
-    queryFn: () => apiRequest<{ adapters: { adapter_name: string; state: string }[] }>('/dacp/merchant/adapters', getToken),
+    queryFn: () => merchantApiRequest<{ adapters: { adapter_name: string; state: string }[] }>('/dacp/merchant/adapters', getToken),
     enabled,
   })
 
   const runtimeAgentsQ = useQuery({
     queryKey: ['merchant-runtime-agents', user?.id],
-    queryFn: () => apiRequest<{ agents: { agent_id: string; adapter_name: string; state?: string }[] }>('/dacp/merchant/agents', getToken),
+    queryFn: () => merchantApiRequest<{ agents: { agent_id: string; adapter_name: string; state?: string }[] }>('/dacp/merchant/agents', getToken),
     enabled,
   })
 
   const runtimeJobsQ = useQuery({
     queryKey: ['merchant-runtime-jobs', user?.id],
-    queryFn: () => apiRequest<{ jobs: { job_id: string; task_type: string; status: string }[] }>('/dacp/merchant/execution/jobs', getToken),
+    queryFn: () => merchantApiRequest<{ jobs: { job_id: string; task_type: string; status: string }[] }>('/dacp/merchant/execution/jobs', getToken),
     enabled,
   })
 
   const upiIntelQ = useQuery({
     queryKey: ['merchant-upi-intel', user?.id],
     queryFn: () =>
-      apiRequest<{
+      merchantApiRequest<{
         summary: {
           attempted_volume_paise: number
           observed_credits_paise: number
@@ -241,18 +252,19 @@ export const MerchantPortal: React.FC = () => {
     e.preventDefault()
     setStatusNotice('')
     const amt = Number(amountInr)
-    if (!Number.isSafeInteger(amt) || amt < 1) {
-      setStatusNotice('Enter a whole rupee amount (minimum ₹1).')
+    const minor = Math.round(amt * 100)
+    if (!Number.isFinite(amt) || !Number.isSafeInteger(minor) || minor < 100 || minor > 10000000 || Math.abs(amt * 100 - minor) > 0.000001) {
+      setStatusNotice('Enter an amount from ₹1 to ₹1,00,000 with at most two decimal places.')
       return
     }
     try {
-      const row = await apiRequest<{ checkout_path: string }>('/orders', getToken, {
+      const row = await merchantApiRequest<{ checkout_path: string }>('/orders', getToken, {
         method: 'POST',
         body: JSON.stringify({
-          amount_minor: Math.round(amt * 100),
+          amount_minor: minor,
           account_id: selectedAccountId,
           mode,
-          shared_amount: true,
+          shared_amount: false,
         }),
       })
       const url = row.checkout_path.startsWith('http')
@@ -260,7 +272,7 @@ export const MerchantPortal: React.FC = () => {
         : `https://checkout.disha8-2.thenitishkr.in${row.checkout_path}`
       setCreatedCheckoutUrl(url)
       setAmountInr('')
-      setStatusNotice(`Checkout link created (${mode}, 120s window).`)
+      setStatusNotice(`Checkout link created (${mode}).`)
       refreshAll()
     } catch (err: any) {
       setStatusNotice(err?.message || 'Failed to create checkout.')
@@ -271,7 +283,7 @@ export const MerchantPortal: React.FC = () => {
     e.preventDefault()
     setStatusNotice('')
     try {
-      await apiRequest('/accounts', getToken, {
+      await merchantApiRequest('/accounts', getToken, {
         method: 'POST',
         body: JSON.stringify([
           {
@@ -301,7 +313,7 @@ export const MerchantPortal: React.FC = () => {
     if (!file) return
     setStatusNotice('')
     try {
-      await apiRequest('/accounts/import', getToken, {
+      await merchantApiRequest('/accounts/import', getToken, {
         method: 'POST',
         headers: { 'Content-Type': 'text/csv' },
         body: await file.text(),
@@ -708,7 +720,7 @@ export const MerchantPortal: React.FC = () => {
                   <input
                     type="number"
                     min="1"
-                    step="1"
+                    step="0.01"
                     required
                     value={amountInr}
                     onChange={(e) => setAmountInr(e.target.value)}
@@ -826,7 +838,7 @@ export const MerchantPortal: React.FC = () => {
                   data={ledgerQ.data?.entries || []}
                   columns={ledgerColumns}
                   searchPlaceholder="Search reference or VPA..."
-                  emptyMessage="No authoritative ledger entries recorded."
+                  emptyMessage={ledgerQ.isError ? 'Ledger service unavailable.' : ledgerQ.isLoading ? 'Loading ledger…' : 'No authoritative ledger entries recorded.'}
                 />
               </div>
             </div>
@@ -886,10 +898,10 @@ export const MerchantPortal: React.FC = () => {
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[#E5E0D5]/70">
-                      {(upiIntelQ.data?.accounts || []).length === 0 && (accountsQ.data || []).length === 0 ? (
+                      {!upiIntelQ.data?.accounts.length ? (
                         <tr>
                           <td colSpan={7} className="py-6 text-center text-[#525B58]">
-                            No UPI accounts registered.
+                            {upiIntelQ.isError ? 'UPI intelligence unavailable.' : upiIntelQ.isLoading ? 'Loading accounts…' : 'No UPI accounts registered.'}
                           </td>
                         </tr>
                       ) : (
@@ -924,7 +936,7 @@ export const MerchantPortal: React.FC = () => {
               <div className="disha-card p-6 space-y-3">
                 <h3 className="disha-saas-heading text-base font-bold text-[#1C2120]">Routing Audit Log</h3>
                 {(upiIntelQ.data?.rotation_log || []).length === 0 ? (
-                  <p className="text-xs text-[#525B58]">No routing decisions recorded yet.</p>
+                  <p className="text-xs text-[#525B58]">{upiIntelQ.isError ? 'Routing service unavailable.' : upiIntelQ.isLoading ? 'Loading routing decisions…' : 'No routing decisions recorded yet.'}</p>
                 ) : (
                   <div className="overflow-x-auto">
                     <table className="w-full text-left text-xs disha-tabular">
