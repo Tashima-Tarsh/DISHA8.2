@@ -348,7 +348,8 @@ def test_slice_received_alert_with_masked_account_and_table_rrn(monkeypatch):
     parsed=parse_verified_message(msg.as_bytes(),"owner@gmail.com","noreply@slice.bank.in","test@bank","4784",counts)
     assert parsed and parsed["amount_minor"]==100 and parsed["reference"]=="123456789012"
     assert parsed["order_reference"] is None
-    assert set(parsed)=={"reference","order_reference","amount_minor","sent_at","message_digest"}
+    assert set(parsed)=={"reference","order_reference","amount_minor","sent_at","message_digest","payer_name"}
+    assert parsed["payer_name"]=="Test Payer"
     assert not counts
 
 
@@ -453,3 +454,46 @@ def test_selected_daace_amounts_and_callback_without_order_reference(tmp_path, m
     assert client.get(endpoint+"?amount_minor="+str(UPPER)).status_code==200
     assert client.post(endpoint+"?amount_minor="+str(UPPER),headers={"origin":origin}).status_code==409
     e.dispose()
+
+
+def test_merchant_bank_history_and_observer_tenant_scope(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from checkout.saas_intel_api import merchant_ledger, merchant_email_observer
+    from checkout.agentic_storage import email_unassigned_credits, email_credit_details
+    from checkout.email_test_pilot import record_credit_details
+    e = create_engine("sqlite:///" + str(tmp_path / "merchant-history.db"))
+    metadata.create_all(e)
+    t = int(time.time())
+    mid, aid, other = "a"*32, "b"*32, "f"*32
+    cfg = dict(id=1, account_id=aid, mailbox="fixture@gmail.com",
+               sender="noreply@slice.bank.in", credential_cipher="fixture",
+               version="v", status="CONNECTED_MONITORING")
+    monkeypatch.setattr("checkout.email_test_pilot.dkim.DKIM.verify", lambda *a, **k: True)
+    msg = EmailMessage()
+    msg["From"] = cfg["sender"]
+    msg["To"] = cfg["mailbox"]
+    msg["Date"] = formatdate(t, usegmt=True)
+    msg["Subject"] = "Received ₹1 in your slice account"
+    msg["DKIM-Signature"] = "d=slice.bank.in; h=from:to:date:subject; b=fixture"
+    msg.set_content("<p>You have received ₹1 via UPI in your slice bank account xx4784.</p><table><tr><td>Transaction date</td><td>01-Dec-26</td></tr><tr><td>From</td><td>Sample Payer</td></tr><tr><td>RRN</td><td>123456789012</td></tr></table>", subtype="html")
+    p = parse_verified_message(msg.as_bytes(), cfg["mailbox"], cfg["sender"], "fixture@bank", "4784")
+    assert p["payer_name"] == "Sample Payer"
+    with e.begin() as conn:
+        conn.execute(merchants.insert(), [dict(id=mid,name="test",token_hash="d"*64),dict(id=other,name="other",token_hash="e"*64)])
+        conn.execute(accounts.insert().values(id=aid,merchant_id=mid,vpa="fixture@bank",bank="slice",holder="test",account_cipher="fixture",mobile_cipher="fixture",last4="4784",account_type="PERSONAL"))
+        conn.execute(email_test_config.insert().values(**cfg))
+        conn.execute(email_unassigned_credits.insert().values(reference=p["reference"], account_id=aid, config_version="v", amount_minor=100,message_digest=p["message_digest"],sent_at=t,observed_at=t))
+    record_credit_details(e, cfg, p)
+    record_credit_details(e, cfg, p)
+    req = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(engine=e)))
+    ledger = merchant_ledger(req, mid)
+    assert ledger["closing_balance_paise"] == 0
+    assert len(ledger["entries"]) == 1
+    row = ledger["entries"][0]
+    assert row["reference"] == "123456789012" and row["payer_name"] == "Sample Payer"
+    assert row["timestamp"] == t and row["reconciliation_state"] == "UNMATCHED"
+    assert merchant_email_observer(req, mid)["is_configured"]
+    assert not merchant_email_observer(req, other)["is_configured"]
+    assert merchant_ledger(req, other)["entries"] == []
+    with e.connect() as conn:
+        assert len(conn.execute(select(email_credit_details)).all()) == 1

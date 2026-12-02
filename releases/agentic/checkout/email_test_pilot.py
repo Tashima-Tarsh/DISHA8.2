@@ -20,9 +20,9 @@ import dkim
 from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, Field, SecretStr
 from sqlalchemy import select
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from checkout.agentic_api import ORDER_ID, Token, require_owner, enqueue_callback, callback_endpoint, dispatch_callback, send_callback
-from checkout.agentic_storage import accounts, merchants, orders, email_test_config, email_test_orders, email_test_observations, email_unassigned_credits, email_credit_callbacks, callback_outbox, audit, daace_bank_evidence, daace_certificates
+from checkout.agentic_storage import accounts, merchants, orders, email_test_config, email_test_orders, email_test_observations, email_unassigned_credits, email_credit_details, email_credit_callbacks, callback_outbox, audit, daace_bank_evidence, daace_certificates
 from checkout import agentic_daace
 from checkout.agentic_test_checkout import LOWER, UPPER
 
@@ -152,7 +152,16 @@ def parse_verified_message(raw, mailbox, sender, vpa, last4, diagnostics=None):
         order_refs = {x.upper() for x in re.findall(r"\b(?:remarks?|transaction note|payment note|payment reference|merchant reference|order reference)\s*[:=]\s*(D8P[0-9a-f]{32})\b",body,re.I)}
         if len(order_refs)>1:
             return reject("ambiguous_order_reference")
-        return dict(reference=next(iter(refs)),order_reference=next(iter(order_refs),None),amount_minor=next(iter(amounts)),sent_at=int(date.timestamp()),message_digest=hashlib.sha256(raw).hexdigest())
+        result = dict(reference=next(iter(refs)),order_reference=next(iter(order_refs),None),amount_minor=next(iter(amounts)),sent_at=int(date.timestamp()),message_digest=hashlib.sha256(raw).hexdigest())
+        # Slice's signed body contains a payer field immediately preceding RRN.
+        # Do not confuse the bank's RFC822 From header with the payer.
+        names = {" ".join(x.split()) for x in re.findall(
+            r"\bFrom\s*:?\s+([^\r\n<>]{1,150}?)\s+RRN\b", body, re.I)}
+        if sender.rsplit("@", 1)[1] == "slice.bank.in" and len(names) == 1:
+            name = next(iter(names))
+            if name and all(ch.isalpha() or ch in " .'-" for ch in name):
+                result["payer_name"] = name
+        return result
     except Exception:
         return reject("parse_error")
 
@@ -301,7 +310,7 @@ def match_observation(conn,cfg,parsed,now):
     if len(rows)!=1:
         return False
     order=rows[0]
-    fields=dict(parsed)
+    fields={k:v for k,v in parsed.items() if k != 'payer_name'}
     try:
         with conn.begin_nested():
             conn.execute(email_test_observations.insert().values(order_id=order["id"],account_id=account["id"],observed_at=now,**fields))
@@ -369,6 +378,27 @@ def feed_daace_evidence(engine, cfg, parsed, now):
     finalize_daace(engine, cfg["account_id"], now)
     return True
 
+def record_credit_details(engine, cfg, parsed):
+    """Enrich existing evidence by its exact signed-message digest, without altering payment state."""
+    if not parsed.get("payer_name"):
+        return
+    try:
+        with engine.begin() as conn:
+            live = conn.execute(select(email_test_config.c.version, email_test_config.c.account_id)
+                .where(email_test_config.c.id == 1)).first()
+            if not live or live.version != cfg["version"] or live.account_id != cfg["account_id"]:
+                return
+            if conn.scalar(select(email_credit_details.c.message_digest).where(
+                email_credit_details.c.message_digest == parsed["message_digest"])) is None:
+                conn.execute(email_credit_details.insert().values(
+                    message_digest=parsed["message_digest"], account_id=cfg["account_id"],
+                    reference=parsed["reference"], payer_name=parsed["payer_name"]))
+    except IntegrityError:
+        pass
+    except SQLAlchemyError:
+        log.warning("Bank credit display metadata unavailable")
+
+
 def poll_once(app, check_mailbox=False, report=None):
     if not POLL_LOCK.acquire(blocking=False):
         if report is not None:
@@ -402,6 +432,7 @@ def poll_once(app, check_mailbox=False, report=None):
                     p=parse_verified_message(raw,cfg["mailbox"],cfg["sender"],acc["vpa"],acc["last4"],diagnostics)
                     if p:
                         diagnostics["authenticated_credit"]+=1
+                        record_credit_details(engine, cfg, p)
                         if daace_active and feed_daace_evidence(engine,cfg,p,int(time.time())):
                             count+=1
                             continue

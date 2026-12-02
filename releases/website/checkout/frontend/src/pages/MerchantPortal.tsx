@@ -73,6 +73,8 @@ interface LedgerEntry {
   running_balance_paise: number
   account_vpa: string
   reference: string
+  payer_name?: string | null
+  timestamp_source?: string
   evidence_status: string
   reconciliation_state: string
 }
@@ -160,6 +162,13 @@ export const MerchantPortal: React.FC = () => {
         getToken
       ),
     enabled,
+  })
+
+  const observerQ = useQuery({
+    queryKey: ['merchant-email-observer', user?.id],
+    queryFn: () => merchantApiRequest<{ is_configured: boolean; status: string; last_sync_timestamp: number | null; receiving_vpa: string | null }>('/merchant/email-observer/status', getToken),
+    enabled,
+    refetchInterval: 15000,
   })
 
   const accountsQ = useQuery({
@@ -405,13 +414,18 @@ export const MerchantPortal: React.FC = () => {
     () => [
       {
         accessorKey: 'reference',
-        header: 'Reference',
+        header: 'RRN',
         cell: ({ row }) => <span className="font-mono text-[11px]">{row.original.reference}</span>,
+      },
+      {
+        accessorKey: 'payer_name',
+        header: 'Received From',
+        cell: ({ row }) => <span className="text-[#525B58]">{row.original.payer_name || '—'}</span>,
       },
       {
         accessorKey: 'timestamp',
         header: 'Timestamp',
-        cell: ({ row }) => <span className="text-[#525B58]">{formatDateTimeIN(row.original.timestamp)}</span>,
+        cell: ({ row }) => <span className="text-[#525B58]">{formatDateTimeIN(row.original.timestamp)}<span className="block text-[10px]">{row.original.timestamp_source}</span></span>,
       },
       {
         accessorKey: 'account_vpa',
@@ -787,6 +801,16 @@ export const MerchantPortal: React.FC = () => {
               <div className="disha-card p-6 space-y-4">
                 <div className="flex items-center justify-between">
                   <div>
+                    <h3 className="disha-saas-heading text-base font-bold text-[#1C2120]">Email Observer</h3>
+                    <p className="text-xs text-[#525B58]">{observerQ.isError ? 'Connection status unavailable' : observerQ.data?.status === 'CONNECTED_MONITORING' ? 'Connected' : observerQ.data?.is_configured ? 'Action required' : observerQ.isLoading ? 'Loading…' : 'Not connected'}</p>
+                    {observerQ.data?.receiving_vpa && <p className="text-xs text-[#525B58]">{observerQ.data.receiving_vpa}</p>}
+                    {observerQ.data?.last_sync_timestamp && <p className="text-xs text-[#525B58]">Last sync: {formatDateTimeIN(observerQ.data.last_sync_timestamp)}</p>}
+                  </div>
+                </div>
+              </div>
+              <div className="disha-card p-6 space-y-4">
+                <div className="flex items-center justify-between">
+                  <div>
                     <h3 className="disha-saas-heading text-base font-bold text-[#1C2120]">Transaction History</h3>
                     <p className="text-xs text-[#525B58]">
                       Observation status is tracked separately from authoritative financial verification.
@@ -837,7 +861,7 @@ export const MerchantPortal: React.FC = () => {
                 <DataTable
                   data={ledgerQ.data?.entries || []}
                   columns={ledgerColumns}
-                  searchPlaceholder="Search reference or VPA..."
+                  searchPlaceholder="Search RRN, name or VPA..."
                   emptyMessage={ledgerQ.isError ? 'Ledger service unavailable.' : ledgerQ.isLoading ? 'Loading ledger…' : 'No authoritative ledger entries recorded.'}
                 />
               </div>
