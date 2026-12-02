@@ -16,7 +16,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from checkout.agentic_api import ORDER_ID, digest, now, router, Token, DEVICE_STATE_ONLINE, HEARTBEAT_OFFLINE_TIMEOUT, require_owner
 from checkout.agentic_login import configure, require_session, router as login_router
 from checkout.agentic_live_vision_api import router as live_vision_router
-from checkout.agentic_storage import accounts, amount_reservations, initialize, make_engine, merchants, orders, expire_previous_uat_links, ensure_schema, devices, device_heartbeats
+from checkout.agentic_storage import accounts, amount_reservations, initialize, make_engine, merchants, orders, expire_previous_uat_links, ensure_schema, devices, device_heartbeats, dacp_adapter_registry
 from checkout.agentic_worker import N8nProvider, dispatch_next
 from checkout.agentic_vision_api import router as vision_router
 from checkout.agentic_test_checkout import router as test_checkout_router, auto_enabled
@@ -26,6 +26,8 @@ from checkout.merchant_auth import router as merchant_auth_router
 from checkout.saas_intel_api import router as saas_intel_router
 from checkout.email_test_pilot import router as email_test_router, poll_loop
 from checkout import agentic_daace
+from checkout.dacp import DACP
+from checkout.dacp_api import router as dacp_router
 
 SITE = "https://disha8-2.thenitishkr.in"
 log = logging.getLogger(__name__)
@@ -114,6 +116,31 @@ async def lifespan(app):
             task = asyncio.create_task(
                 dispatch_pending(engine, N8nProvider(webhook, dispatch_token), stopped)
             )
+        # Initialize DACP adapter control plane
+        app.state.dacp = DACP(engine)
+        with engine.begin() as conn:
+            for adapter_name in ("paperclip", "openclaw", "mobilerun", "agency_agents", "hermes_agent", "open_autoglm"):
+                existing = conn.execute(
+                    select(dacp_adapter_registry).where(
+                        dacp_adapter_registry.c.adapter_name == adapter_name
+                    )
+                ).mappings().first()
+                if existing is None:
+                    conn.execute(
+                        dacp_adapter_registry.insert().values(
+                            adapter_name=adapter_name,
+                            display_name=adapter_name.replace("_", "-").title(),
+                            framework=adapter_name,
+                            purpose="Adapter integration",
+                            state="NOT_CONFIGURED",
+                            configured=False,
+                            upstream_cloned=False,
+                            boundary_mode="Pinned Adapter",
+                            license_reviewed=False,
+                            created_at=now(),
+                            updated_at=now(),
+                        )
+                    )
         email_task = asyncio.create_task(poll_loop(app, stopped))
         reaper_task = asyncio.create_task(reap_daace_timeouts(engine, stopped))
         try:
@@ -154,6 +181,7 @@ app.include_router(onboarding_router)
 app.include_router(merchant_auth_router)
 app.include_router(saas_intel_router)
 app.include_router(email_test_router)
+app.include_router(dacp_router)
 
 
 @app.exception_handler(RequestValidationError)
