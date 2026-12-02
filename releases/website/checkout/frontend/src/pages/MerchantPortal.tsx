@@ -75,6 +75,8 @@ interface LedgerEntry {
   reference: string
   payer_name?: string | null
   timestamp_source?: string
+  record_kind?: string
+  rail?: string | null
   evidence_status: string
   reconciliation_state: string
 }
@@ -162,7 +164,23 @@ export const MerchantPortal: React.FC = () => {
         getToken
       ),
     enabled,
+    refetchInterval: 15000,
   })
+
+  const paymentRows = useMemo(() => {
+    const ledger = ledgerQ.data?.entries || []
+    const orderById = new Map((ordersQ.data || []).map(order => [order.id, order]))
+    const rows = ledger.map(entry => {
+      const order = entry.record_kind === 'CHECKOUT_ORDER' ? orderById.get(entry.order_id) : undefined
+      return { ...entry, rail: order?.mode || entry.rail || null, checkout: entry.record_kind === 'CHECKOUT_ORDER' }
+    })
+    const known = new Set(rows.filter(entry => entry.checkout).map(entry => entry.order_id))
+    for (const order of orderById.values()) {
+      if (known.has(order.id)) continue
+      rows.push({ order_id: order.id, timestamp: order.created, direction: 'CREDIT', amount_paise: order.amount_minor, running_balance_paise: 0, account_vpa: '—', reference: '—', timestamp_source: 'Checkout created', record_kind: 'CHECKOUT_ORDER', rail: order.mode || null, evidence_status: order.settlement?.state || order.status, reconciliation_state: 'PENDING', checkout: true })
+    }
+    return rows.sort((a, b) => b.timestamp - a.timestamp)
+  }, [ledgerQ.data, ordersQ.data])
 
   const observerQ = useQuery({
     queryKey: ['merchant-email-observer', user?.id],
@@ -335,10 +353,14 @@ export const MerchantPortal: React.FC = () => {
   }
 
   const exportOrdersCsv = () => {
-    const rows = ordersQ.data || []
+    const csvCell = (value: unknown) => {
+      const raw = String(value ?? '')
+      const safe = /^[=+\-@\t\r]/.test(raw) ? "'" + raw : raw
+      return '"' + safe.replace(/"/g, '""') + '"'
+    }
     const csv =
-      'order_id,amount_paise,mode,status,created\n' +
-      rows.map((r) => [r.id, r.amount_minor, r.mode || 'P2P', r.settlement?.state || r.status, r.created].join(',')).join('\n')
+      'order_id,amount_paise,mode,status,timestamp,rrn,received_from,timestamp_source,record_kind\n' +
+      paymentRows.map(r => [r.order_id, r.amount_paise, r.rail, r.evidence_status, r.timestamp, r.reference, r.payer_name, r.timestamp_source, r.record_kind].map(csvCell).join(',')).join('\n')
     const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }))
     const a = document.createElement('a')
     a.href = url
@@ -347,67 +369,17 @@ export const MerchantPortal: React.FC = () => {
     setTimeout(() => URL.revokeObjectURL(url), 1000)
   }
 
-  const orderColumns = useMemo<ColumnDef<OrderRow>[]>(
+  const orderColumns = useMemo<ColumnDef<LedgerEntry & { checkout: boolean }>[]>(
     () => [
-      {
-        accessorKey: 'id',
-        header: 'Order Reference',
-        cell: ({ row }) => <span className="font-mono text-[11px]">{row.original.id.slice(0, 16)}…</span>,
-      },
-      {
-        accessorKey: 'created',
-        header: 'Timestamp',
-        cell: ({ row }) => <span className="text-[#525B58]">{formatDateTimeIN(row.original.created)}</span>,
-      },
-      {
-        accessorKey: 'mode',
-        header: 'Rail',
-        cell: ({ row }) => (
-          <span className="px-2 py-0.5 rounded bg-[#FAF8F4] border border-[#E5E0D5] text-[11px] font-semibold">
-            {row.original.mode || 'P2P'}
-          </span>
-        ),
-      },
-      {
-        accessorKey: 'amount_minor',
-        header: 'Amount',
-        cell: ({ row }) => <span className="font-bold">{formatINR(row.original.amount_minor)}</span>,
-      },
-      {
-        id: 'verification',
-        header: 'Verification Status',
-        cell: ({ row }) => {
-          const st = row.original.settlement?.state || row.original.status
-          const isVerified = st === 'VERIFIED' || st === 'SETTLED'
-          return (
-            <span
-              className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                isVerified
-                  ? 'bg-[#ECFDF5] text-[#065F46] border border-[#065F46]/20'
-                  : 'bg-[#FEF3C7] text-[#B45309]'
-              }`}
-            >
-              {st}
-            </span>
-          )
-        },
-      },
-      {
-        id: 'checkout',
-        header: 'Session',
-        cell: ({ row }) => (
-          <a
-            href={`https://checkout.disha8-2.thenitishkr.in/checkout/${encodeURIComponent(row.original.id)}`}
-            target="_blank"
-            rel="noreferrer"
-            className="text-[#065F46] font-semibold hover:underline"
-          >
-            Open ↗
-          </a>
-        ),
-      },
-    ],
-    []
+      { accessorKey: 'order_id', header: 'Order / Record Reference', cell: ({ row }) => <span title={row.original.order_id} className="font-mono text-[11px]">{row.original.checkout ? row.original.order_id.slice(0, 16) + '…' : row.original.order_id}</span> },
+      { accessorKey: 'reference', header: 'RRN', cell: ({ row }) => <span className="font-mono text-[11px]">{row.original.reference || '—'}</span> },
+      { accessorKey: 'payer_name', header: 'Received From', cell: ({ row }) => <span className="text-[#525B58]">{row.original.payer_name || '—'}</span> },
+      { accessorKey: 'timestamp', header: 'Timestamp', cell: ({ row }) => <span className="text-[#525B58]">{formatDateTimeIN(row.original.timestamp)}<span className="block text-[10px]">{row.original.timestamp_source}</span></span> },
+      { accessorKey: 'rail', header: 'Rail', cell: ({ row }) => <span className="px-2 py-0.5 rounded bg-[#FAF8F4] border border-[#E5E0D5] text-[11px] font-semibold">{row.original.rail || '—'}</span> },
+      { accessorKey: 'amount_paise', header: 'Amount', cell: ({ row }) => <span className="font-bold">{formatINR(row.original.amount_paise)}</span> },
+      { accessorKey: 'evidence_status', header: 'Verification Status', cell: ({ row }) => <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${row.original.reconciliation_state === 'RECONCILED' ? 'bg-[#ECFDF5] text-[#065F46] border border-[#065F46]/20' : 'bg-[#FEF3C7] text-[#B45309]'}`}>{row.original.evidence_status}</span> },
+      { id: 'checkout', header: 'Session', cell: ({ row }) => row.original.checkout ? <a href={`https://checkout.disha8-2.thenitishkr.in/checkout/${encodeURIComponent(row.original.order_id)}`} target="_blank" rel="noreferrer" className="text-[#065F46] font-semibold hover:underline">Open ↗</a> : <span>—</span> },
+    ], []
   )
 
   const ledgerColumns = useMemo<ColumnDef<LedgerEntry>[]>(
@@ -826,10 +798,10 @@ export const MerchantPortal: React.FC = () => {
                   </button>
                 </div>
                 <DataTable
-                  data={ordersQ.data || []}
+                  data={paymentRows}
                   columns={orderColumns}
-                  searchPlaceholder="Search order ID..."
-                  emptyMessage={ordersQ.isError ? 'Backend orders unavailable.' : 'No checkout sessions yet.'}
+                  searchPlaceholder="Search order, RRN or payer..."
+                  emptyMessage={ledgerQ.isError ? 'Bank history unavailable.' : ledgerQ.isLoading ? 'Loading transaction history…' : 'No transactions recorded.'}
                 />
               </div>
             </div>

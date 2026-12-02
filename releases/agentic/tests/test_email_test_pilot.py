@@ -492,6 +492,7 @@ def test_merchant_bank_history_and_observer_tenant_scope(tmp_path, monkeypatch):
     row = ledger["entries"][0]
     assert row["reference"] == "123456789012" and row["payer_name"] == "Sample Payer"
     assert row["timestamp"] == t and row["reconciliation_state"] == "UNMATCHED"
+    assert row["record_kind"] == "BANK_CREDIT" and row["rail"] is None
     assert merchant_email_observer(req, mid)["is_configured"]
     assert not merchant_email_observer(req, other)["is_configured"]
     assert merchant_ledger(req, other)["entries"] == []
