@@ -66,10 +66,14 @@ _ADAPTER_SERVICE_TOKEN = os.getenv("ADAPTER_SERVICE_TOKEN", "").strip()
 
 
 def _verify_token(authorization: Optional[str] = None):
-    """Verify Bearer token for service-to-service communication."""
+    """Verify Bearer token for service-to-service communication.
+
+    Fails closed: if ADAPTER_SERVICE_TOKEN is not configured, all requests
+    are rejected. This prevents the adapter service from accepting
+    unauthenticated calls in production when no service token is configured.
+    """
     if not _ADAPTER_SERVICE_TOKEN:
-        # No token configured - allow all (dev mode)
-        return
+        raise HTTPException(401, "Adapter service token not configured")
     if not authorization or not authorization.startswith("Bearer "):
         raise HTTPException(401, "Missing or invalid Authorization header")
     token = authorization[7:]  # Strip "Bearer "
