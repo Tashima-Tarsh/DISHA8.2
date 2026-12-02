@@ -10,6 +10,27 @@ from checkout.agentic_app import app
 from checkout.dacp import DACP, AdapterConfig, DACPError, AdapterNotFound
 
 
+class _MockSecretsManager:
+    """In-memory Secrets Manager mock for tests."""
+
+    def __init__(self):
+        self._secrets: dict[str, str] = {}
+
+    def is_available(self) -> bool:
+        return True
+
+    def store_secret(self, secret_id: str, secret_string: str) -> str:
+        self._secrets[secret_id] = secret_string
+        return f"arn:aws:secretsmanager:ap-southeast-2:123456789012:secret:{secret_id}"
+
+    def get_secret(self, secret_arn: str) -> str | None:
+        # Extract secret_id from ARN
+        parts = secret_arn.rsplit(":", 1)
+        if len(parts) == 2:
+            return self._secrets.get(parts[1])
+        return None
+
+
 def _setup_app(tmp_path, monkeypatch):
     engine = create_engine(
         "sqlite://",
@@ -26,8 +47,10 @@ def _setup_app(tmp_path, monkeypatch):
             bank="Test Bank", holder="Test Holder", account_cipher="c",
             mobile_cipher="m", last4="1234", account_type="PERSONAL",
         ))
+    # Inject a mock Secrets Manager so tests don't need AWS credentials
+    mock_sm = _MockSecretsManager()
     monkeypatch.setattr(app.state, "engine", engine, raising=False)
-    monkeypatch.setattr(app.state, "dacp", DACP(engine), raising=False)
+    monkeypatch.setattr(app.state, "dacp", DACP(engine, secrets_client=mock_sm), raising=False)
     monkeypatch.setattr(app.state, "owner_token_hash", digest(owner_token), raising=False)
     monkeypatch.setenv("AGENTIC_OWNER_TOKEN", owner_token)
     return engine

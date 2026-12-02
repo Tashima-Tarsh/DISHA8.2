@@ -280,3 +280,117 @@ class MobilerunAdapter:
             "timestamp": ts,
             "acknowledged": bool(data.get("acknowledged", False)),
         }
+
+    def execute_task(self, task_type: str, task_payload: dict) -> dict:
+        """Execute a typed task against the Mobilerun upstream.
+
+        Returns a standardized result dict:
+          {"status": "PENDING|RUNNING|COMPLETED|FAILED|DEAD_LETTERED",
+           "result": {...}, "error_message": "..."}
+
+        Observation alone does NOT set financially_verified. All results
+        are candidate observations subject to DAACE validation.
+        """
+        try:
+            if task_type == "discover_devices":
+                devices = self.discover_devices()
+                return {
+                    "status": "COMPLETED",
+                    "result": {
+                        "devices": [
+                            {
+                                "device_id": d.device_id,
+                                "device_name": d.device_name,
+                                "android_version": d.android_version,
+                                "sdk_level": d.sdk_level,
+                                "enrolled": d.enrolled,
+                                "observer_permission_granted": d.observer_permission_granted,
+                                "connected": d.connected,
+                                "last_heartbeat": d.last_heartbeat,
+                                "public_key_pem": d.public_key_pem,
+                                "monitored_packages": d.monitored_packages,
+                            }
+                            for d in devices
+                        ]
+                    },
+                    "error_message": None,
+                }
+            elif task_type == "confirm_connectivity":
+                device_id = str(task_payload.get("device_id", ""))
+                return {
+                    "status": "COMPLETED",
+                    "result": self.confirm_connectivity(device_id),
+                    "error_message": None,
+                }
+            elif task_type == "verify_observer_enrollment":
+                device_id = str(task_payload.get("device_id", ""))
+                return {
+                    "status": "COMPLETED",
+                    "result": self.verify_observer_enrollment(device_id),
+                    "error_message": None,
+                }
+            elif task_type == "retrieve_payment_notifications":
+                device_id = str(task_payload.get("device_id", ""))
+                since = task_payload.get("since")
+                observations = self.retrieve_payment_notifications(device_id, since)
+                return {
+                    "status": "COMPLETED",
+                    "result": {
+                        "observations": [
+                            {
+                                "observation_id": o.observation_id,
+                                "device_id": o.device_id,
+                                "order_id": o.order_id,
+                                "amount_paise": o.amount_paise,
+                                "currency": o.currency,
+                                "transaction_reference": o.transaction_reference,
+                                "observation_timestamp": o.observation_timestamp,
+                                "evidence_provenance": o.evidence_provenance,
+                                "signature": o.signature,
+                            }
+                            for o in observations
+                        ]
+                    },
+                    "error_message": None,
+                }
+            elif task_type == "verify_observation_signature":
+                observation = task_payload.get("observation", {})
+                device_public_key_pem = str(task_payload.get("device_public_key_pem", ""))
+                obs = MobilerunObservation(
+                    observation_id=str(observation.get("observation_id", "")),
+                    device_id=str(observation.get("device_id", "")),
+                    order_id=observation.get("order_id"),
+                    amount_paise=observation.get("amount_paise"),
+                    currency=str(observation.get("currency", "INR")),
+                    transaction_reference=observation.get("transaction_reference"),
+                    observation_timestamp=int(observation.get("observation_timestamp", 0)),
+                    evidence_provenance=str(observation.get("evidence_provenance", "")),
+                    raw_payload=observation.get("raw_payload", {}),
+                    signature=observation.get("signature"),
+                )
+                valid = self.verify_observation_signature(obs, device_public_key_pem)
+                return {
+                    "status": "COMPLETED",
+                    "result": {"valid": valid},
+                    "error_message": None,
+                }
+            elif task_type == "record_heartbeat":
+                device_id = str(task_payload.get("device_id", ""))
+                timestamp = task_payload.get("timestamp")
+                return {
+                    "status": "COMPLETED",
+                    "result": self.record_heartbeat(device_id, timestamp),
+                    "error_message": None,
+                }
+            else:
+                return {
+                    "status": "FAILED",
+                    "result": None,
+                    "error_message": f"Unknown task type: {task_type}",
+                }
+        except Exception as exc:  # noqa: BLE001
+            return {
+                "status": "FAILED",
+                "result": None,
+                "error_message": str(exc),
+            }

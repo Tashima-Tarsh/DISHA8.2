@@ -14,6 +14,7 @@ source for merchant identities, financial records and authorization.
 from __future__ import annotations
 
 import json
+import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
@@ -173,3 +174,78 @@ class PaperclipAdapter:
                 is_active=bool(item.get("is_active", True)),
             ))
         return employees
+
+    def execute_task(self, task_type: str, task_payload: dict) -> dict:
+        """Execute a typed task against the Paperclip upstream.
+
+        Returns a standardized result dict:
+          {"status": "PENDING|RUNNING|COMPLETED|FAILED|DEAD_LETTERED",
+           "result": {...}, "error_message": "..."}
+
+        Never declares financial settlement. All results are candidate
+        observations subject to DAACE validation.
+        """
+        now_ts = int(time.time())
+        try:
+            if task_type == "fetch_companies":
+                companies = self.fetch_companies()
+                return {
+                    "status": "COMPLETED",
+                    "result": {
+                        "companies": [
+                            {
+                                "company_id": c.company_id,
+                                "name": c.name,
+                                "owner_id": c.owner_id,
+                                "created_at": c.created_at,
+                            }
+                            for c in companies
+                        ]
+                    },
+                    "error_message": None,
+                }
+            elif task_type == "fetch_employees":
+                company_id = str(task_payload.get("company_id", ""))
+                employees = self.fetch_employees(company_id)
+                return {
+                    "status": "COMPLETED",
+                    "result": {
+                        "employees": [
+                            {
+                                "employee_id": e.employee_id,
+                                "company_id": e.company_id,
+                                "name": e.name,
+                                "email": e.email,
+                                "role": e.role,
+                                "assigned_device_id": e.assigned_device_id,
+                                "assigned_receiver_upi": e.assigned_receiver_upi,
+                                "is_active": e.is_active,
+                            }
+                            for e in employees
+                        ],
+                        "company_id": company_id,
+                    },
+                    "error_message": None,
+                }
+            elif task_type == "create_collection_task":
+                merchant_id = str(task_payload.get("merchant_id", ""))
+                service_id = str(task_payload.get("service_id", ""))
+                amount_paise = int(task_payload.get("amount_paise", 0))
+                payload = self.create_collection_task(merchant_id, service_id, amount_paise)
+                return {
+                    "status": "COMPLETED",
+                    "result": payload,
+                    "error_message": None,
+                }
+            else:
+                return {
+                    "status": "FAILED",
+                    "result": None,
+                    "error_message": f"Unknown task type: {task_type}",
+                }
+        except Exception as exc:  # noqa: BLE001
+            return {
+                "status": "FAILED",
+                "result": None,
+                "error_message": str(exc),
+            }

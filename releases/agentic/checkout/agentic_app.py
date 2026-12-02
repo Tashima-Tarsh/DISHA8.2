@@ -141,6 +141,14 @@ async def lifespan(app):
         app.state.execution_worker = DurableExecutionWorker(
             app.state.dacp, app.state.adapter_factory
         )
+        # Crash recovery: reclaim jobs stuck in RUNNING state from a previous
+        # crashed worker instance
+        try:
+            recovered = app.state.execution_worker.recover_crashed_jobs(engine)
+            if recovered:
+                log.info("Crash recovery reclaimed %d stuck execution jobs", recovered)
+        except SQLAlchemyError:
+            log.error("Crash recovery storage unavailable")
         with engine.begin() as conn:
             for adapter_name in ("paperclip", "openclaw", "mobilerun", "agency_agents", "hermes_agent", "open_autoglm"):
                 existing = conn.execute(

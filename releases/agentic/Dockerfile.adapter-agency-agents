@@ -1,5 +1,13 @@
 FROM python:3.12-slim
 WORKDIR /app
-ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PYTHONPATH=/app
+RUN pip install --no-cache-dir fastapi uvicorn
+COPY checkout/adapter_service.py ./adapter_service.py
+COPY recovery-agent/adapters/paperclip/adapter/paperclip_adapter.py ./paperclip_adapter.py
+COPY recovery-agent/adapters/openclaw/adapter/openclaw_adapter.py ./openclaw_adapter.py
+COPY recovery-agent/adapters/mobilerun/adapter/mobilerun_adapter.py ./mobilerun_adapter.py
 COPY recovery-agent/adapters/agency-agents/adapter.py ./agency_adapter.py
-ENTRYPOINT ["python", "-c", "from agency_adapter import AgencyAgentsAdapter; a = AgencyAgentsAdapter(); print('AgencyAgentsAdapter imported OK:', a.status())"]
+ENV ADAPTER_NAME=agency_agents
+ENV ADAPTER_PORT=8080
+EXPOSE 8080
+ENTRYPOINT ["python", "adapter_service.py"]

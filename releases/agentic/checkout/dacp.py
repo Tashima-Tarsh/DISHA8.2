@@ -354,9 +354,14 @@ class DACP:
     # Health checks
     # ------------------------------------------------------------------
 
-    # ------------------------------------------------------------------
-    # Health checks
-    # ------------------------------------------------------------------
+    STALE_HEALTH_TTL_SECONDS = 300  # Health checks older than 5 min are stale
+
+    def _is_health_stale(self, row: dict, now_ts: int) -> bool:
+        """Check if the latest health check is stale."""
+        last_checked = row.get("last_checked")
+        if last_checked is None:
+            return True
+        return (now_ts - int(last_checked)) > self.STALE_HEALTH_TTL_SECONDS
 
     def upstream_probe(self, conn: Connection, *, adapter_name: str) -> HealthResult:
         """Perform a genuine authenticated upstream health probe.
@@ -364,6 +369,8 @@ class DACP:
         Retrieves adapter credentials from Secrets Manager and probes the
         upstream /health endpoint. Returns a HealthResult with the actual
         probe outcome. Never accepts caller-controlled state.
+
+        Measures real health-check latency and detects stale health state.
         """
         now_ts = NOW()
         row = self.get_adapter(conn, adapter_name=adapter_name)
@@ -410,7 +417,7 @@ class DACP:
                 checked_at=now_ts,
             )
 
-        # Perform genuine upstream probe.
+        # Perform genuine upstream probe with real latency measurement.
         try:
             import urllib.error
             import urllib.request
@@ -423,14 +430,16 @@ class DACP:
                 headers["X-API-Key"] = api_key
 
             req = urllib.request.Request(url, headers=headers, method="GET")
+            probe_start = time.time()
             with urllib.request.urlopen(req, timeout=10) as response:
                 body = response.read(4096).decode("utf-8")
+                latency_ms = int((time.time() - probe_start) * 1000)
                 if response.status == 200:
                     return HealthResult(
                         adapter_name=adapter_name,
                         state="CONNECTED",
                         health_ok=True,
-                        latency_ms=0,
+                        latency_ms=latency_ms,
                         checked_at=now_ts,
                     )
                 return HealthResult(
@@ -438,6 +447,7 @@ class DACP:
                     state="DEGRADED",
                     health_ok=False,
                     error_message=f"Unexpected status {response.status}",
+                    latency_ms=latency_ms,
                     checked_at=now_ts,
                 )
         except urllib.error.HTTPError as exc:
@@ -470,6 +480,9 @@ class DACP:
 
         The state and health_ok values come from a genuine upstream probe,
         never from caller input. Callers may only record observed results.
+
+        Also stores last_checked timestamp on the adapter registry for
+        stale-health detection.
         """
         now_ts = result.checked_at
         conn.execute(
@@ -500,7 +513,11 @@ class DACP:
         conn.execute(
             dacp_adapter_registry.update()
             .where(dacp_adapter_registry.c.adapter_name == result.adapter_name)
-            .values(state=new_state, updated_at=now_ts)
+            .values(
+                state=new_state,
+                updated_at=now_ts,
+                last_checked=now_ts,
+            )
         )
         self._audit_event(conn, result.adapter_name, "HEALTH_CHECK", {
             "state": new_state,
@@ -622,8 +639,13 @@ class DACP:
         task_type: str,
         task_payload: Optional[dict] = None,
         agent_id: Optional[str] = None,
+        merchant_id: Optional[str] = None,
     ) -> dict:
-        """Create an execution job for an adapter."""
+        """Create an execution job for an adapter.
+
+        Initializes next_retry_at to now() so the job is immediately eligible
+        for dispatch. Stores merchant_id for tenant-scoped queries.
+        """
         now_ts = NOW()
         job_id = "job_" + secrets.token_hex(22)
         conn.execute(
@@ -631,9 +653,12 @@ class DACP:
                 job_id=job_id,
                 adapter_name=adapter_name,
                 agent_id=agent_id,
+                merchant_id=merchant_id,
                 task_type=task_type,
                 task_payload=json.dumps(task_payload or {}),
                 status="PENDING",
+                attempts=0,
+                next_retry_at=now_ts,
                 created_at=now_ts,
                 updated_at=now_ts,
             )
@@ -647,6 +672,7 @@ class DACP:
             "adapter_name": adapter_name,
             "task_type": task_type,
             "status": "PENDING",
+            "next_retry_at": now_ts,
         }
 
     def get_execution_job(self, conn: Connection, *, job_id: str) -> Optional[dict]:
@@ -758,6 +784,7 @@ class DACP:
         source_type: str,
         source_id: str,
         order_id: Optional[str],
+        merchant_id: Optional[str],
         amount_paise: Optional[int],
         transaction_reference: Optional[str],
         evidence_digest: str,
@@ -772,6 +799,7 @@ class DACP:
                 source_type=source_type,
                 source_id=source_id,
                 order_id=order_id,
+                merchant_id=merchant_id,
                 amount_paise=amount_paise,
                 transaction_reference=transaction_reference,
                 evidence_digest=evidence_digest,
@@ -903,9 +931,9 @@ class DACP:
             except ClientError:
                 return None
 
-    def __init__(self, engine):
+    def __init__(self, engine, secrets_client=None):
         self.engine = engine
-        self.secrets = self.SecretsManagerClient()
+        self.secrets = secrets_client or self.SecretsManagerClient()
 
     # ------------------------------------------------------------------
     # Encryption helpers (secrets at rest)
@@ -916,27 +944,32 @@ class DACP:
 
         Returns the secret ARN for storage in the adapter registry. The
         plaintext config is never stored in the database.
-        Falls back to a test-mode digest when Secrets Manager is unavailable.
+
+        Fails closed when Secrets Manager is unavailable - no digest
+        fallback is permitted in production.
         """
         if not self.secrets.is_available():
-            return "test:" + _digest(config_json)
+            raise RuntimeError(
+                "AWS Secrets Manager is unavailable. Adapter credentials "
+                "cannot be stored. Configure AWS credentials and ensure "
+                "Secrets Manager access is available."
+            )
         secret_id = f"dacp/adapter-config/{secrets.token_hex(16)}"
-        try:
-            return self.secrets.store_secret(secret_id, config_json)
-        except Exception:
-            # Secrets Manager unavailable (no credentials, network, etc.)
-            return "test:" + _digest(config_json)
+        return self.secrets.store_secret(secret_id, config_json)
 
     def _decrypt_config(self, secret_arn: str) -> Optional[str]:
-        """Retrieve adapter configuration from AWS Secrets Manager by ARN."""
+        """Retrieve adapter configuration from AWS Secrets Manager by ARN.
+
+        Fails closed when Secrets Manager is unavailable.
+        """
         if not secret_arn or not secret_arn.startswith("arn:"):
             return None
         if not self.secrets.is_available():
-            return None
-        try:
-            return self.secrets.get_secret(secret_arn)
-        except Exception:
-            return None
+            raise RuntimeError(
+                "AWS Secrets Manager is unavailable. Adapter credentials "
+                "cannot be retrieved."
+            )
+        return self.secrets.get_secret(secret_arn)
 
     def get_adapter_credentials(
         self,
@@ -968,13 +1001,25 @@ class DACP:
     # ------------------------------------------------------------------
 
     def validate_adapter_state(self, conn: Connection, *, adapter_name: str) -> dict:
-        """Validate that an adapter is in a connectable state."""
+        """Validate that an adapter is in a connectable state.
+
+        An adapter is connectable only when it is configured, its state is
+        CONNECTED or DEGRADED, and its health check is not stale.
+        """
         row = self.get_adapter(conn, adapter_name=adapter_name)
         if row is None:
             raise AdapterNotFound(f"Adapter not registered: {adapter_name}")
+        now_ts = NOW()
+        stale = self._is_health_stale(row, now_ts)
+        connectable = (
+            row["configured"]
+            and row["state"] in ("CONNECTED", "DEGRADED")
+            and not stale
+        )
         return {
             "adapter_name": adapter_name,
             "state": row["state"],
             "configured": row["configured"],
-            "connectable": row["state"] in ("CONNECTED", "DEGRADED") and row["configured"],
+            "connectable": connectable,
+            "health_stale": stale,
         }

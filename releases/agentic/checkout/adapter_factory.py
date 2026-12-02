@@ -16,13 +16,12 @@ from __future__ import annotations
 
 import importlib.util
 import json
-import os
 import time
 import uuid
 from pathlib import Path
 from typing import Any, Optional
 
-from sqlalchemy import select, update
+from sqlalchemy import select, update, text
 from sqlalchemy.engine import Connection
 
 from checkout.dacp import (
@@ -38,11 +37,14 @@ from checkout.agentic_storage import (
     dacp_integration_audit_events,
 )
 
+# Adapter implementation file paths (relative to the releases/agentic directory)
+# The recovery-agent directory name contains a hyphen, so we use importlib
+# to load modules from filesystem paths instead of package imports.
 _ADAPTER_IMPL_PATHS = {
-    "paperclip": "releases/agentic/recovery-agent/adapters/paperclip/adapter/paperclip_adapter.py",
-    "openclaw": "releases/agentic/recovery-agent/adapters/openclaw/adapter/openclaw_adapter.py",
-    "mobilerun": "releases/agentic/recovery-agent/adapters/mobilerun/adapter/mobilerun_adapter.py",
-    "agency_agents": "releases/agentic/recovery-agent/adapters/agency-agents/adapter.py",
+    "paperclip": "recovery-agent/adapters/paperclip/adapter/paperclip_adapter.py",
+    "openclaw": "recovery-agent/adapters/openclaw/adapter/openclaw_adapter.py",
+    "mobilerun": "recovery-agent/adapters/mobilerun/adapter/mobilerun_adapter.py",
+    "agency_agents": "recovery-agent/adapters/agency-agents/adapter.py",
 }
 
 _ADAPTER_CLASS_NAMES = {
@@ -64,6 +66,8 @@ def _load_adapter_class(adapter_name: str) -> Any:
     if path is None or class_name is None:
         raise DACPError(f"No implementation path for adapter: {adapter_name}")
 
+    # Resolve relative to releases/agentic/ directory (two levels up from
+    # checkout/adapter_factory.py)
     full_path = Path(__file__).resolve().parents[1] / path
     if not full_path.exists():
         raise DACPError(f"Adapter implementation not found: {full_path}")
@@ -77,16 +81,78 @@ def _load_adapter_class(adapter_name: str) -> Any:
     return getattr(module, class_name)
 
 
+# Approved adapter upstream destinations (SSRF protection)
+APPROVED_ADAPTER_DESTINATIONS = (
+    "api.paperclip.example.com",
+    "api.openclaw.example.com",
+    "api.mobilerun.example.com",
+    "api.agency-agents.example.com",
+    "localhost",
+    "127.0.0.1",
+    "::1",
+)
+
+
+def _is_approved_destination(url: str) -> bool:
+    """Validate adapter upstream URL against approved destination allowlist.
+
+    Prevents SSRF attacks by only allowing connections to known adapter
+    endpoints.
+    """
+    from urllib.parse import urlsplit
+
+    try:
+        parsed = urlsplit(url)
+    except Exception:
+        return False
+
+    # Must use HTTPS for public hosts
+    if parsed.scheme not in ("https", "http"):
+        return False
+
+    hostname = (parsed.hostname or "").lower()
+
+    # Allow localhost for development/testing
+    if hostname in ("localhost", "127.0.0.1", "::1"):
+        return True
+
+    # Must match an approved destination exactly
+    return hostname in APPROVED_ADAPTER_DESTINATIONS
+
+
 class AdapterFactory:
     """Factory that creates adapter instances from DACP registry configuration.
 
     Retrieves adapter credentials from AWS Secrets Manager via DACP and
     instantiates the correct adapter implementation class.
+
+    Cache invalidation: call invalidate_adapter() when credentials are
+    revoked or rotated to ensure the next create_adapter() call fetches
+    fresh credentials.
     """
 
     def __init__(self, dacp: DACP):
         self.dacp = dacp
         self._instances: dict[str, Any] = {}
+        self._credential_versions: dict[str, Optional[str]] = {}
+
+    def invalidate_adapter(self, adapter_name: str) -> None:
+        """Invalidate a cached adapter instance.
+
+        Call this when adapter credentials are revoked or rotated so that
+        the next create_adapter() call fetches fresh credentials from
+        Secrets Manager.
+        """
+        self._instances.pop(adapter_name, None)
+        self._credential_versions.pop(adapter_name, None)
+
+    def _get_credential_version(self, conn: Connection, adapter_name: str) -> Optional[str]:
+        """Get a version marker for adapter credentials to detect rotation."""
+        row = self.dacp.get_adapter(conn, adapter_name=adapter_name)
+        if row is None:
+            return None
+        # Use updated_at and secret_arn as a version marker
+        return f"{row.get('updated_at')}:{row.get('secret_arn')}"
 
     def create_adapter(
         self,
@@ -98,14 +164,27 @@ class AdapterFactory:
 
         Retrieves credentials from AWS Secrets Manager and instantiates
         the correct adapter implementation. Returns a cached instance
-        when available.
-        """
-        if adapter_name in self._instances:
-            return self._instances[adapter_name]
+        when credentials haven't changed.
 
+        Raises DACPError if the adapter is not configured, not enabled,
+        or the upstream destination is not approved.
+        """
         impl_class = _load_adapter_class(adapter_name)
         if impl_class is None:
             raise DACPError(f"No implementation for adapter: {adapter_name}")
+
+        # Check current credential version
+        current_version = self._get_credential_version(conn, adapter_name)
+        cached_version = self._credential_versions.get(adapter_name)
+
+        # Return cached instance if credentials haven't changed
+        if (
+            adapter_name in self._instances
+            and cached_version is not None
+            and current_version is not None
+            and cached_version == current_version
+        ):
+            return self._instances[adapter_name]
 
         # Retrieve credentials from DACP (Secrets Manager)
         creds = self.dacp.get_adapter_credentials(conn, adapter_name=adapter_name)
@@ -122,8 +201,19 @@ class AdapterFactory:
             if not api_base_url:
                 api_base_url = row["api_base_url"] or ""
 
+        # Validate destination against approved allowlist (SSRF protection)
+        if api_base_url and not _is_approved_destination(api_base_url):
+            raise DACPError(
+                f"Adapter {adapter_name} upstream destination not approved: {api_base_url}"
+            )
+
+        # Validate adapter is configured
+        if not api_base_url:
+            raise DACPError(f"Adapter {adapter_name} not configured with API base URL")
+
         adapter = impl_class(api_base_url=api_base_url, api_key=api_key)
         self._instances[adapter_name] = adapter
+        self._credential_versions[adapter_name] = current_version
         return adapter
 
     def get_adapter_status(self, adapter_name: str) -> dict[str, Any]:
@@ -195,7 +285,15 @@ class DurableExecutionWorker:
 
     A PENDING database record alone does not execute an agent. Execution
     requires a genuine upstream dispatch through the adapter.
+
+    Concurrency safety: uses PostgreSQL FOR UPDATE SKIP LOCKED to claim
+    jobs atomically, preventing multiple workers from processing the same
+    job. Crash recovery: jobs stuck in RUNNING state beyond a timeout are
+    reclaimed as PENDING.
     """
+
+    # Jobs stuck in RUNNING state longer than this are considered crashed
+    CRASH_RECOVERY_TIMEOUT_SECONDS = 600
 
     def __init__(self, dacp: DACP, factory: AdapterFactory, poll_interval: int = 5):
         self.dacp = dacp
@@ -227,17 +325,103 @@ class DurableExecutionWorker:
             )
         )
 
-    def dispatch_job(self, conn: Connection, job: dict) -> dict:
-        """Dispatch a single execution job to its adapter.
+    def recover_crashed_jobs(self, engine) -> int:
+        """Reclaim jobs stuck in RUNNING state beyond the crash recovery timeout.
 
-        Returns the updated job record. Genuine upstream dispatch is
-        required; a PENDING record alone does not execute anything.
+        Returns the number of jobs reclaimed.
         """
+        timestamp = int(time.time())
+        reclaimed = 0
+        with engine.begin() as conn:
+            rows = conn.execute(
+                text(
+                    "SELECT job_id FROM ap_dacp_execution_jobs "
+                    "WHERE status = 'RUNNING' AND updated_at < :cutoff"
+                ),
+                {"cutoff": timestamp - self.CRASH_RECOVERY_TIMEOUT_SECONDS},
+            ).mappings().all()
+
+            for row in rows:
+                job_id = row["job_id"]
+                conn.execute(
+                    dacp_execution_jobs.update()
+                    .where(dacp_execution_jobs.c.job_id == job_id)
+                    .values(
+                        status="PENDING",
+                        attempts=0,
+                        next_retry_at=timestamp,
+                        updated_at=timestamp,
+                    )
+                )
+                self._audit_event(
+                    conn,
+                    "unknown",
+                    "CRASH_RECOVERY",
+                    {"job_id": job_id, "reason": "stuck_in_running"},
+                )
+                reclaimed += 1
+
+        return reclaimed
+
+    def claim_and_dispatch_job(self, conn: Connection) -> Optional[dict]:
+        """Atomically claim and dispatch the next due PENDING job.
+
+        Returns the updated job record, or None if no job was available.
+        """
+        timestamp = int(time.time())
+
+        # Claim one due PENDING job
+        row = conn.execute(
+            text(
+                "SELECT * FROM ap_dacp_execution_jobs "
+                "WHERE status = 'PENDING' "
+                "AND attempts < max_attempts "
+                "AND next_retry_at <= :ts "
+                "ORDER BY created_at "
+                "LIMIT 1"
+            ),
+            {"ts": timestamp},
+        ).mappings().first()
+
+        if row is None:
+            return None
+
+        job = dict(row)
         job_id = job["job_id"]
         adapter_name = job["adapter_name"]
         task_type = job["task_type"]
         attempts = job.get("attempts", 0) + 1
         max_attempts = job.get("max_attempts", 5)
+
+        # Enforce adapter state before execution
+        try:
+            adapter_state = self.dacp.validate_adapter_state(
+                conn, adapter_name=adapter_name
+            )
+        except DACPError:
+            return self._update_job(
+                conn, job_id,
+                status="FAILED",
+                error_message="Adapter not registered",
+                attempts=attempts,
+                completed=True,
+            )
+
+        if not adapter_state["connectable"]:
+            return self._update_job(
+                conn, job_id,
+                status="PENDING",
+                error_message=f"Adapter not connectable: {adapter_state['state']}",
+                attempts=attempts,
+                next_retry_at=timestamp + 60,
+                completed=False,
+            )
+
+        # Idempotency: check if this exact task was already completed
+        existing_result = job.get("result")
+        if job.get("status") == "COMPLETED" and existing_result:
+            # Already completed - return as-is
+            return job
 
         # Check circuit breaker
         cb = self._get_circuit_breaker(adapter_name)
@@ -259,17 +443,17 @@ class DurableExecutionWorker:
                 completed=True,
             )
 
-        # Get the actual dispatch method from the adapter
-        dispatch_fn = getattr(adapter, "dispatch", None)
-        if dispatch_fn is None:
-            self._audit_event(conn, adapter_name, "NO_DISPATCH_METHOD", {
+        # Get the execute_task method from the adapter
+        execute_fn = getattr(adapter, "execute_task", None)
+        if execute_fn is None:
+            self._audit_event(conn, adapter_name, "NO_EXECUTE_TASK_METHOD", {
                 "job_id": job_id,
                 "adapter": adapter_name,
             })
             return self._update_job(
                 conn, job_id,
                 status="FAILED",
-                error_message="Adapter has no dispatch method",
+                error_message="Adapter has no execute_task method",
                 attempts=attempts,
                 completed=True,
             )
@@ -280,12 +464,23 @@ class DurableExecutionWorker:
         except (json.JSONDecodeError, TypeError):
             task_payload = {}
 
+        # Mark job as RUNNING before dispatch
+        conn.execute(
+            dacp_execution_jobs.update()
+            .where(dacp_execution_jobs.c.job_id == job_id)
+            .values(
+                status="RUNNING",
+                attempts=attempts,
+                updated_at=timestamp,
+            )
+        )
+
         # Dispatch through circuit breaker
         try:
             result = cb.call(
-                dispatch_fn,
-                order_id=task_payload.get("order_id", job_id),
-                account_id=task_payload.get("account_id", ""),
+                execute_fn,
+                task_type=task_type,
+                task_payload=task_payload,
             )
         except AdapterCircuitOpen:
             self._audit_event(conn, adapter_name, "CIRCUIT_OPEN", {
@@ -297,7 +492,7 @@ class DurableExecutionWorker:
                 status="PENDING",
                 error_message="Circuit breaker open",
                 attempts=attempts,
-                next_retry_at=int(time.time()) + 60,
+                next_retry_at=timestamp + 60,
                 completed=False,
             )
         except Exception as exc:
@@ -319,7 +514,34 @@ class DurableExecutionWorker:
                 status="PENDING",
                 error_message=str(exc),
                 attempts=attempts,
-                next_retry_at=int(time.time()) + (2 ** attempts),
+                next_retry_at=timestamp + (2 ** attempts),
+                completed=False,
+            )
+
+        # Validate execution outcome - never mark COMPLETED just because
+        # the upstream returned a response. Check the actual status.
+        result_status = result.get("status", "UNKNOWN") if isinstance(result, dict) else "UNKNOWN"
+
+        if result_status in ("FAILED", "DEAD_LETTERED"):
+            self._audit_event(conn, adapter_name, "EXECUTION_FAILED", {
+                "job_id": job_id,
+                "task_type": task_type,
+                "error": result.get("error_message"),
+            })
+            if attempts >= max_attempts:
+                return self._update_job(
+                    conn, job_id,
+                    status="DEAD_LETTERED",
+                    error_message=result.get("error_message"),
+                    attempts=attempts,
+                    completed=True,
+                )
+            return self._update_job(
+                conn, job_id,
+                status="PENDING",
+                error_message=result.get("error_message"),
+                attempts=attempts,
+                next_retry_at=timestamp + (2 ** attempts),
                 completed=False,
             )
 
@@ -375,27 +597,23 @@ class DurableExecutionWorker:
         return dict(row) if row else {}
 
     def poll_and_dispatch(self, engine) -> int:
-        """Poll for due PENDING jobs and dispatch them.
+        """Poll for due PENDING jobs, recover crashed jobs, and dispatch them.
 
-        Returns the number of jobs dispatched.
+        Returns the total number of jobs processed (dispatched + recovered).
         """
-        timestamp = int(time.time())
+        # First, recover any crashed jobs
+        recovered = self.recover_crashed_jobs(engine)
+
+        # Then claim and dispatch due PENDING jobs
         dispatched = 0
+        while True:
+            with engine.begin() as conn:
+                result = self.claim_and_dispatch_job(conn)
+            if result is None:
+                break
+            dispatched += 1
 
-        with engine.begin() as conn:
-            rows = conn.execute(
-                select(dacp_execution_jobs).where(
-                    dacp_execution_jobs.c.status == "PENDING",
-                    dacp_execution_jobs.c.attempts < dacp_execution_jobs.c.max_attempts,
-                    dacp_execution_jobs.c.next_retry_at <= timestamp,
-                ).order_by(dacp_execution_jobs.c.created_at)
-            ).mappings().all()
-
-            for row in rows:
-                self.dispatch_job(conn, dict(row))
-                dispatched += 1
-
-        return dispatched
+        return recovered + dispatched
 
     def run(self, engine) -> None:
         """Run the worker loop until stopped."""

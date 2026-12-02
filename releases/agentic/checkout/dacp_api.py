@@ -16,8 +16,17 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
-from checkout.agentic_api import require_owner
-from checkout.agentic_storage import metadata
+from checkout.agentic_api import Merchant, merchant_id, require_owner
+from checkout.agentic_storage import (
+    dacp_agent_registry,
+    dacp_agent_capabilities,
+    dacp_execution_jobs,
+    dacp_execution_receipts,
+    dacp_integration_audit_events,
+    dacp_observation_provenance,
+    merchants,
+    orders,
+)
 from checkout.dacp import (
     DACP,
     AdapterConfig,
@@ -95,6 +104,7 @@ class ExecutionJobInput(BaseModel):
     task_type: str = Field(min_length=1, max_length=64)
     task_payload: Optional[dict] = Field(default=None)
     agent_id: Optional[str] = Field(default=None, max_length=128)
+    merchant_id: Optional[str] = Field(default=None, max_length=32)
 
 
 class ObservationInput(BaseModel):
@@ -102,6 +112,7 @@ class ObservationInput(BaseModel):
     source_type: str = Field(min_length=1, max_length=64)
     source_id: str = Field(min_length=1, max_length=128)
     order_id: Optional[str] = Field(default=None, max_length=48)
+    merchant_id: Optional[str] = Field(default=None, max_length=32)
     amount_paise: Optional[int] = Field(default=None, ge=100)
     transaction_reference: Optional[str] = Field(default=None, max_length=128)
     evidence_digest: str = Field(min_length=1, max_length=128)
@@ -289,6 +300,7 @@ def create_execution_job(request: Request, body: ExecutionJobInput):
             task_type=body.task_type,
             task_payload=body.task_payload,
             agent_id=body.agent_id,
+            merchant_id=body.merchant_id,
         )
 
 
@@ -362,6 +374,7 @@ def record_observation_provenance(request: Request, body: ObservationInput):
             source_type=body.source_type,
             source_id=body.source_id,
             order_id=body.order_id,
+            merchant_id=body.merchant_id,
             amount_paise=body.amount_paise,
             transaction_reference=body.transaction_reference,
             evidence_digest=body.evidence_digest,
@@ -389,6 +402,114 @@ def list_audit_events(request: Request, adapter_name: Optional[str] = None, limi
     return {
         "events": events,
         "total": len(events),
+    }
+
+
+# ------------------------------------------------------------------
+# Merchant-scoped DACP endpoints (tenant-isolated)
+# ------------------------------------------------------------------
+
+@router.get("/merchant/adapters")
+def merchant_adapters(request: Request, merchant: Merchant):
+    """List adapters visible to the merchant's tenant.
+
+    Only returns adapters that are configured and reachable. Never exposes
+    platform owner tokens or credentials.
+    """
+    require_owner(request, request.headers.get("authorization"))
+    dacp = _dacp(request)
+    with request.app.state.engine.connect() as conn:
+        # Join agents -> tenant to filter by merchant
+        all_adapters = dacp.list_adapters(conn)
+        # Get merchant's agents
+        agent_rows = conn.execute(
+            select(dacp_agent_registry.c.adapter_name).where(
+                dacp_agent_registry.c.tenant_id == merchant
+            ).distinct()
+        ).mappings().all()
+        merchant_adapter_names = {row["adapter_name"] for row in agent_rows}
+        adapters = [
+            a for a in all_adapters
+            if a["adapter_name"] in merchant_adapter_names
+            and a["configured"]
+            and a["state"] in ("CONNECTED", "DEGRADED")
+        ]
+    return {
+        "adapters": adapters,
+        "total": len(adapters),
+        "connected": sum(1 for a in adapters if a["state"] == "CONNECTED"),
+        "merchant_id": merchant,
+    }
+
+
+@router.get("/merchant/agents")
+def merchant_agents(request: Request, merchant: Merchant):
+    """List agents belonging to the merchant's tenant."""
+    require_owner(request, request.headers.get("authorization"))
+    dacp = _dacp(request)
+    with request.app.state.engine.connect() as conn:
+        rows = conn.execute(
+            select(dacp_agent_registry).where(
+                dacp_agent_registry.c.tenant_id == merchant
+            ).order_by(dacp_agent_registry.c.agent_id)
+        ).mappings().all()
+    return {
+        "agents": [dict(row) for row in rows],
+        "total": len(rows),
+        "merchant_id": merchant,
+    }
+
+
+@router.get("/merchant/execution/jobs")
+def merchant_execution_jobs(request: Request, merchant: Merchant, status: Optional[str] = None):
+    """List execution jobs for the merchant's tenant.
+
+    Joins through agents to filter by tenant_id.
+    """
+    require_owner(request, request.headers.get("authorization"))
+    dacp = _dacp(request)
+    with request.app.state.engine.connect() as conn:
+        stmt = select(dacp_execution_jobs).join(
+            dacp_agent_registry,
+            dacp_execution_jobs.c.agent_id == dacp_agent_registry.c.agent_id,
+            isouter=True,
+        ).where(
+            dacp_agent_registry.c.tenant_id == merchant
+        )
+        if status is not None:
+            stmt = stmt.where(dacp_execution_jobs.c.status == status)
+        rows = conn.execute(stmt.order_by(dacp_execution_jobs.c.created_at.desc())).mappings().all()
+    return {
+        "jobs": [dict(row) for row in rows],
+        "total": len(rows),
+        "merchant_id": merchant,
+    }
+
+
+@router.get("/merchant/observations/provenance")
+def merchant_observations(request: Request, merchant: Merchant, limit: int = 100):
+    """List observation provenance for the merchant's tenant.
+
+    Joins through orders to filter by merchant_id.
+    """
+    require_owner(request, request.headers.get("authorization"))
+    dacp = _dacp(request)
+    with request.app.state.engine.connect() as conn:
+        rows = conn.execute(
+            select(dacp_observation_provenance).join(
+                orders,
+                dacp_observation_provenance.c.order_id == orders.c.id,
+                isouter=True,
+            ).where(
+                orders.c.merchant_id == merchant
+            ).order_by(
+                dacp_observation_provenance.c.received_at.desc()
+            ).limit(limit)
+        ).mappings().all()
+    return {
+        "observations": [dict(row) for row in rows],
+        "total": len(rows),
+        "merchant_id": merchant,
     }
 
 

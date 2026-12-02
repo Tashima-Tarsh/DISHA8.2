@@ -14,6 +14,7 @@ logic may accept evidence or change collection state.
 from __future__ import annotations
 
 import json
+import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
@@ -161,3 +162,68 @@ class OpenClawAdapter:
     def restricted_skills(self) -> List[str]:
         """Return the list of restricted Agentic Pay skills."""
         return list(self.RESTRICTED_SKILLS)
+
+    def execute_task(self, task_type: str, task_payload: dict) -> dict:
+        """Execute a typed task against the OpenClaw upstream.
+
+        Returns a standardized result dict:
+          {"status": "PENDING|RUNNING|COMPLETED|FAILED|DEAD_LETTERED",
+           "result": {...}, "error_message": "..."}
+
+        Never declares financial settlement. All results are candidate
+        observations subject to DAACE validation.
+        """
+        try:
+            if task_type == "fetch_agents":
+                agents = self.fetch_agents()
+                return {
+                    "status": "COMPLETED",
+                    "result": {
+                        "agents": [
+                            {
+                                "agent_id": a.agent_id,
+                                "device_id": a.device_id,
+                                "status": a.status,
+                                "capabilities": a.capabilities,
+                                "last_heartbeat": a.last_heartbeat,
+                            }
+                            for a in agents
+                        ]
+                    },
+                    "error_message": None,
+                }
+            elif task_type == "fetch_skills":
+                skills = self.fetch_skills()
+                return {
+                    "status": "COMPLETED",
+                    "result": {
+                        "skills": [
+                            {
+                                "skill_id": s.skill_id,
+                                "name": s.name,
+                                "version": s.version,
+                                "description": s.description,
+                            }
+                            for s in skills
+                        ]
+                    },
+                    "error_message": None,
+                }
+            elif task_type == "restricted_skills":
+                return {
+                    "status": "COMPLETED",
+                    "result": {"restricted_skills": self.restricted_skills()},
+                    "error_message": None,
+                }
+            else:
+                return {
+                    "status": "FAILED",
+                    "result": None,
+                    "error_message": f"Unknown task type: {task_type}",
+                }
+        except Exception as exc:  # noqa: BLE001
+            return {
+                "status": "FAILED",
+                "result": None,
+                "error_message": str(exc),
+            }

@@ -153,7 +153,15 @@ class AgencyAgentsAdapter:
         ),
     }
 
-    def __init__(self):
+    def __init__(self, api_base_url: str = "", api_key: str = ""):
+        """Initialize the Agency-Agents role enforcement adapter.
+
+        Accepts api_base_url and api_key for interface compatibility with
+        other adapters, though Agency-Agents roles are enforced locally and
+        do not require upstream connectivity.
+        """
+        self.api_base_url = api_base_url.rstrip("/") if api_base_url else ""
+        self.api_key = api_key
         self._role_assignments: dict = {}  # agent_id -> role
 
     def status(self) -> dict:
@@ -220,3 +228,111 @@ class AgencyAgentsAdapter:
         if role is None:
             return True
         return role.tenant_scoped
+
+    def execute_task(self, task_type: str, task_payload: dict) -> dict:
+        """Execute a typed task against the Agency-Agents role enforcement.
+
+        Returns a standardized result dict:
+          {"status": "PENDING|RUNNING|COMPLETED|FAILED|DEAD_LETTERED",
+           "result": {...}, "error_message": "..."}
+
+        Never declares financial settlement. can_declare_settlement always
+        returns False.
+        """
+        try:
+            if task_type == "get_role":
+                role = str(task_payload.get("role", ""))
+                result = self.get_role(role)
+                return {
+                    "status": "COMPLETED",
+                    "result": {
+                        "role": result.role if result else None,
+                        "title": result.title if result else None,
+                        "description": result.description if result else None,
+                        "permissions": sorted(result.permissions) if result else [],
+                        "prohibited_actions": sorted(result.prohibited_actions) if result else [],
+                        "tenant_scoped": result.tenant_scoped if result else None,
+                    } if result else None,
+                    "error_message": None if result else f"Unknown role: {role}",
+                }
+            elif task_type == "list_roles":
+                return {
+                    "status": "COMPLETED",
+                    "result": {
+                        "roles": [
+                            {
+                                "role": r.role,
+                                "title": r.title,
+                                "description": r.description,
+                                "permissions": sorted(r.permissions),
+                                "prohibited_actions": sorted(r.prohibited_actions),
+                                "tenant_scoped": r.tenant_scoped,
+                            }
+                            for r in self.list_roles()
+                        ]
+                    },
+                    "error_message": None,
+                }
+            elif task_type == "assign_role":
+                agent_id = str(task_payload.get("agent_id", ""))
+                role = str(task_payload.get("role", ""))
+                success = self.assign_role(agent_id, role)
+                return {
+                    "status": "COMPLETED",
+                    "result": {"agent_id": agent_id, "role": role, "assigned": success},
+                    "error_message": None if success else f"Unknown role: {role}",
+                }
+            elif task_type == "get_agent_role":
+                agent_id = str(task_payload.get("agent_id", ""))
+                role = self.get_agent_role(agent_id)
+                return {
+                    "status": "COMPLETED",
+                    "result": {"agent_id": agent_id, "role": role},
+                    "error_message": None,
+                }
+            elif task_type == "check_permission":
+                agent_id = str(task_payload.get("agent_id", ""))
+                permission = str(task_payload.get("permission", ""))
+                allowed = self.check_permission(agent_id, permission)
+                return {
+                    "status": "COMPLETED",
+                    "result": {"agent_id": agent_id, "permission": permission, "allowed": allowed},
+                    "error_message": None,
+                }
+            elif task_type == "check_prohibited":
+                agent_id = str(task_payload.get("agent_id", ""))
+                action = str(task_payload.get("action", ""))
+                prohibited = self.check_prohibited(agent_id, action)
+                return {
+                    "status": "COMPLETED",
+                    "result": {"agent_id": agent_id, "action": action, "prohibited": prohibited},
+                    "error_message": None,
+                }
+            elif task_type == "can_declare_settlement":
+                agent_id = str(task_payload.get("agent_id", ""))
+                allowed = self.can_declare_settlement(agent_id)
+                return {
+                    "status": "COMPLETED",
+                    "result": {"agent_id": agent_id, "can_declare_settlement": allowed},
+                    "error_message": None,
+                }
+            elif task_type == "is_tenant_scoped":
+                agent_id = str(task_payload.get("agent_id", ""))
+                scoped = self.is_tenant_scoped(agent_id)
+                return {
+                    "status": "COMPLETED",
+                    "result": {"agent_id": agent_id, "tenant_scoped": scoped},
+                    "error_message": None,
+                }
+            else:
+                return {
+                    "status": "FAILED",
+                    "result": None,
+                    "error_message": f"Unknown task type: {task_type}",
+                }
+        except Exception as exc:  # noqa: BLE001
+            return {
+                "status": "FAILED",
+                "result": None,
+                "error_message": str(exc),
+            }
