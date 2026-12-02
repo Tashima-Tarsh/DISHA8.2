@@ -32,6 +32,7 @@ from checkout.agentic_storage import (
     device_heartbeats, credit_events, daily_issuance, subscriptions, upi_health,
     upi_ledger, upi_rotation_log, workers, device_upi_apps, automation_config,
     auto_checkout, daace_resource_ownership,
+    merchant_clerk_bindings,
 )
 
 from checkout.config import ENVIRONMENT, BASE_DOMAIN, get_all_urls
@@ -140,17 +141,32 @@ def require_owner(request: Request, authorization: Token = None):
 
 
 def _resolve_or_create_clerk_merchant(conn, claims: dict) -> str:
-    """Resolve an existing merchant by Clerk email/sub, or provision one automatically."""
+    """Use the explicit Clerk binding before the legacy merchant lookup."""
     email = (claims.get("email") or "").strip().lower()
     sub = (claims.get("sub") or "").strip()
+    if sub:
+        bound = conn.scalar(select(merchant_clerk_bindings.c.merchant_id).where(
+            merchant_clerk_bindings.c.subject_hash == digest(sub),
+        ))
+        if bound:
+            return bound
+    unbound_merchants = select(merchants.c.id).where(
+        merchants.c.id.not_in(select(merchant_clerk_bindings.c.merchant_id)),
+    )
     if email:
-        existing = conn.scalar(select(merchants.c.id).where(func.lower(merchants.c.email) == email))
+        existing = conn.scalar(unbound_merchants.where(func.lower(merchants.c.email) == email))
         if existing:
             return existing
     if sub:
-        existing_by_hash = conn.scalar(select(merchants.c.id).where(merchants.c.token_hash == digest(f"clerk:{sub}")))
-        if existing_by_hash:
-            return existing_by_hash
+        legacy = conn.execute(
+            select(merchants.c.id, merchant_clerk_bindings.c.subject_hash)
+            .outerjoin(merchant_clerk_bindings, merchants.c.id == merchant_clerk_bindings.c.merchant_id)
+            .where(merchants.c.token_hash == digest(f"clerk:{sub}"))
+        ).first()
+        if legacy:
+            if legacy.subject_hash:
+                raise HTTPException(403, "Merchant access unavailable")
+            return legacy.id
     new_id = secrets.token_hex(16)
     name = (claims.get("name") or email.split("@")[0] if email else f"Merchant {new_id[:6]}")[:150]
     token_seed = f"clerk:{sub}" if sub else f"clerk-email:{email}:{secrets.token_hex(8)}"
@@ -264,6 +280,35 @@ def create_merchant(request: Request, item: MerchantInput):
 def list_merchants(request: Request):
     with request.app.state.engine.connect() as conn:
         return [dict(row) for row in conn.execute(select(merchants.c.id, merchants.c.name)).mappings()]
+
+
+@router.put("/owner/merchants/{identity}/clerk-login", dependencies=[Depends(require_owner)])
+def bind_owner_clerk_login(request: Request, identity: str, authorization: Token = None):
+    """Link the signed-in owner to an explicitly selected existing merchant."""
+    claims = _clerk_claims_if_jwt(bearer(authorization))
+    subject = (claims or {}).get("sub")
+    if not isinstance(subject, str) or not subject.strip():
+        raise HTTPException(401, "An authenticated Clerk user is required")
+    subject_hash = digest(subject.strip())
+    try:
+        with request.app.state.engine.begin() as conn:
+            if conn.scalar(select(merchants.c.id).where(merchants.c.id == identity)) is None:
+                raise HTTPException(404, "Merchant not found")
+            binding = conn.execute(select(merchant_clerk_bindings).where(
+                (merchant_clerk_bindings.c.subject_hash == subject_hash)
+                | (merchant_clerk_bindings.c.merchant_id == identity),
+            )).mappings().first()
+            if binding:
+                if binding["subject_hash"] != subject_hash or binding["merchant_id"] != identity:
+                    raise HTTPException(409, "The Clerk login or merchant is already linked")
+            else:
+                conn.execute(merchant_clerk_bindings.insert().values(
+                    subject_hash=subject_hash, merchant_id=identity,
+                ))
+                event(conn, identity, "MERCHANT_CLERK_LOGIN_LINKED")
+    except IntegrityError:
+        raise HTTPException(409, "The Clerk login or merchant was linked concurrently") from None
+    return {"merchant_id": identity}
 
 
 class PaidTerm(BaseModel):
