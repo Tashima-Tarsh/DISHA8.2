@@ -91,6 +91,7 @@ export const OwnerDashboard: React.FC = () => {
 
   // Onboarding form
   const [newMerchantName, setNewMerchantName] = useState('')
+  const [selectedMerchant, setSelectedMerchant] = useState('')
   const [merchantAction, setMerchantAction] = useState<string | null>(null)
   const [provMerchantId, setProvMerchantId] = useState('')
   const [provDeviceId, setProvDeviceId] = useState('')
@@ -285,17 +286,17 @@ export const OwnerDashboard: React.FC = () => {
 
   const refreshAll = () => queryClient.invalidateQueries()
 
-  const handleCreateMerchant = async (e: React.FormEvent) => {
-    e.preventDefault()
+  const handleCreateMerchant = async () => {
     if (merchantAction || newMerchantName.trim().length < 3) return
     setMerchantAction('create')
     setNotice('')
     try {
-      await apiRequest('/owner/merchants', getToken, {
+      const created = await apiRequest<{ id: string }>('/owner/merchants', getToken, {
         method: 'POST',
         body: JSON.stringify({ name: newMerchantName.trim() }),
       })
       setNewMerchantName('')
+      setSelectedMerchant(created.id)
       setNotice('Merchant tenant onboarded.')
       refreshAll()
     } catch (err: any) {
@@ -317,6 +318,16 @@ export const OwnerDashboard: React.FC = () => {
       setNotice(err instanceof Error ? err.message : 'Unable to link the Merchant Portal login.')
     } finally {
       setMerchantAction(null)
+    }
+  }
+
+  const handleMerchantSubmit = async (event: React.FormEvent) => {
+    event.preventDefault()
+    if (selectedMerchant === 'new') {
+      await handleCreateMerchant()
+    } else {
+      const merchant = merchantsQ.data?.find(({ id }) => id === selectedMerchant)
+      if (merchant) await handleLinkMerchantLogin(merchant)
     }
   }
 
@@ -656,49 +667,34 @@ export const OwnerDashboard: React.FC = () => {
 
           {/* 2. MERCHANT ADMIN */}
           {tab === 'merchants' && (
-            <div className="space-y-6">
-              <div className="disha-card p-5 sm:p-6">
-                <h2 className="disha-saas-heading text-base font-bold">Registered merchants</h2>
-                <p className="mt-1 text-sm text-[#525B58]">Link your current Clerk sign-in to the merchant you want to open in the portal.</p>
-                {merchantsQ.isLoading && <p className="mt-4 text-sm text-[#525B58]">Loading merchants.</p>}
-                {merchantsQ.isError && <p role="alert" className="mt-4 text-sm text-[#BE123C]">{merchantsQ.error.message}</p>}
-                {merchantsQ.isSuccess && merchantsQ.data.length === 0 && (
-                  <p className="mt-4 text-sm text-[#525B58]">No registered merchants.</p>
-                )}
-                <ul className="mt-4 divide-y divide-[#E5E0D5]">
-                  {merchantsQ.data?.map((merchant) => (
-                    <li key={merchant.id} className="flex flex-wrap items-center justify-between gap-x-5 gap-y-3 py-4">
-                      <div className="min-w-0">
-                        <p className="text-sm font-semibold text-[#1C2120]">{merchant.name}</p>
-                        <p className="mt-1 break-all font-mono text-xs text-[#525B58]">{merchant.id}</p>
-                      </div>
-                      <button type="button" onClick={() => handleLinkMerchantLogin(merchant)}
-                        disabled={merchantAction !== null}
-                        aria-label={`Link my Merchant Portal login to ${merchant.name}`}
-                        className="rounded-lg border border-[#065F46]/30 px-3 py-2 text-sm font-semibold text-[#065F46] hover:bg-[#ECFDF5] disabled:opacity-50">
-                        {merchantAction === merchant.id ? 'Linking.' : 'Link my Clerk login'}
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-              <div className="disha-card space-y-4 p-5 sm:p-6">
-                <h2 className="disha-saas-heading flex items-center gap-2 text-base font-bold">
-                  <PlusCircle className="h-4 w-4 text-[#065F46]" aria-hidden="true" /> Create a merchant
-                </h2>
-                <form onSubmit={handleCreateMerchant} className="flex flex-wrap items-end gap-3">
-                  <div className="w-full max-w-md">
+            <div className="disha-card max-w-xl space-y-4 p-5 sm:p-6">
+              <h2 className="disha-saas-heading text-base font-bold">Merchant setup</h2>
+              <form onSubmit={handleMerchantSubmit} className="space-y-4">
+                <div>
+                  <label htmlFor="merchant-selection" className="block text-sm font-medium text-[#1C2120]">Merchant</label>
+                  <select id="merchant-selection" required value={selectedMerchant}
+                    disabled={merchantAction !== null || !merchantsQ.isSuccess}
+                    onChange={(event) => setSelectedMerchant(event.target.value)}
+                    className="mt-1.5 w-full rounded-lg border border-[#E5E0D5] bg-[#FAF8F4] px-3.5 py-2 text-sm">
+                    <option value="" disabled>{merchantsQ.isLoading ? 'Loading merchants.' : 'Select a merchant'}</option>
+                    {merchantsQ.data?.map(({ id, name }) => <option key={id} value={id}>{name} ({id.slice(0, 8)})</option>)}
+                    <option value="new">Create a new merchant</option>
+                  </select>
+                  {merchantsQ.isError && <p role="alert" className="mt-2 text-sm text-[#BE123C]">{merchantsQ.error.message}</p>}
+                </div>
+                {selectedMerchant === 'new' && (
+                  <div>
                     <label htmlFor="merchant-business-name" className="block text-sm font-medium text-[#1C2120]">Business legal name</label>
                     <input id="merchant-business-name" required minLength={3} maxLength={150}
                       value={newMerchantName} onChange={(e) => setNewMerchantName(e.target.value)}
                       className="mt-1.5 w-full rounded-lg border border-[#E5E0D5] bg-[#FAF8F4] px-3.5 py-2 text-sm" />
                   </div>
-                  <button type="submit" disabled={merchantAction !== null}
-                    className="rounded-lg bg-[#065F46] px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">
-                    {merchantAction === 'create' ? 'Creating.' : 'Create merchant'}
-                  </button>
-                </form>
-              </div>
+                )}
+                <button type="submit" disabled={!selectedMerchant || merchantAction !== null || !merchantsQ.isSuccess}
+                  className="rounded-lg bg-[#065F46] px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">
+                  {merchantAction ? 'Saving.' : selectedMerchant === 'new' ? 'Create merchant' : 'Link my Clerk login'}
+                </button>
+              </form>
             </div>
           )}
 
