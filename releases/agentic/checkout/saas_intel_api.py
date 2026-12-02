@@ -187,6 +187,7 @@ def merchant_email_observer(request: Request, identity: Merchant) -> dict[str, A
 @router.get("/merchant/ledger", response_model=dict)
 def merchant_ledger(request: Request, identity: Merchant) -> dict[str, Any]:
     """Preserve order history and expose bank credits without changing their settlement status."""
+    from checkout.email_test_pilot import payment_reference
     with request.app.state.engine.connect() as conn:
         order_rows = conn.execute(select(orders).where(orders.c.merchant_id == identity)).mappings().all()
         acc_rows = conn.execute(select(accounts.c.id, accounts.c.vpa).where(accounts.c.merchant_id == identity)).mappings().all()
@@ -212,9 +213,11 @@ def merchant_ledger(request: Request, identity: Merchant) -> dict[str, Any]:
     def payer(account, rrn, digest):
         return names.get((account, rrn, digest))
     def add(account, identifier, timestamp, amount, state, rrn=None, digest=None,
-            reconciliation="PENDING", direction="CREDIT", timestamp_source="Checkout created"):
+            reconciliation="PENDING", direction="CREDIT", timestamp_source="Checkout created",
+            record_kind="BANK_CREDIT", rail=None):
         entries.append({"order_id": identifier, "timestamp": int(timestamp),
-            "timestamp_source": timestamp_source, "direction": direction, "amount_paise": int(amount),
+            "timestamp_source": timestamp_source, "record_kind": record_kind, "rail": rail,
+            "direction": direction, "amount_paise": int(amount),
             "account_vpa": vpa_by_acc.get(account, "—"), "reference": rrn or "—",
             "payer_name": payer(account, rrn, digest), "evidence_status": state,
             "reconciliation_state": reconciliation})
@@ -224,7 +227,9 @@ def merchant_ledger(request: Request, identity: Merchant) -> dict[str, Any]:
         st = settlements.get(row["id"], {})
         state = st.get("state") or row["status"]
         obs = observations.get(row["id"])
-        if obs and obs["account_id"] != row["account_id"]:
+        if obs and (obs["account_id"] != row["account_id"] or
+                    obs["order_reference"] != payment_reference(row["id"]) or
+                    obs["amount_minor"] != row["amount_minor"]):
             obs = None
         verified = state in ("VERIFIED", "SETTLED", "CONFIRMED", "FINANCIALLY_VERIFIED")
         reversed_ = state == "REVERSED"
@@ -232,7 +237,8 @@ def merchant_ledger(request: Request, identity: Merchant) -> dict[str, Any]:
             row["amount_minor"], state, obs["reference"] if obs else None,
             obs["message_digest"] if obs else None,
             "RECONCILED" if verified else "REVERSED" if reversed_ else "PENDING",
-            "DEBIT" if reversed_ else "CREDIT", "Bank email time" if obs else "Checkout created")
+            "DEBIT" if reversed_ else "CREDIT", "Bank email time" if obs else "Checkout created",
+            record_kind="CHECKOUT_ORDER", rail=row["mode"])
     evidence_by_match = {e["matched_daace_id"]: e for e in evidence if e["matched_daace_id"]}
     for row in instances:
         ev = evidence_by_match.get(row["id"])
@@ -241,11 +247,17 @@ def merchant_ledger(request: Request, identity: Merchant) -> dict[str, Any]:
             continue
         add(row["account_id"], row["id"], row["bank_credit_timestamp"] or row["created_at"],
             row["amount_paise"], row["state"], rrn, ev["evidence_digest"] if ev else None,
-            "OBSERVED" if rrn else "PENDING", timestamp_source="Recorded bank alert time" if rrn else "Checkout created")
+            "OBSERVED" if rrn else "PENDING", timestamp_source="Recorded bank alert time" if rrn else "Checkout created",
+            record_kind="DAACE_SESSION")
     for row in credits:
         if (row["account_id"], row["reference"]) not in seen:
             add(row["account_id"], row["reference"], row["sent_at"], row["amount_minor"],
                 "UNASSIGNED_BANK_CREDIT", row["reference"], row["message_digest"],
+                "UNMATCHED", timestamp_source="Bank email time")
+    for obs in observations.values():
+        if (obs["account_id"], obs["reference"]) not in seen:
+            add(obs["account_id"], obs["reference"], obs["sent_at"], obs["amount_minor"],
+                "UNASSIGNED_BANK_CREDIT", obs["reference"], obs["message_digest"],
                 "UNMATCHED", timestamp_source="Bank email time")
     for ev in evidence:
         if ev["rrn"] and (ev["account_id"], ev["rrn"]) not in seen:
