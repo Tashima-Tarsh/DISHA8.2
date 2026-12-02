@@ -14,13 +14,16 @@ from checkout.agentic_app import app
 from checkout.agentic_storage import (
     accounts,
     credit_events,
+    daace_bank_evidence,
     devices,
+    email_unassigned_credits,
     merchants,
     metadata,
     orders,
     settlement_states,
     upi_health,
 )
+from checkout.saas_intel_api import _build_upi_intel_payload
 
 
 def _b64u(data: bytes) -> str:
@@ -32,6 +35,34 @@ def _make_rs256_jwt(priv_key: rsa.RSAPrivateKey, kid: str, claims: dict) -> str:
     payload = _b64u(json.dumps(claims).encode())
     sig = priv_key.sign(f"{header}.{payload}".encode("ascii"), padding.PKCS1v15(), hashes.SHA256())
     return f"{header}.{payload}.{_b64u(sig)}"
+
+
+def test_observed_credit_totals_include_bank_email_once_and_preserve_tenant_scope():
+    engine = create_engine("sqlite://")
+    metadata.create_all(engine)
+    now_ts = int(time.time())
+    with engine.begin() as conn:
+        for i in (1, 2):
+            conn.execute(merchants.insert().values(id=f"m{i}", name=f"Merchant {i}", token_hash=digest(f"key{i}")))
+            conn.execute(accounts.insert().values(
+                id=f"account{i}", merchant_id=f"m{i}", vpa=f"merchant{i}@bank", bank="Bank", holder=f"Merchant {i}",
+                account_cipher="test", mobile_cipher="test", last4="1234", account_type="PERSONAL",
+            ))
+            conn.execute(email_unassigned_credits.insert().values(
+                reference=f"12345678901{i}", account_id=f"account{i}", config_version="config",
+                amount_minor=i * 100, message_digest=f"digest{i}", sent_at=now_ts, observed_at=now_ts,
+            ))
+        conn.execute(daace_bank_evidence.insert().values(
+            id="evidence1", event_id="event1", account_id="account1", amount_paise=100, rrn="123456789011",
+            bank_credit_timestamp=now_ts, observer_ingestion_timestamp=now_ts, evidence_digest="evidence-digest",
+            created_at=now_ts,
+        ))
+        merchant = _build_upi_intel_payload(conn, "m1")["summary"]
+        owner = _build_upi_intel_payload(conn, None)["summary"]
+    assert merchant["observed_credits_paise"] == 100
+    assert owner["observed_credits_paise"] == 300
+    assert merchant["verified_collections_paise"] == owner["verified_collections_paise"] == 0
+    engine.dispose()
 
 
 def test_p2p_aggregate_limit_and_upi_intelligence(tmp_path, monkeypatch):

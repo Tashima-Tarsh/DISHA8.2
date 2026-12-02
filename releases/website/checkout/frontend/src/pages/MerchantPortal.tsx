@@ -177,7 +177,7 @@ export const MerchantPortal: React.FC = () => {
     const known = new Set(rows.filter(entry => entry.checkout).map(entry => entry.order_id))
     for (const order of orderById.values()) {
       if (known.has(order.id)) continue
-      rows.push({ order_id: order.id, timestamp: order.created, direction: 'CREDIT', amount_paise: order.amount_minor, running_balance_paise: 0, account_vpa: '—', reference: '—', timestamp_source: 'Checkout created', record_kind: 'CHECKOUT_ORDER', rail: order.mode || null, evidence_status: order.settlement?.state || order.status, reconciliation_state: 'PENDING', checkout: true })
+      rows.push({ order_id: order.id, timestamp: order.created, direction: 'CREDIT', amount_paise: order.amount_minor, running_balance_paise: 0, account_vpa: '-', reference: '-', timestamp_source: 'Checkout created', record_kind: 'CHECKOUT_ORDER', rail: order.mode || null, evidence_status: order.settlement?.state || order.status, reconciliation_state: 'PENDING', checkout: true })
     }
     return rows.sort((a, b) => b.timestamp - a.timestamp)
   }, [ledgerQ.data, ordersQ.data])
@@ -371,14 +371,29 @@ export const MerchantPortal: React.FC = () => {
 
   const orderColumns = useMemo<ColumnDef<LedgerEntry & { checkout: boolean }>[]>(
     () => [
-      { accessorKey: 'order_id', header: 'Order / Record Reference', cell: ({ row }) => <span title={row.original.order_id} className="font-mono text-[11px]">{row.original.checkout ? row.original.order_id.slice(0, 16) + '…' : row.original.order_id}</span> },
-      { accessorKey: 'reference', header: 'RRN', cell: ({ row }) => <span className="font-mono text-[11px]">{row.original.reference || '—'}</span> },
-      { accessorKey: 'payer_name', header: 'Received From', cell: ({ row }) => <span className="text-[#525B58]">{row.original.payer_name || '—'}</span> },
+      { accessorKey: 'record_kind', header: 'Payment Type', cell: ({ row }) => row.original.record_kind === 'DAACE_SESSION' ? 'DAACE' : row.original.record_kind === 'BANK_CREDIT' ? 'Bank credit' : 'Checkout' },
+      { accessorKey: 'order_id', header: 'Order / Record Reference', cell: ({ row }) => <span title={row.original.order_id} className="font-mono text-[11px]">{row.original.checkout ? row.original.order_id.slice(0, 16) + '.' : row.original.order_id}</span> },
+      { accessorKey: 'reference', header: 'RRN', cell: ({ row }) => <span className="font-mono text-[11px]">{row.original.reference || '-'}</span> },
+      { accessorKey: 'payer_name', header: 'Received From', cell: ({ row }) => <span className="text-[#525B58]">{row.original.payer_name || '-'}</span> },
       { accessorKey: 'timestamp', header: 'Timestamp', cell: ({ row }) => <span className="text-[#525B58]">{formatDateTimeIN(row.original.timestamp)}<span className="block text-[10px]">{row.original.timestamp_source}</span></span> },
-      { accessorKey: 'rail', header: 'Rail', cell: ({ row }) => <span className="px-2 py-0.5 rounded bg-[#FAF8F4] border border-[#E5E0D5] text-[11px] font-semibold">{row.original.rail || '—'}</span> },
+      { accessorKey: 'rail', header: 'Rail', cell: ({ row }) => <span className="px-2 py-0.5 rounded bg-[#FAF8F4] border border-[#E5E0D5] text-[11px] font-semibold">{row.original.rail || '-'}</span> },
       { accessorKey: 'amount_paise', header: 'Amount', cell: ({ row }) => <span className="font-bold">{formatINR(row.original.amount_paise)}</span> },
-      { accessorKey: 'evidence_status', header: 'Verification Status', cell: ({ row }) => <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${row.original.reconciliation_state === 'RECONCILED' ? 'bg-[#ECFDF5] text-[#065F46] border border-[#065F46]/20' : 'bg-[#FEF3C7] text-[#B45309]'}`}>{row.original.evidence_status}</span> },
-      { id: 'checkout', header: 'Session', cell: ({ row }) => row.original.checkout ? <a href={`https://checkout.disha8-2.thenitishkr.in/checkout/${encodeURIComponent(row.original.order_id)}`} target="_blank" rel="noreferrer" className="text-[#065F46] font-semibold hover:underline">Open ↗</a> : <span>—</span> },
+      {
+        accessorKey: 'evidence_status', header: 'Payment status', cell: ({ row }) => {
+          const entry = row.original
+          const unmatched = entry.reconciliation_state === 'UNMATCHED'
+          const matchedEmail = entry.checkout && entry.timestamp_source === 'Bank email time'
+          return (
+            <div>
+              <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${entry.reconciliation_state === 'RECONCILED' ? 'bg-[#ECFDF5] text-[#065F46]' : 'bg-[#FEF3C7] text-[#B45309]'}`}>
+                {unmatched ? 'Payment received · Order not linked' : entry.evidence_status}
+              </span>
+              {matchedEmail && <span className="mt-1 block text-[10px] text-[#525B58]">Bank email matched to this order</span>}
+            </div>
+          )
+        },
+      },
+      { id: 'checkout', header: 'Session', cell: ({ row }) => row.original.checkout ? <a href={`https://checkout.disha8-2.thenitishkr.in/checkout/${encodeURIComponent(row.original.order_id)}`} target="_blank" rel="noreferrer" className="text-[#065F46] font-semibold hover:underline">Open ↗</a> : <span>-</span> },
     ], []
   )
 
@@ -392,7 +407,7 @@ export const MerchantPortal: React.FC = () => {
       {
         accessorKey: 'payer_name',
         header: 'Received From',
-        cell: ({ row }) => <span className="text-[#525B58]">{row.original.payer_name || '—'}</span>,
+        cell: ({ row }) => <span className="text-[#525B58]">{row.original.payer_name || '-'}</span>,
       },
       {
         accessorKey: 'timestamp',
@@ -442,7 +457,7 @@ export const MerchantPortal: React.FC = () => {
     return (
       <div className="disha-saas-root flex flex-col items-center justify-center min-h-screen bg-[#FAF8F4] text-[#1C2120] p-6">
         <div className="animate-spin w-8 h-8 border-4 border-[#065F46] border-t-transparent rounded-full mb-3" />
-        <div className="text-sm font-semibold text-[#065F46]">Loading DISHA 8.2 Merchant Workspace…</div>
+        <div className="text-sm font-semibold text-[#065F46]">Loading DISHA 8.2 Merchant Workspace.</div>
       </div>
     )
   }
@@ -497,7 +512,7 @@ export const MerchantPortal: React.FC = () => {
     },
     series: [
       {
-        name: 'Verified Collections (₹)',
+        name: 'Verified Collections (?)',
         type: 'bar' as const,
         data: ov?.daily_series?.length ? ov.daily_series.map((d) => d.amount_paise / 100) : [0],
         itemStyle: { color: '#065F46', borderRadius: [6, 6, 0, 0] },
@@ -626,7 +641,7 @@ export const MerchantPortal: React.FC = () => {
                     Verified Collections
                   </div>
                   <div className="disha-tabular text-2xl font-extrabold text-[#1C2120] mt-2">
-                    {ov ? formatINR(ov.total_collections_paise) : overviewQ.isError ? 'Unavailable' : '—'}
+                    {ov ? formatINR(ov.total_collections_paise) : overviewQ.isError ? 'Unavailable' : '-'}
                   </div>
                   <div className="text-xs text-[#065F46] mt-1">
                     {ov ? `${ov.verified_payments} verified payments` : 'Authoritative settlement total'}
@@ -774,7 +789,7 @@ export const MerchantPortal: React.FC = () => {
                 <div className="flex items-center justify-between">
                   <div>
                     <h3 className="disha-saas-heading text-base font-bold text-[#1C2120]">Email Observer</h3>
-                    <p className="text-xs text-[#525B58]">{observerQ.isError ? 'Connection status unavailable' : observerQ.data?.status === 'CONNECTED_MONITORING' ? 'Connected' : observerQ.data?.is_configured ? 'Action required' : observerQ.isLoading ? 'Loading…' : 'Not connected'}</p>
+                    <p className="text-xs text-[#525B58]">{observerQ.isError ? 'Connection status unavailable' : observerQ.data?.status === 'CONNECTED_MONITORING' ? 'Connected' : observerQ.data?.is_configured ? 'Action required' : observerQ.isLoading ? 'Loading.' : 'Not connected'}</p>
                     {observerQ.data?.receiving_vpa && <p className="text-xs text-[#525B58]">{observerQ.data.receiving_vpa}</p>}
                     {observerQ.data?.last_sync_timestamp && <p className="text-xs text-[#525B58]">Last sync: {formatDateTimeIN(observerQ.data.last_sync_timestamp)}</p>}
                   </div>
@@ -785,7 +800,7 @@ export const MerchantPortal: React.FC = () => {
                   <div>
                     <h3 className="disha-saas-heading text-base font-bold text-[#1C2120]">Transaction History</h3>
                     <p className="text-xs text-[#525B58]">
-                      Observation status is tracked separately from authoritative financial verification.
+                      View payments received and their checkout status.
                     </p>
                   </div>
                   <button
@@ -801,7 +816,7 @@ export const MerchantPortal: React.FC = () => {
                   data={paymentRows}
                   columns={orderColumns}
                   searchPlaceholder="Search order, RRN or payer..."
-                  emptyMessage={ledgerQ.isError ? 'Bank history unavailable.' : ledgerQ.isLoading ? 'Loading transaction history…' : 'No transactions recorded.'}
+                  emptyMessage={ledgerQ.isError ? 'Bank history unavailable.' : ledgerQ.isLoading ? 'Loading transaction history.' : 'No transactions recorded.'}
                 />
               </div>
             </div>
@@ -834,7 +849,7 @@ export const MerchantPortal: React.FC = () => {
                   data={ledgerQ.data?.entries || []}
                   columns={ledgerColumns}
                   searchPlaceholder="Search RRN, name or VPA..."
-                  emptyMessage={ledgerQ.isError ? 'Ledger service unavailable.' : ledgerQ.isLoading ? 'Loading ledger…' : 'No authoritative ledger entries recorded.'}
+                  emptyMessage={ledgerQ.isError ? 'Ledger service unavailable.' : ledgerQ.isLoading ? 'Loading ledger.' : 'No authoritative ledger entries recorded.'}
                 />
               </div>
             </div>
@@ -855,7 +870,7 @@ export const MerchantPortal: React.FC = () => {
                     <div className="disha-tabular text-lg font-bold mt-1">{formatINR(upiIntelQ.data.summary.observed_credits_paise)}</div>
                   </div>
                   <div className="disha-card p-4">
-                    <div className="text-[10px] font-semibold uppercase tracking-wider text-[#B45309]">Pending Verify</div>
+                    <div className="text-[10px] font-semibold uppercase tracking-wider text-[#B45309]">Awaiting Match</div>
                     <div className="disha-tabular text-lg font-bold text-[#B45309] mt-1">{formatINR(upiIntelQ.data.summary.pending_verification_paise)}</div>
                   </div>
                   <div className="disha-card-champagne p-4">
@@ -897,7 +912,7 @@ export const MerchantPortal: React.FC = () => {
                       {!upiIntelQ.data?.accounts.length ? (
                         <tr>
                           <td colSpan={7} className="py-6 text-center text-[#525B58]">
-                            {upiIntelQ.isError ? 'UPI intelligence unavailable.' : upiIntelQ.isLoading ? 'Loading accounts…' : 'No UPI accounts registered.'}
+                            {upiIntelQ.isError ? 'UPI intelligence unavailable.' : upiIntelQ.isLoading ? 'Loading accounts.' : 'No UPI accounts registered.'}
                           </td>
                         </tr>
                       ) : (
@@ -918,8 +933,8 @@ export const MerchantPortal: React.FC = () => {
                               </span>
                             </td>
                             <td className="py-3 pr-4">{a.daily_count} · {formatINR(a.daily_volume_paise)}</td>
-                            <td className="py-3 pr-4">{Math.round(a.success_rate * 100)}%</td>
-                            <td className="py-3 font-mono text-[11px]">{a.device_id ? `${a.device_id} (${a.worker_status})` : 'Unassigned'}</td>
+                            <td className="py-3 pr-4">{a.daily_count > 0 && typeof a.success_rate === 'number' ? `${Math.round(a.success_rate * 100)}%` : 'N/A'}</td>
+                            <td className="py-3 font-mono text-[11px]">{observerQ.data?.receiving_vpa === a.vpa ? (observerQ.data.status === 'CONNECTED_MONITORING' ? 'Email connected' : 'Check email connection') : a.device_id ? 'Phone assigned' : 'Not connected'}</td>
                           </tr>
                         ))
                       )}
@@ -932,7 +947,7 @@ export const MerchantPortal: React.FC = () => {
               <div className="disha-card p-6 space-y-3">
                 <h3 className="disha-saas-heading text-base font-bold text-[#1C2120]">Routing Audit Log</h3>
                 {(upiIntelQ.data?.rotation_log || []).length === 0 ? (
-                  <p className="text-xs text-[#525B58]">{upiIntelQ.isError ? 'Routing service unavailable.' : upiIntelQ.isLoading ? 'Loading routing decisions…' : 'No routing decisions recorded yet.'}</p>
+                  <p className="text-xs text-[#525B58]">{upiIntelQ.isError ? 'Routing service unavailable.' : upiIntelQ.isLoading ? 'Loading routing decisions.' : 'No routing decisions recorded yet.'}</p>
                 ) : (
                   <div className="overflow-x-auto">
                     <table className="w-full text-left text-xs disha-tabular">
@@ -1020,13 +1035,13 @@ export const MerchantPortal: React.FC = () => {
             </div>
           )}
 
-          {/* 5. ANDROID MOBILE WORKSPACE — authorized enrolled devices only */}
+          {/* 5. ANDROID MOBILE WORKSPACE - authorized enrolled devices only */}
           {tab === 'android' && (
             <div className="disha-card p-6 space-y-4">
               <h2 className="disha-saas-heading text-base font-bold text-[#1C2120]">Android Workspace</h2>
               <p className="text-xs text-[#525B58]">Actual enrolled devices and last reported heartbeat. Live screen access requires an authorized device connection.</p>
               {devicesQ.isError ? <p role="alert" className="text-xs text-[#B45309]">Device service unavailable.</p> :
-                devicesQ.isLoading ? <p className="text-xs">Loading devices…</p> :
+                devicesQ.isLoading ? <p className="text-xs">Loading devices.</p> :
                 !devicesQ.data?.length ? <p className="text-xs text-[#525B58]">No authorized devices enrolled.</p> :
                 devicesQ.data.map(d => (
                   <div key={d.device_id} className="p-4 rounded-xl bg-[#FAF8F4] border border-[#E5E0D5] flex items-center justify-between">
@@ -1040,14 +1055,14 @@ export const MerchantPortal: React.FC = () => {
             </div>
           )}
 
-          {/* 6. MERCHANT AGENT WORKSPACE — tenant-scoped live API data */}
+          {/* 6. MERCHANT AGENT WORKSPACE - tenant-scoped live API data */}
           {tab === 'agents' && (
             <div className="space-y-6">
               <div className="disha-card p-6 space-y-3">
                 <h2 className="disha-saas-heading text-base font-bold text-[#1C2120]">Agent Ecosystem Center</h2>
                 <p className="text-xs text-[#525B58]">Only runtime connections reported for your merchant account are displayed.</p>
                 {ecosystemQ.isError ? <p role="alert" className="text-xs text-[#B45309]">Adapter service unavailable.</p> :
-                  ecosystemQ.isLoading ? <p className="text-xs">Loading adapter connections…</p> :
+                  ecosystemQ.isLoading ? <p className="text-xs">Loading adapter connections.</p> :
                   !ecosystemQ.data?.adapters.length ? <p className="text-xs text-[#525B58]">No connected adapters assigned to your merchant account.</p> :
                   ecosystemQ.data.adapters.map(adapter => (
                     <div key={adapter.adapter_name} className="p-3 rounded-xl bg-[#FAF8F4] border border-[#E5E0D5] flex justify-between text-xs">
@@ -1059,7 +1074,7 @@ export const MerchantPortal: React.FC = () => {
               <div className="disha-card p-6 space-y-3">
                 <h3 className="text-xs font-bold uppercase tracking-wider">Assigned Runtime Agents</h3>
                 {runtimeAgentsQ.isError ? <p role="alert" className="text-xs text-[#B45309]">Runtime agent service unavailable.</p> :
-                  runtimeAgentsQ.isLoading ? <p className="text-xs">Loading agents…</p> :
+                  runtimeAgentsQ.isLoading ? <p className="text-xs">Loading agents.</p> :
                   !runtimeAgentsQ.data?.agents.length ? <p className="text-xs text-[#525B58]">No runtime agents assigned.</p> :
                   runtimeAgentsQ.data.agents.map(agent => (
                     <div key={agent.agent_id} className="p-3 rounded-xl bg-[#FAF8F4] border border-[#E5E0D5] text-xs flex justify-between">
@@ -1070,7 +1085,7 @@ export const MerchantPortal: React.FC = () => {
               <div className="disha-card p-6 space-y-3">
                 <h3 className="text-xs font-bold uppercase tracking-wider">Execution Jobs</h3>
                 {runtimeJobsQ.isError ? <p role="alert" className="text-xs text-[#B45309]">Execution service unavailable.</p> :
-                  runtimeJobsQ.isLoading ? <p className="text-xs">Loading jobs…</p> :
+                  runtimeJobsQ.isLoading ? <p className="text-xs">Loading jobs.</p> :
                   !runtimeJobsQ.data?.jobs.length ? <p className="text-xs text-[#525B58]">No execution jobs recorded.</p> :
                   runtimeJobsQ.data.jobs.map(job => (
                     <div key={job.job_id} className="p-3 rounded-xl bg-[#FAF8F4] border border-[#E5E0D5] text-xs flex justify-between">
@@ -1081,7 +1096,7 @@ export const MerchantPortal: React.FC = () => {
               <div className="disha-card p-5 space-y-3">
                 <h3 className="text-xs font-bold uppercase tracking-wider">Assigned Observation Sessions</h3>
                 {agentsQ.isError ? <p role="alert" className="text-xs text-[#B45309]">Observation service unavailable.</p> :
-                  agentsQ.isLoading ? <p className="text-xs">Loading sessions…</p> :
+                  agentsQ.isLoading ? <p className="text-xs">Loading sessions.</p> :
                   !agentsQ.data?.length ? <p className="text-xs text-[#525B58]">No active observation sessions assigned.</p> :
                   agentsQ.data.map(ag => (
                     <div key={ag.agent_id} className="p-3 rounded-xl bg-[#FAF8F4] border border-[#E5E0D5] text-xs flex justify-between">
