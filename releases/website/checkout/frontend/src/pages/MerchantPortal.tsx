@@ -19,21 +19,13 @@ import {
   ExternalLink,
   Copy,
   Check,
-  EyeOff,
-  Eye,
-  ShieldCheck,
-  PauseCircle,
-  PlayCircle,
   Upload,
-  CheckCircle2,
 } from 'lucide-react'
 
 import { apiRequest } from '../lib/api'
 import { formatINR, formatDateTimeIN, maskEmail } from '../lib/format'
 import { EChartCard } from '../components/saas/EChartCard'
 import { DataTable } from '../components/saas/DataTable'
-import { Android15PhoneViewport } from '../components/saas/Android15PhoneViewport'
-import { AgentEcosystemCenter, AgentEcosystemData } from '../components/saas/AgentEcosystemCenter'
 
 type MerchantTab = 'overview' | 'payments' | 'ledger' | 'upi' | 'android' | 'agents' | 'support'
 
@@ -128,8 +120,6 @@ export const MerchantPortal: React.FC = () => {
   const [accountType, setAccountType] = useState('MERCHANT')
 
   // Android Workspace state
-  const [redactScreen, setRedactScreen] = useState(false)
-  const [agentPaused, setAgentPaused] = useState(false)
 
   useEffect(() => {
     if (isLoaded && !isSignedIn) {
@@ -137,22 +127,22 @@ export const MerchantPortal: React.FC = () => {
     }
   }, [isLoaded, isSignedIn, navigate])
 
-  const enabled = isLoaded && isSignedIn
+  const enabled = isLoaded && isSignedIn && Boolean(user?.id)
 
   const overviewQ = useQuery({
-    queryKey: ['merchant-overview'],
+    queryKey: ['merchant-overview', user?.id],
     queryFn: () => apiRequest<OverviewData>('/merchant/overview', getToken),
     enabled,
   })
 
   const ordersQ = useQuery({
-    queryKey: ['merchant-orders'],
+    queryKey: ['merchant-orders', user?.id],
     queryFn: () => apiRequest<OrderRow[]>('/orders', getToken),
     enabled,
   })
 
   const ledgerQ = useQuery({
-    queryKey: ['merchant-ledger'],
+    queryKey: ['merchant-ledger', user?.id],
     queryFn: () =>
       apiRequest<{ opening_balance_paise: number; closing_balance_paise: number; entries: LedgerEntry[] }>(
         '/merchant/ledger',
@@ -162,31 +152,43 @@ export const MerchantPortal: React.FC = () => {
   })
 
   const accountsQ = useQuery({
-    queryKey: ['merchant-accounts'],
+    queryKey: ['merchant-accounts', user?.id],
     queryFn: () => apiRequest<UpiAccount[]>('/accounts', getToken),
     enabled,
   })
 
   const devicesQ = useQuery({
-    queryKey: ['merchant-devices'],
+    queryKey: ['merchant-devices', user?.id],
     queryFn: () => apiRequest<DeviceRow[]>('/android/devices', getToken),
     enabled,
   })
 
   const agentsQ = useQuery({
-    queryKey: ['merchant-agents'],
+    queryKey: ['merchant-agents', user?.id],
     queryFn: () => apiRequest<AgentRow[]>('/agents', getToken),
     enabled,
   })
 
   const ecosystemQ = useQuery({
-    queryKey: ['merchant-agent-ecosystem'],
-    queryFn: () => apiRequest<AgentEcosystemData>('/agent-ecosystem/registry', getToken).catch(() => null),
+    queryKey: ['merchant-agent-ecosystem', user?.id],
+    queryFn: () => apiRequest<{ adapters: { adapter_name: string; state: string }[] }>('/dacp/merchant/adapters', getToken),
+    enabled,
+  })
+
+  const runtimeAgentsQ = useQuery({
+    queryKey: ['merchant-runtime-agents', user?.id],
+    queryFn: () => apiRequest<{ agents: { agent_id: string; adapter_name: string; state?: string }[] }>('/dacp/merchant/agents', getToken),
+    enabled,
+  })
+
+  const runtimeJobsQ = useQuery({
+    queryKey: ['merchant-runtime-jobs', user?.id],
+    queryFn: () => apiRequest<{ jobs: { job_id: string; task_type: string; status: string }[] }>('/dacp/merchant/execution/jobs', getToken),
     enabled,
   })
 
   const upiIntelQ = useQuery({
-    queryKey: ['merchant-upi-intel'],
+    queryKey: ['merchant-upi-intel', user?.id],
     queryFn: () =>
       apiRequest<{
         summary: {
@@ -226,8 +228,8 @@ export const MerchantPortal: React.FC = () => {
   })
 
   useEffect(() => {
-    if (accountsQ.data?.length && !selectedAccountId) {
-      setSelectedAccountId(accountsQ.data[0].id)
+    if (!accountsQ.data?.some(account => account.id === selectedAccountId)) {
+      setSelectedAccountId(accountsQ.data?.[0]?.id || '')
     }
   }, [accountsQ.data, selectedAccountId])
 
@@ -1010,196 +1012,74 @@ export const MerchantPortal: React.FC = () => {
             </div>
           )}
 
-          {/* 5. ANDROID MOBILE WORKSPACE */}
+          {/* 5. ANDROID MOBILE WORKSPACE — authorized enrolled devices only */}
           {tab === 'android' && (
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
-              {/* Left Column: Interactive Android 15 Pixel 7 Viewport */}
-              <div className="lg:col-span-5 disha-card p-6 flex flex-col items-center">
-                <div className="w-full flex items-center justify-between mb-4">
-                  <div>
-                    <h2 className="disha-saas-heading text-base font-bold text-[#1C2120]">Cloud Virtual Mobile</h2>
-                    <p className="text-[11px] text-[#525B58]">
-                      Pixel 7 · Android 15 · Google Play & Services
-                    </p>
-                  </div>
-                  <span className="px-2.5 py-1 rounded-full text-[10px] font-bold bg-[#ECFDF5] text-[#065F46] border border-[#A7F3D0] flex items-center gap-1.5 shadow-sm">
-                    <span className="w-2 h-2 rounded-full bg-[#10B981] animate-pulse" />
-                    ONLINE (Cloud)
-                  </span>
-                </div>
-
-                <Android15PhoneViewport
-                  deviceId={devicesQ.data?.[0]?.device_id || 'AgenticMobile0001'}
-                  merchantId={userEmail || 'merchant-0001'}
-                  isOnline={true}
-                  redactScreen={redactScreen}
-                  onToggleRedact={() => setRedactScreen((v) => !v)}
-                />
-              </div>
-
-              {/* Right Column: Complete Telemetry, Play Store & Observer Stack */}
-              <div className="lg:col-span-7 space-y-6">
-                {/* Cloud Specification Card */}
-                <div className="disha-card p-6 space-y-4">
-                  <div className="flex items-center justify-between">
+            <div className="disha-card p-6 space-y-4">
+              <h2 className="disha-saas-heading text-base font-bold text-[#1C2120]">Android Workspace</h2>
+              <p className="text-xs text-[#525B58]">Actual enrolled devices and last reported heartbeat. Live screen access requires an authorized device connection.</p>
+              {devicesQ.isError ? <p role="alert" className="text-xs text-[#B45309]">Device service unavailable.</p> :
+                devicesQ.isLoading ? <p className="text-xs">Loading devices…</p> :
+                !devicesQ.data?.length ? <p className="text-xs text-[#525B58]">No authorized devices enrolled.</p> :
+                devicesQ.data.map(d => (
+                  <div key={d.device_id} className="p-4 rounded-xl bg-[#FAF8F4] border border-[#E5E0D5] flex items-center justify-between">
                     <div>
-                      <h3 className="disha-saas-heading text-base font-bold text-[#1C2120]">
-                        Android 15 Virtual Workspace Specs
-                      </h3>
-                      <p className="text-xs text-[#525B58]">
-                        Containerized via ReDroid (Linux kernel binder/ashmem) with ARM translation.
-                      </p>
+                      <div className="font-mono text-xs font-bold">{d.device_id}</div>
+                      <p className="text-xs text-[#525B58]">Agent: {d.agent_id || 'Not assigned'} · Last heartbeat: {d.last_heartbeat ? formatDateTimeIN(d.last_heartbeat) : 'Unavailable'} · App: {d.app_version || 'Unavailable'}</p>
                     </div>
-                    <span className="px-3 py-1 rounded-lg text-xs font-mono font-bold bg-[#FAF8F4] border border-[#E5E0D5] text-[#1C2120]">
-                      API Level 35 (Android 15)
-                    </span>
+                    <span className="text-xs font-semibold">{d.state}</span>
                   </div>
-
-                  {/* 2x3 Spec Grid */}
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
-                    <div className="p-3.5 rounded-xl bg-[#FAF8F4] border border-[#E5E0D5] space-y-1">
-                      <div className="text-[11px] font-bold text-[#525B58] uppercase tracking-wider">Device Profile</div>
-                      <div className="font-bold text-[#1C2120]">Google Pixel 7 (panther)</div>
-                      <div className="text-[11px] text-[#065F46] font-medium">ReDroid OCI Container Enclave</div>
-                    </div>
-
-                    <div className="p-3.5 rounded-xl bg-[#FAF8F4] border border-[#E5E0D5] space-y-1">
-                      <div className="text-[11px] font-bold text-[#525B58] uppercase tracking-wider">Play Store & Services</div>
-                      <div className="font-bold text-[#1C2120] flex items-center gap-1.5">
-                        <CheckCircle2 className="w-3.5 h-3.5 text-[#10B981]" />
-                        Google Play Protect Certified
-                      </div>
-                      <div className="text-[11px] text-[#525B58]">GApps Integrated (Play Services v24.45)</div>
-                    </div>
-
-                    <div className="p-3.5 rounded-xl bg-[#FAF8F4] border border-[#E5E0D5] space-y-1">
-                      <div className="text-[11px] font-bold text-[#525B58] uppercase tracking-wider">ARM Translation Layer</div>
-                      <div className="font-bold text-[#1C2120]">ChromeOS libndk_translation</div>
-                      <div className="text-[11px] text-[#525B58]">Native execution of arm64-v8a UPI apps</div>
-                    </div>
-
-                    <div className="p-3.5 rounded-xl bg-[#FAF8F4] border border-[#E5E0D5] space-y-1">
-                      <div className="text-[11px] font-bold text-[#525B58] uppercase tracking-wider">Observer Service</div>
-                      <div className="font-bold text-[#1C2120] flex items-center gap-1.5">
-                        <span className="w-2 h-2 rounded-full bg-[#10B981]" />
-                        WorkerService Active
-                      </div>
-                      <div className="text-[11px] text-[#525B58]">Package: com.agentic.pay v8.2.0</div>
-                    </div>
-
-                    <div className="p-3.5 rounded-xl bg-[#FAF8F4] border border-[#E5E0D5] space-y-1">
-                      <div className="text-[11px] font-bold text-[#525B58] uppercase tracking-wider">Simulated Hardware</div>
-                      <div className="font-bold text-[#1C2120]">8 GB LPDDR5 · 128 GB UFS 3.1</div>
-                      <div className="text-[11px] text-[#525B58]">Dual eSIM (Jio 5G / Airtel Authorized)</div>
-                    </div>
-
-                    <div className="p-3.5 rounded-xl bg-[#FAF8F4] border border-[#E5E0D5] space-y-1">
-                      <div className="text-[11px] font-bold text-[#525B58] uppercase tracking-wider">Observer Permissions</div>
-                      <div className="font-bold text-[#065F46] flex items-center gap-1.5">
-                        <ShieldCheck className="w-3.5 h-3.5" />
-                        Notification Listener Granted
-                      </div>
-                      <div className="text-[11px] text-[#525B58]">Zero-Custody: Read-only incoming alerts</div>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Active Payment Observer Package Hooks */}
-                <div className="disha-card p-6 space-y-3">
-                  <div className="flex items-center justify-between">
-                    <h3 className="disha-saas-heading text-base font-bold text-[#1C2120]">
-                      11 Monitored UPI Banking & PSP Applications
-                    </h3>
-                    <span className="text-[11px] text-[#065F46] font-semibold bg-[#ECFDF5] px-2.5 py-1 rounded-md">
-                      All Hooks Bound
-                    </span>
-                  </div>
-                  <p className="text-xs text-[#525B58]">
-                    The native Android Observer intercepts incoming credit SMS and push notifications from these apps and extracts UTR & amount.
-                  </p>
-
-                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 pt-2">
-                    {[
-                      { name: 'PhonePe', pkg: 'com.phonepe.app', type: 'PSP App' },
-                      { name: 'Google Pay', pkg: 'com.google.android.apps.nbu.paisa.user', type: 'PSP App' },
-                      { name: 'Paytm', pkg: 'net.one97.paytm', type: 'PSP App' },
-                      { name: 'BHIM NPCI', pkg: 'in.org.npci.upiapp', type: 'Official NPCI' },
-                      { name: 'Cred UPI', pkg: 'com.dreamplug.androidapp', type: 'PSP App' },
-                      { name: 'Amazon Pay', pkg: 'in.amazon.mShop.android.shopping', type: 'PSP App' },
-                      { name: 'HDFC Mobile', pkg: 'com.snapwork.hdfc', type: 'Bank App' },
-                      { name: 'ICICI iMobile', pkg: 'com.csam.icici.bank.imobile', type: 'Bank App' },
-                      { name: 'SBI Yono', pkg: 'com.sbi.lotusintouch', type: 'Bank App' },
-                      { name: 'Axis Mobile', pkg: 'com.axis.mobile', type: 'Bank App' },
-                      { name: 'Kotak 811', pkg: 'com.msf.kbank.mobile', type: 'Bank App' },
-                    ].map((app) => (
-                      <div key={app.name} className="p-3 rounded-xl bg-[#FAF8F4] border border-[#E5E0D5] flex items-center justify-between">
-                        <div>
-                          <div className="text-xs font-bold text-[#1C2120]">{app.name}</div>
-                          <div className="text-[10px] text-[#525B58]">{app.type}</div>
-                        </div>
-                        <CheckCircle2 className="w-4 h-4 text-[#10B981]" />
-                      </div>
-                    ))}
-                  </div>
-                </div>
-
-                {/* Cloud Infrastructure Info */}
-                <div className="p-4 rounded-xl bg-[#FAF8F4] border border-[#E5E0D5] flex items-center justify-between text-xs text-[#525B58]">
-                  <div>
-                    Owner Account: <strong>{maskEmail(userEmail)}</strong> · Cloud Host: <strong>AWS Sydney (ap-southeast-2)</strong>
-                  </div>
-                  <span className="text-[11px] font-mono font-bold text-[#065F46]">
-                    Latency: 12ms · 60 FPS
-                  </span>
-                </div>
-              </div>
+                ))}
             </div>
           )}
 
-          {/* 6. MERCHANT AGENT WORKSPACE */}
+          {/* 6. MERCHANT AGENT WORKSPACE — tenant-scoped live API data */}
           {tab === 'agents' && (
             <div className="space-y-6">
-              <AgentEcosystemCenter
-                ecosystemData={ecosystemQ.data}
-                onNavigateToAndroid={() => setTab('android')}
-              />
-
-              <div className="disha-card p-5 bg-white border border-[#E5E0D5] space-y-3">
-                <div className="flex items-center justify-between">
-                  <div>
-                    <h3 className="text-xs font-bold uppercase tracking-wider text-[#1C2120]">
-                      Assigned Session Monitor
-                    </h3>
-                    <p className="text-xs text-[#525B58]">
-                      Agents observe authorized notifications only; they never initiate payments or read credentials.
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setAgentPaused((p) => !p)}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-[#FAF8F4] border border-[#E5E0D5] hover:bg-[#F0EDE6]"
-                  >
-                    {agentPaused ? <PlayCircle className="w-4 h-4 text-[#065F46]" /> : <PauseCircle className="w-4 h-4 text-[#B45309]" />}
-                    {agentPaused ? 'Resume Observation' : 'Pause Observation'}
-                  </button>
-                </div>
-                {(agentsQ.data || []).length === 0 ? (
-                  <div className="p-4 rounded-xl bg-[#FAF8F4] border border-[#E5E0D5] text-xs text-[#525B58] flex items-center justify-between">
-                    <span>Active Session Status: Pre-provisioned in Cloud ReDroid (Observer listening on Google Pay & PhonePe hooks)</span>
-                    <span className="font-semibold text-[#065F46]">READY_IN_CLOUD</span>
-                  </div>
-                ) : (
-                  <div className="space-y-2">
-                    {(agentsQ.data || []).map((ag) => (
-                      <div key={ag.agent_id} className="p-3.5 rounded-xl bg-[#FAF8F4] border border-[#E5E0D5] flex justify-between text-xs">
-                        <div>
-                          <span className="font-mono font-bold">{ag.agent_id}</span> · {ag.vpa} ({ag.bank})
-                        </div>
-                        <span className="font-semibold text-[#065F46]">{agentPaused ? 'PAUSED_BY_MERCHANT' : ag.state}</span>
-                      </div>
-                    ))}
-                  </div>
-                )}
+              <div className="disha-card p-6 space-y-3">
+                <h2 className="disha-saas-heading text-base font-bold text-[#1C2120]">Agent Ecosystem Center</h2>
+                <p className="text-xs text-[#525B58]">Only runtime connections reported for your merchant account are displayed.</p>
+                {ecosystemQ.isError ? <p role="alert" className="text-xs text-[#B45309]">Adapter service unavailable.</p> :
+                  ecosystemQ.isLoading ? <p className="text-xs">Loading adapter connections…</p> :
+                  !ecosystemQ.data?.adapters.length ? <p className="text-xs text-[#525B58]">No connected adapters assigned to your merchant account.</p> :
+                  ecosystemQ.data.adapters.map(adapter => (
+                    <div key={adapter.adapter_name} className="p-3 rounded-xl bg-[#FAF8F4] border border-[#E5E0D5] flex justify-between text-xs">
+                      <span className="font-semibold">{adapter.adapter_name}</span>
+                      <span>{adapter.state}</span>
+                    </div>
+                  ))}
+              </div>
+              <div className="disha-card p-6 space-y-3">
+                <h3 className="text-xs font-bold uppercase tracking-wider">Assigned Runtime Agents</h3>
+                {runtimeAgentsQ.isError ? <p role="alert" className="text-xs text-[#B45309]">Runtime agent service unavailable.</p> :
+                  runtimeAgentsQ.isLoading ? <p className="text-xs">Loading agents…</p> :
+                  !runtimeAgentsQ.data?.agents.length ? <p className="text-xs text-[#525B58]">No runtime agents assigned.</p> :
+                  runtimeAgentsQ.data.agents.map(agent => (
+                    <div key={agent.agent_id} className="p-3 rounded-xl bg-[#FAF8F4] border border-[#E5E0D5] text-xs flex justify-between">
+                      <span>{agent.agent_id} · {agent.adapter_name}</span><span>{agent.state || 'Status unavailable'}</span>
+                    </div>
+                  ))}
+              </div>
+              <div className="disha-card p-6 space-y-3">
+                <h3 className="text-xs font-bold uppercase tracking-wider">Execution Jobs</h3>
+                {runtimeJobsQ.isError ? <p role="alert" className="text-xs text-[#B45309]">Execution service unavailable.</p> :
+                  runtimeJobsQ.isLoading ? <p className="text-xs">Loading jobs…</p> :
+                  !runtimeJobsQ.data?.jobs.length ? <p className="text-xs text-[#525B58]">No execution jobs recorded.</p> :
+                  runtimeJobsQ.data.jobs.map(job => (
+                    <div key={job.job_id} className="p-3 rounded-xl bg-[#FAF8F4] border border-[#E5E0D5] text-xs flex justify-between">
+                      <span>{job.task_type} · {job.job_id}</span><span>{job.status}</span>
+                    </div>
+                  ))}
+              </div>
+              <div className="disha-card p-5 space-y-3">
+                <h3 className="text-xs font-bold uppercase tracking-wider">Assigned Observation Sessions</h3>
+                {agentsQ.isError ? <p role="alert" className="text-xs text-[#B45309]">Observation service unavailable.</p> :
+                  agentsQ.isLoading ? <p className="text-xs">Loading sessions…</p> :
+                  !agentsQ.data?.length ? <p className="text-xs text-[#525B58]">No active observation sessions assigned.</p> :
+                  agentsQ.data.map(ag => (
+                    <div key={ag.agent_id} className="p-3 rounded-xl bg-[#FAF8F4] border border-[#E5E0D5] text-xs flex justify-between">
+                      <span>{ag.agent_id} · {ag.vpa} ({ag.bank})</span><span>{ag.state}</span>
+                    </div>
+                  ))}
               </div>
             </div>
           )}
