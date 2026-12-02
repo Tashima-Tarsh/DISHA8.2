@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react'
+import { useAuth } from '@clerk/react'
 import {
   ShieldCheck,
   Smartphone,
@@ -6,111 +7,97 @@ import {
   Wifi,
   Battery,
   Settings,
-  Bell,
   CheckCircle2,
   AlertCircle,
-  ExternalLink,
   ChevronLeft,
   Circle,
   Square,
   Play,
   RotateCw,
-  Sparkles,
   Send,
   Video,
-  Eye,
-  Layers,
+  ExternalLink,
 } from 'lucide-react'
-import { API_ORIGIN } from '../../lib/api'
+import { apiRequest, ApiError, API_ORIGIN } from '../../lib/api'
 
 export interface Android15PhoneViewportProps {
   deviceId?: string
   merchantId?: string
-  isOnline?: boolean
+  connectionState?: 'Ready' | 'Starting' | 'Online' | 'Offline' | 'Connecting' | 'Restarting' | 'Action Required' | 'Not Assigned'
   redactScreen?: boolean
   onToggleRedact?: () => void
 }
 
-type AppScreen = 'home' | 'playstore' | 'observer' | 'settings' | 'phonepe'
-type ViewportMode = 'live_stream' | 'simulator'
+type ViewportMode = 'live_stream' | 'offline'
 
 export const Android15PhoneViewport: React.FC<Android15PhoneViewportProps> = ({
   deviceId = 'AgenticMobile0001',
   merchantId = 'merchant-0001',
-  isOnline = true,
+  connectionState = 'Not Assigned',
   redactScreen = false,
   onToggleRedact,
 }) => {
+  const { getToken, isSignedIn } = useAuth()
   const [mode, setMode] = useState<ViewportMode>('live_stream')
-  const [currentScreen, setCurrentScreen] = useState<AppScreen>('observer')
-  const [currentTime, setCurrentTime] = useState('10:42')
-  const [showNotification, setShowNotification] = useState(false)
-  const [recentNotification, setRecentNotification] = useState({
-    title: 'PhonePe Business',
-    body: 'Received ₹5,000.00 from Customer via UPI',
-    utr: '432190881234',
-    time: 'Just now',
-  })
-
-  // Live stream & interactive device state
-  const [streamUrl, setStreamUrl] = useState<string>('')
-  const [isAdbConnected, setIsAdbConnected] = useState<boolean>(true)
   const [screenTimestamp, setScreenTimestamp] = useState<number>(Date.now())
   const [inputText, setInputText] = useState<string>('')
-  const [activeApp, setActiveApp] = useState<string>('com.agentic.pay')
   const [actionFeedback, setActionFeedback] = useState<string | null>(null)
+  const [deviceStatus, setDeviceStatus] = useState<string>('Not Assigned')
+  const [deviceConnected, setDeviceConnected] = useState<boolean>(false)
   const screenRef = useRef<HTMLDivElement>(null)
 
-  // Clock tick
+  // Clock
   useEffect(() => {
     const update = () => {
       const d = new Date()
-      setCurrentTime(d.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: false }))
     }
     update()
     const timer = setInterval(update, 10000)
     return () => clearInterval(timer)
   }, [])
 
-  // Poll stream status & refresh live frame when in live_stream mode
+  // Poll device status
   useEffect(() => {
     let isMounted = true
-    const checkStatus = async () => {
+    const pollStatus = async () => {
+      if (!deviceId || !isSignedIn) return
       try {
-        const res = await fetch(`${API_ORIGIN}/api/android/stream-status`)
-        if (res.ok) {
-          const data = await res.json()
-          if (isMounted) {
-            setStreamUrl(data.stream_url || '')
-            setIsAdbConnected(Boolean(data.connected))
+        const status = await apiRequest<{ device_id: string; state: string; connected: boolean; last_heartbeat?: number }>(
+          `/android/device/${encodeURIComponent(deviceId)}/status`,
+          getToken,
+        )
+        if (isMounted) {
+          setDeviceStatus(status.state)
+          setDeviceConnected(status.connected)
+          if (status.state === 'Online' && mode === 'offline') {
+            setMode('live_stream')
+          }
+          if (status.state !== 'Online' && mode === 'live_stream') {
+            setMode('offline')
           }
         }
-      } catch (e) {
-        // Fallback
+      } catch {
+        if (isMounted) {
+          setDeviceConnected(false)
+          setMode('offline')
+        }
       }
     }
-    checkStatus()
-
-    const screenTimer = setInterval(() => {
-      if (mode === 'live_stream') {
-        setScreenTimestamp(Date.now())
-      }
-    }, 2000)
-
+    pollStatus()
+    const timer = setInterval(pollStatus, 5000)
     return () => {
       isMounted = false
-      clearInterval(screenTimer)
+      clearInterval(timer)
     }
-  }, [mode])
+  }, [deviceId, isSignedIn, getToken, mode])
 
   const showFeedback = (msg: string) => {
     setActionFeedback(msg)
     setTimeout(() => setActionFeedback(null), 3000)
   }
 
-  // Handle interactive touch click on screen
   const handleScreenClick = async (e: React.MouseEvent<HTMLDivElement>) => {
-    if (mode !== 'live_stream' || !screenRef.current) return
+    if (mode !== 'live_stream' || !screenRef.current || !deviceId) return
     const rect = screenRef.current.getBoundingClientRect()
     const clickX = e.clientX - rect.left
     const clickY = e.clientY - rect.top
@@ -119,9 +106,8 @@ export const Android15PhoneViewport: React.FC<Android15PhoneViewportProps> = ({
 
     try {
       showFeedback(`Tapped (${androidX}, ${androidY})`)
-      await fetch(`${API_ORIGIN}/api/android/tap`, {
+      await apiRequest(`/android/device/${encodeURIComponent(deviceId)}/tap`, getToken, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ x: androidX, y: androidY }),
       })
       setTimeout(() => setScreenTimestamp(Date.now()), 300)
@@ -130,13 +116,12 @@ export const Android15PhoneViewport: React.FC<Android15PhoneViewportProps> = ({
     }
   }
 
-  // Send Android hardware navigation key (4=BACK, 3=HOME, 187=RECENTS)
   const handleKeyevent = async (keycode: number, label: string) => {
+    if (!deviceId) return
     showFeedback(`Key: ${label}`)
     try {
-      await fetch(`${API_ORIGIN}/api/android/key`, {
+      await apiRequest(`/android/device/${encodeURIComponent(deviceId)}/key`, getToken, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ keycode }),
       })
       setTimeout(() => setScreenTimestamp(Date.now()), 400)
@@ -145,17 +130,15 @@ export const Android15PhoneViewport: React.FC<Android15PhoneViewportProps> = ({
     }
   }
 
-  // Send text to active Android input
   const handleSendText = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!inputText.trim()) return
+    if (!inputText.trim() || !deviceId) return
     const textToSend = inputText
     setInputText('')
     showFeedback(`Typed: "${textToSend}"`)
     try {
-      await fetch(`${API_ORIGIN}/api/android/text`, {
+      await apiRequest(`/android/device/${encodeURIComponent(deviceId)}/text`, getToken, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ text: textToSend }),
       })
       setTimeout(() => setScreenTimestamp(Date.now()), 400)
@@ -164,14 +147,12 @@ export const Android15PhoneViewport: React.FC<Android15PhoneViewportProps> = ({
     }
   }
 
-  // Launch App on real Android device
   const handleLaunchApp = async (pkg: string, name: string) => {
-    setActiveApp(pkg)
+    if (!deviceId) return
     showFeedback(`Launching ${name}…`)
     try {
-      await fetch(`${API_ORIGIN}/api/android/launch-app`, {
+      await apiRequest(`/android/device/${encodeURIComponent(deviceId)}/launch-app`, getToken, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ package: pkg }),
       })
       setTimeout(() => setScreenTimestamp(Date.now()), 600)
@@ -180,127 +161,108 @@ export const Android15PhoneViewport: React.FC<Android15PhoneViewportProps> = ({
     }
   }
 
-  const triggerTestPayment = () => {
-    setShowNotification(true)
-    setTimeout(() => setShowNotification(false), 8000)
+  const getStatusVariant = (state: string) => {
+    switch (state) {
+      case 'Online': return 'bg-[#ECFDF5] text-[#065F46] border border-[#065F46]/20'
+      case 'Starting': return 'bg-[#FEF3C7] text-[#B45309] border border-[#B45309]/20'
+      case 'Restarting': return 'bg-[#FEF3C7] text-[#B45309] border border-[#B45309]/20'
+      case 'Offline': return 'bg-[#FEF3C7] text-[#B45309] border border-[#B45309]/20'
+      case 'Action Required': return 'bg-[#FEF2F2] text-[#BE123C] border border-[#BE123C]/20'
+      case 'Not Assigned': return 'bg-[#FAF8F4] text-[#525B58] border border-[#E5E0D5]'
+      default: return 'bg-[#FAF8F4] text-[#525B58] border border-[#E5E0D5]'
+    }
+  }
+
+  const getStatusDot = (state: string) => {
+    switch (state) {
+      case 'Online': return 'bg-[#10B981] animate-pulse'
+      case 'Offline': return 'bg-[#F59E0B]'
+      case 'Action Required': return 'bg-[#BE123C]'
+      default: return 'bg-[#94A3B8]'
+    }
   }
 
   return (
     <div className="flex flex-col items-center w-full max-w-sm">
-      {/* Mode Switcher: Live Video Stream vs Simulator */}
+      {/* Connection Status Bar */}
       <div className="mb-3 flex items-center gap-1.5 p-1 rounded-2xl bg-[#FAF8F4] border border-[#E5E0D5] shadow-xs">
-        <button
-          type="button"
-          onClick={() => setMode('live_stream')}
-          className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-all ${
-            mode === 'live_stream'
-              ? 'bg-[#065F46] text-white shadow-xs'
-              : 'text-[#525B58] hover:text-[#1C2120] hover:bg-white'
-          }`}
-        >
-          <Video className="w-3.5 h-3.5 text-[#10B981] animate-pulse" />
-          Live Cloud Stream
-        </button>
-        <button
-          type="button"
-          onClick={() => setMode('simulator')}
-          className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-all ${
-            mode === 'simulator'
-              ? 'bg-[#1C2120] text-white shadow-xs'
-              : 'text-[#525B58] hover:text-[#1C2120] hover:bg-white'
-          }`}
-        >
-          <Layers className="w-3.5 h-3.5 text-[#E5E0D5]" />
-          Observer Mock
-        </button>
+        <span className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-bold ${getStatusVariant(deviceStatus)}`}>
+          <span className={`w-2 h-2 rounded-full ${getStatusDot(deviceStatus)}`} />
+          {deviceStatus}
+        </span>
       </div>
 
       {/* App Shortcuts Bar */}
       <div className="mb-3 flex flex-wrap items-center justify-center gap-1 p-1 rounded-2xl bg-[#FAF8F4] border border-[#E5E0D5] shadow-xs text-[11px]">
         <button
           type="button"
-          onClick={() => {
-            if (mode === 'live_stream') handleLaunchApp('com.agentic.pay', 'G Shop Observer')
-            else setCurrentScreen('observer')
-          }}
-          className="px-2 py-1 rounded-xl font-semibold bg-[#065F46] text-white shadow-xs"
-        >
-          🛡️ G Shop
-        </button>
-        <button
-          type="button"
-          onClick={() => {
-            if (mode === 'live_stream') handleLaunchApp('com.phonepe.app', 'PhonePe')
-            else setCurrentScreen('phonepe')
-          }}
-          className="px-2 py-1 rounded-xl font-semibold text-[#525B58] hover:bg-white hover:text-[#1C2120]"
-        >
-          ⚡ PhonePe
-        </button>
-        <button
-          type="button"
-          onClick={() => {
-            if (mode === 'live_stream') handleLaunchApp('com.google.android.apps.nbu.paisa.user', 'Google Pay')
-            else setCurrentScreen('home')
-          }}
-          className="px-2 py-1 rounded-xl font-semibold text-[#525B58] hover:bg-white hover:text-[#1C2120]"
-        >
-          🌐 GPay
-        </button>
-        <button
-          type="button"
-          onClick={() => {
-            if (mode === 'live_stream') handleLaunchApp('net.one97.paytm', 'Paytm')
-            else setCurrentScreen('home')
-          }}
-          className="px-2 py-1 rounded-xl font-semibold text-[#525B58] hover:bg-white hover:text-[#1C2120]"
-        >
-          💳 Paytm
-        </button>
-        <button
-          type="button"
-          onClick={() => {
-            if (mode === 'live_stream') handleLaunchApp('com.android.vending', 'Play Store')
-            else setCurrentScreen('playstore')
-          }}
-          className="px-2 py-1 rounded-xl font-semibold text-[#525B58] hover:bg-white hover:text-[#1C2120]"
+          onClick={() => handleLaunchApp('com.android.vending', 'Play Store')}
+          disabled={mode !== 'live_stream'}
+          className={`px-2 py-1 rounded-xl font-semibold transition-all ${
+            mode === 'live_stream'
+              ? 'bg-[#065F46] text-white shadow-xs'
+              : 'text-[#94A3B8] bg-[#F3EFE6]'
+          }`}
         >
           🛍️ Play Store
         </button>
         <button
           type="button"
-          onClick={() => {
-            if (mode === 'live_stream') handleLaunchApp('com.android.settings', 'Settings')
-            else setCurrentScreen('settings')
-          }}
-          className="px-2 py-1 rounded-xl font-semibold text-[#525B58] hover:bg-white hover:text-[#1C2120]"
+          onClick={() => handleLaunchApp('com.android.settings', 'Settings')}
+          disabled={mode !== 'live_stream'}
+          className={`px-2 py-1 rounded-xl font-semibold transition-all ${
+            mode === 'live_stream'
+              ? 'bg-[#065F46] text-white shadow-xs'
+              : 'text-[#94A3B8] bg-[#F3EFE6]'
+          }`}
         >
           ⚙️ Settings
         </button>
+        <button
+          type="button"
+          onClick={() => handleLaunchApp('com.android.chrome', 'Chrome')}
+          disabled={mode !== 'live_stream'}
+          className={`px-2 py-1 rounded-xl font-semibold transition-all ${
+            mode === 'live_stream'
+              ? 'bg-[#065F46] text-white shadow-xs'
+              : 'text-[#94A3B8] bg-[#F3EFE6]'
+          }`}
+        >
+          🌐 Chrome
+        </button>
+        <button
+          type="button"
+          onClick={() => handleLaunchApp('com.google.android.gm', 'Gmail')}
+          disabled={mode !== 'live_stream'}
+          className={`px-2 py-1 rounded-xl font-semibold transition-all ${
+            mode === 'live_stream'
+              ? 'bg-[#065F46] text-white shadow-xs'
+              : 'text-[#94A3B8] bg-[#F3EFE6]'
+          }`}
+        >
+          📧 Gmail
+        </button>
       </div>
 
-      {/* Outer Phone Shell (Pixel 7 Obsidian styling) */}
+      {/* Outer Phone Shell */}
       <div className="relative w-[300px] h-[610px] rounded-[48px] p-3.5 bg-gradient-to-b from-[#2A2E2D] via-[#1C201F] to-[#121514] border-[5px] border-[#2E3332] shadow-2xl overflow-hidden select-none">
-        {/* Subtle bezel reflection */}
         <div className="absolute inset-0 rounded-[42px] pointer-events-none border border-white/10" />
 
-        {/* Volume & Power Button Knobs on left/right edges */}
         <div className="absolute -left-1.5 top-28 w-1 h-10 bg-[#3A3F3E] rounded-l-sm" />
         <div className="absolute -left-1.5 top-42 w-1 h-14 bg-[#3A3F3E] rounded-l-sm" />
         <div className="absolute -right-1.5 top-32 w-1 h-12 bg-[#3A3F3E] rounded-r-sm" />
 
-        {/* Inner Phone Screen Canvas */}
         <div className="relative w-full h-full rounded-[38px] bg-[#0E1211] overflow-hidden flex flex-col justify-between border border-black/40">
-          {/* Top Speaker & Punch-hole Camera */}
           <div className="absolute top-2 left-0 right-0 flex items-center justify-center z-40 pointer-events-none">
             <div className="w-3.5 h-3.5 rounded-full bg-black border border-white/15 flex items-center justify-center">
               <div className="w-1.5 h-1.5 rounded-full bg-[#182322]" />
             </div>
           </div>
 
-          {/* Android 15 Status Bar */}
           <div className="relative w-full h-7 px-5 pt-1.5 flex items-center justify-between text-white text-[10px] font-medium tracking-tight z-30 bg-black/40 backdrop-blur-sm">
-            <div className="font-semibold text-[11px]">{currentTime}</div>
+            <div className="font-semibold text-[11px]">
+              {new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: false })}
+            </div>
             <div className="flex items-center gap-1.5 opacity-90 text-[10px]">
               <span className="text-[9px] font-bold tracking-tighter">5G</span>
               <Wifi className="w-3 h-3" />
@@ -311,129 +273,125 @@ export const Android15PhoneViewport: React.FC<Android15PhoneViewportProps> = ({
             </div>
           </div>
 
-          {/* Live Action Toast Banner */}
           {actionFeedback && (
             <div className="absolute top-8 left-3 right-3 z-50 p-2 rounded-xl bg-[#065F46]/95 border border-[#10B981] text-white text-[10px] font-bold text-center shadow-lg animate-bounce">
               {actionFeedback}
             </div>
           )}
 
-          {/* Screen Content Viewport */}
           <div
             ref={screenRef}
             onClick={handleScreenClick}
             className="relative flex-1 w-full overflow-hidden flex flex-col cursor-pointer"
           >
-            {mode === 'live_stream' ? (
-              /* REAL LIVE VIDEO / ADB SCREEN STREAM */
+            {mode === 'live_stream' && deviceConnected ? (
               <div className="relative flex-1 w-full h-full bg-black flex flex-col items-center justify-center overflow-hidden">
                 <img
                   key={screenTimestamp}
-                  src={`${API_ORIGIN}/api/android/live-screen?t=${screenTimestamp}`}
-                  alt="Live Cloud Android Screen"
+                  src={`${API_ORIGIN}/api/android/device/${encodeURIComponent(deviceId || '')}/live-screen?t=${screenTimestamp}`}
+                  alt="Live Android Screen"
                   className="w-full h-full object-contain pointer-events-auto"
                   onError={(e) => {
-                    // Fallback to active app view when no screenshot frame
                     ;(e.target as HTMLElement).style.display = 'none'
                   }}
                   onLoad={(e) => {
                     ;(e.target as HTMLElement).style.display = 'block'
                   }}
                 />
-
-                {/* Live Stream Overlay Details */}
                 <div className="absolute bottom-2 left-2 right-2 p-2 rounded-xl bg-black/80 backdrop-blur-md border border-white/10 text-white text-[9px] pointer-events-none flex items-center justify-between">
                   <div className="flex items-center gap-1.5">
                     <span className="w-2 h-2 rounded-full bg-[#10B981] animate-ping" />
-                    <span className="font-bold text-[#A7F3D0]">LIVE ADB STREAM</span>
+                    <span className="font-bold text-[#A7F3D0]">LIVE SCREEN</span>
                   </div>
-                  <span className="text-[#A2ABA7] font-mono">1080×2400 · 60Hz</span>
+                  <span className="text-[#A2ABA7] font-mono">1080×2400</span>
                 </div>
               </div>
             ) : (
-              /* SIMULATOR MOCK MODE */
-              currentScreen === 'observer' ? (
-                <div className="flex-1 flex flex-col justify-between p-3.5 bg-gradient-to-b from-[#0E1513] via-[#09100E] to-[#040807] text-white">
-                  <div className="flex items-center justify-between pb-2 border-b border-white/10">
-                    <div className="flex items-center gap-1.5">
-                      <ShieldCheck className="w-4 h-4 text-[#10B981]" />
-                      <span className="font-bold text-xs text-white">G Shop Payment Observer</span>
-                    </div>
-                    <span className="px-1.5 py-0.5 rounded text-[8px] font-bold bg-[#10B981]/20 text-[#10B981]">
-                      ONLINE
+              <div className="flex-1 flex flex-col justify-between p-3.5 bg-gradient-to-b from-[#0E1513] via-[#09100E] to-[#040807] text-white">
+                <div className="flex items-center justify-between pb-2 border-b border-white/10">
+                  <div className="flex items-center gap-1.5">
+                    <ShieldCheck className="w-4 h-4 text-[#10B981]" />
+                    <span className="font-bold text-xs text-white">Android Phone</span>
+                  </div>
+                  <span className={`px-1.5 py-0.5 rounded text-[8px] font-bold ${getStatusDot(deviceStatus)}`}>
+                    {deviceStatus === 'Online' ? 'LIVE' : 'OFFLINE'}
+                  </span>
+                </div>
+                <div className="p-3 rounded-2xl bg-white/5 border border-white/10 space-y-2 text-[10px]">
+                  <div className="flex justify-between">
+                    <span className="text-[#A2ABA7]">Device:</span>
+                    <span className="font-mono text-white font-bold">{deviceId}</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-[#A2ABA7]">State:</span>
+                    <span className="text-[#A7F3D0] font-bold">{deviceStatus}</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-[#A2ABA7]">Connection:</span>
+                    <span className={deviceConnected ? 'text-[#10B981] font-bold' : 'text-[#F59E0B] font-bold'}>
+                      {deviceConnected ? 'Connected' : 'Disconnected'}
                     </span>
                   </div>
-                  <div className="p-3 rounded-2xl bg-white/5 border border-white/10 space-y-2 text-[10px]">
-                    <div className="flex justify-between">
-                      <span className="text-[#A2ABA7]">Target Device:</span>
-                      <span className="font-mono text-white font-bold">{deviceId}</span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span className="text-[#A2ABA7]">Android Version:</span>
-                      <span className="text-[#A7F3D0] font-bold">Android 15 (API 35)</span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span className="text-[#A2ABA7]">Notification Listener:</span>
-                      <span className="text-[#10B981] font-bold">ACTIVE & GRANTED</span>
-                    </div>
-                  </div>
-                  <div className="space-y-1.5">
-                    <div className="text-[10px] font-bold text-[#A2ABA7] uppercase tracking-wider">
-                      Monitored UPI Apps (11 Hooks)
-                    </div>
-                    <div className="grid grid-cols-2 gap-1 text-[9px]">
-                      {['PhonePe', 'Google Pay', 'Paytm', 'BHIM NPCI', 'Cred UPI', 'Amazon Pay'].map((app) => (
-                        <div key={app} className="p-1.5 rounded-lg bg-white/5 border border-white/5 flex items-center gap-1 text-white">
-                          <CheckCircle2 className="w-3 h-3 text-[#10B981]" />
-                          <span>{app}</span>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={triggerTestPayment}
-                    className="w-full py-2 rounded-xl bg-[#065F46] hover:bg-[#08785C] text-white text-[11px] font-bold shadow-md flex items-center justify-center gap-1.5 transition-all"
-                  >
-                    <Sparkles className="w-3.5 h-3.5 text-[#A7F3D0]" />
-                    Simulate Incoming UPI Payment (₹5,000)
-                  </button>
                 </div>
-              ) : (
-                <div className="flex-1 flex flex-col justify-between p-3.5 bg-gradient-to-b from-[#1C2C27] via-[#101A18] to-[#0B100F] text-white">
-                  <div className="text-center py-6 space-y-2">
-                    <Smartphone className="w-10 h-10 text-[#A7F3D0] mx-auto opacity-70" />
-                    <div className="text-xs font-bold">{currentScreen.toUpperCase()} SCREEN</div>
-                    <p className="text-[10px] text-[#A2ABA7]">Interactive view ready in Live Cloud Stream mode.</p>
-                  </div>
+                <div className="space-y-1.5">
+                  {deviceStatus === 'Not Assigned' && (
+                    <div className="text-center py-6">
+                      <Smartphone className="w-10 h-10 text-[#A7F3D0] mx-auto opacity-70" />
+                      <div className="text-xs font-bold text-[#A7F3D0]">No Phone Assigned</div>
+                      <p className="text-[10px] text-[#A2ABA7] mt-1">Request a device from Super Admin to get started.</p>
+                    </div>
+                  )}
+                  {deviceStatus === 'Offline' && (
+                    <div className="text-center py-6">
+                      <Smartphone className="w-10 h-10 text-[#F59E0B] mx-auto opacity-70" />
+                      <div className="text-xs font-bold text-[#F59E0B]">Phone Offline</div>
+                      <p className="text-[10px] text-[#A2ABA7] mt-1">Start the phone from the workspace to begin.</p>
+                    </div>
+                  )}
+                  {deviceStatus === 'Starting' || deviceStatus === 'Restarting' && (
+                    <div className="text-center py-6">
+                      <Smartphone className="w-10 h-10 text-[#B45309] mx-auto opacity-70 animate-pulse" />
+                      <div className="text-xs font-bold text-[#B45309]">{deviceStatus}</div>
+                      <p className="text-[10px] text-[#A2ABA7] mt-1">Please wait while the phone boots.</p>
+                    </div>
+                  )}
+                  {!deviceConnected && deviceStatus !== 'Not Assigned' && deviceStatus !== 'Offline' && deviceStatus !== 'Starting' && deviceStatus !== 'Restarting' && (
+                    <div className="text-center py-6">
+                      <Smartphone className="w-10 h-10 text-[#94A3B8] mx-auto opacity-70" />
+                      <div className="text-xs font-bold text-[#94A3B8]">Screen Unavailable</div>
+                      <p className="text-[10px] text-[#A2ABA7] mt-1">Unable to connect to the device screen.</p>
+                    </div>
+                  )}
                 </div>
-              )
+              </div>
             )}
           </div>
 
-          {/* Android 15 Three-Button Navigation Bar (Real ADB Key Events) */}
           <div className="relative w-full h-8 px-8 bg-black/80 backdrop-blur-md border-t border-white/5 flex items-center justify-around z-30">
             <button
               type="button"
               title="Back (KeyCode 4)"
+              disabled={mode !== 'live_stream'}
               onClick={() => handleKeyevent(4, 'BACK')}
-              className="text-white/70 hover:text-white transition-colors p-1"
+              className={`text-white/70 hover:text-white transition-colors p-1 ${mode !== 'live_stream' ? 'opacity-50 cursor-not-allowed' : ''}`}
             >
               <ChevronLeft className="w-4 h-4 font-bold" />
             </button>
             <button
               type="button"
               title="Home (KeyCode 3)"
+              disabled={mode !== 'live_stream'}
               onClick={() => handleKeyevent(3, 'HOME')}
-              className="p-1 text-white/70 hover:text-white transition-colors"
+              className={`p-1 text-white/70 hover:text-white transition-colors ${mode !== 'live_stream' ? 'opacity-50 cursor-not-allowed' : ''}`}
             >
               <Circle className="w-3.5 h-3.5 fill-current" />
             </button>
             <button
               type="button"
               title="Recent Apps (KeyCode 187)"
+              disabled={mode !== 'live_stream'}
               onClick={() => handleKeyevent(187, 'RECENTS')}
-              className="p-1 text-white/70 hover:text-white transition-colors"
+              className={`p-1 text-white/70 hover:text-white transition-colors ${mode !== 'live_stream' ? 'opacity-50 cursor-not-allowed' : ''}`}
             >
               <Square className="w-3.5 h-3.5" />
             </button>
@@ -441,8 +399,8 @@ export const Android15PhoneViewport: React.FC<Android15PhoneViewportProps> = ({
         </div>
       </div>
 
-      {/* Typing & Input Bar for Live Device Control */}
-      {mode === 'live_stream' && (
+      {/* Typing & Input Bar */}
+      {mode === 'live_stream' && deviceConnected && (
         <form onSubmit={handleSendText} className="mt-3 w-full flex items-center gap-1.5">
           <input
             type="text"
@@ -466,18 +424,28 @@ export const Android15PhoneViewport: React.FC<Android15PhoneViewportProps> = ({
         <button
           type="button"
           onClick={() => setScreenTimestamp(Date.now())}
-          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl font-bold bg-[#FAF8F4] border border-[#E5E0D5] text-[#1C2120] hover:bg-[#F2EFE9] shadow-xs transition-all"
+          disabled={mode !== 'live_stream'}
+          className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-xl font-bold transition-all ${
+            mode === 'live_stream'
+              ? 'bg-[#FAF8F4] border border-[#E5E0D5] text-[#1C2120] hover:bg-[#F2EFE9] shadow-xs'
+              : 'text-[#94A3B8] bg-[#F3EFE6] border border-transparent'
+          }`}
         >
           <RotateCw className="w-3 h-3 text-[#525B58]" />
           Refresh Screen
         </button>
         <button
           type="button"
-          onClick={() => handleLaunchApp('com.agentic.pay', 'G Shop Observer')}
-          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl font-bold bg-[#065F46] hover:bg-[#08785C] text-white shadow-xs transition-all"
+          onClick={() => handleLaunchApp('com.android.settings', 'Settings')}
+          disabled={mode !== 'live_stream'}
+          className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-xl font-bold transition-all ${
+            mode === 'live_stream'
+              ? 'bg-[#065F46] hover:bg-[#08785C] text-white shadow-xs'
+              : 'text-[#94A3B8] bg-[#F3EFE6] border border-transparent'
+          }`}
         >
           <ShieldCheck className="w-3.5 h-3.5 text-[#A7F3D0]" />
-          Observer Foreground
+          Settings
         </button>
       </div>
     </div>

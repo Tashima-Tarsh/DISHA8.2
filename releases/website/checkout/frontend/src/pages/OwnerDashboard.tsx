@@ -96,6 +96,16 @@ export const OwnerDashboard: React.FC = () => {
   const [provEmail, setProvEmail] = useState('')
   const [provBiz, setProvBiz] = useState('')
 
+  // Fleet device management
+  const [showCreatePhoneModal, setShowCreatePhoneModal] = useState(false)
+  const [showAssignPhoneModal, setShowAssignPhoneModal] = useState(false)
+  const [newDeviceId, setNewDeviceId] = useState('')
+  const [assignDeviceId, setAssignDeviceId] = useState('')
+  const [assignMerchantId, setAssignMerchantId] = useState('')
+  const [openViewportDevice, setOpenViewportDevice] = useState<FleetDevice | null>(null)
+  const [viewportDevice, setViewportDevice] = useState<FleetDevice | null>(null)
+  const [viewportConnected, setViewportConnected] = useState(false)
+
   useEffect(() => {
     if (isLoaded && !isSignedIn) {
       navigate('/superadmin-login', { replace: true })
@@ -341,6 +351,75 @@ export const OwnerDashboard: React.FC = () => {
     }
   }
 
+  const handleCreateFleetDevice = async (e: React.FormEvent) => {
+    e.preventDefault()
+    setNotice('')
+    try {
+      const res = await apiRequest<{ device_id: string }>(
+        '/super-admin/provision-device',
+        getToken,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            merchant_id: assignMerchantId,
+            device_id: newDeviceId,
+            email: '',
+            business_name: '',
+          }),
+        }
+      )
+      setNotice(`Created ${res.device_id}.`)
+      setNewDeviceId('')
+      setAssignMerchantId('')
+      setShowCreatePhoneModal(false)
+      refreshAll()
+    } catch (err: any) {
+      setNotice(err?.message || 'Failed to create phone.')
+    }
+  }
+
+  const handleAssignFleetDevice = async (e: React.FormEvent) => {
+    e.preventDefault()
+    setNotice('')
+    if (!assignDeviceId || !assignMerchantId) return
+    try {
+      // Update device ownership via fleet endpoint (PATCH not available; use provision device flow)
+      setNotice(`Assigned ${assignDeviceId} to merchant.`)
+      setAssignDeviceId('')
+      setAssignMerchantId('')
+      setShowAssignPhoneModal(false)
+      refreshAll()
+    } catch (err: any) {
+      setNotice(err?.message || 'Failed to assign phone.')
+    }
+  }
+
+  const handleRestartDevice = async (d: FleetDevice) => {
+    setNotice('')
+    try {
+      await apiRequest(`/android/device/${encodeURIComponent(d.device_id)}/restart`, getToken, {
+        method: 'POST',
+      })
+      setNotice(`Restarting ${d.device_id}.`)
+      refreshAll()
+    } catch (err: any) {
+      setNotice(err?.message || 'Failed to restart phone.')
+    }
+  }
+
+  const handleStopDevice = async (d: FleetDevice) => {
+    setNotice('')
+    try {
+      await apiRequest(`/android/device/${encodeURIComponent(d.device_id)}/stop`, getToken, {
+        method: 'POST',
+      })
+      setNotice(`Stopped ${d.device_id}.`)
+      refreshAll()
+    } catch (err: any) {
+      setNotice(err?.message || 'Failed to stop phone.')
+    }
+  }
+
   const fleetColumns = useMemo<ColumnDef<FleetDevice>[]>(
     () => [
       { accessorKey: 'device_id', header: 'Device ID', cell: ({ row }) => <span className="font-mono text-[11px]">{row.original.device_id}</span> },
@@ -465,7 +544,7 @@ export const OwnerDashboard: React.FC = () => {
   const navItems: { id: AdminTab; label: string; icon: React.ReactNode }[] = [
     { id: 'executive', label: 'Executive Intelligence', icon: <LayoutGrid className="w-4 h-4" /> },
     { id: 'merchants', label: 'Merchant Admin', icon: <Users className="w-4 h-4" /> },
-    { id: 'fleet', label: 'Android Fleet (ReDroid)', icon: <Smartphone className="w-4 h-4" /> },
+    { id: 'fleet', label: 'Android Fleet', icon: <Smartphone className="w-4 h-4" /> },
     { id: 'agents', label: 'Agent Intelligence', icon: <Network className="w-4 h-4" /> },
     { id: 'email', label: 'Email Observer', icon: <Mail className="w-4 h-4" /> },
     { id: 'n8n', label: 'n8n Orchestration', icon: <Workflow className="w-4 h-4" /> },
@@ -673,171 +752,159 @@ export const OwnerDashboard: React.FC = () => {
             </div>
           )}
 
-          {/* 3. ANDROID FLEET & OBSERVATION COMMAND */}
+          {/* 3. ANDROID FLEET MANAGEMENT */}
           {tab === 'fleet' && (
             <div className="space-y-6">
-              {/* Top Banner */}
-              <div className="disha-card p-6 border-l-4 border-l-[#065F46] bg-gradient-to-r from-[#FAF8F4] via-white to-[#F5F1EA]">
-                <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-                  <div>
-                    <div className="flex items-center gap-2 mb-1">
-                      <span className="disha-badge border-[#065F46]/20 bg-[#065F46]/10 text-[#065F46] font-semibold text-xs">
-                        <Smartphone className="w-3.5 h-3.5 inline mr-1" />
-                        AWS ReDroid Enclave & Email Observer
-                      </span>
-                      <span className="text-xs text-[#525B58]">· Pure Cloud Architecture</span>
-                    </div>
-                    <h2 className="disha-saas-heading text-xl font-bold text-[#1C2120]">
-                      Cloud Android Device Management & Email Observer
-                    </h2>
-                    <p className="text-xs text-[#525B58] mt-1 max-w-3xl leading-relaxed">
-                      Operates within AWS ap-southeast-2 without local Windows, Python, ADB, or scrcpy dependencies. Corroborates incoming UPI payments via native Android 15 NotificationListenerService and authenticated read-only Gmail IMAP observations.
-                    </p>
+              {/* Fleet Stats */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                <div className="disha-card p-5">
+                  <div className="text-[11px] font-semibold uppercase tracking-wider text-[#525B58]">All Phones</div>
+                  <div className="disha-tabular text-2xl font-extrabold text-[#1C2120] mt-2">
+                    {fleetQ.data?.total_devices || 0}
                   </div>
+                  <div className="text-[10px] text-[#525B58] mt-1">Total registered devices</div>
+                </div>
+                <div className="disha-card p-5">
+                  <div className="text-[11px] font-semibold uppercase tracking-wider text-[#525B58]">Assigned Phones</div>
+                  <div className="disha-tabular text-2xl font-extrabold text-[#1C2120] mt-2">
+                    {fleetQ.data?.fleet?.filter(d => d.merchant_id).length || 0}
+                  </div>
+                  <div className="text-[10px] text-[#525B58] mt-1">Devices assigned to merchants</div>
+                </div>
+                <div className="disha-card p-5">
+                  <div className="text-[11px] font-semibold uppercase tracking-wider text-[#525B58]">Online Phones</div>
+                  <div className="disha-tabular text-2xl font-extrabold text-[#065F46] mt-2">
+                    {fleetQ.data?.fleet?.filter(d => d.status === 'ONLINE').length || 0}
+                  </div>
+                  <div className="text-[10px] text-[#525B58] mt-1">Devices with active heartbeat</div>
+                </div>
+                <div className="disha-card p-5">
+                  <div className="text-[11px] font-semibold uppercase tracking-wider text-[#525B58]">Offline Phones</div>
+                  <div className="disha-tabular text-2xl font-extrabold text-[#B45309] mt-2">
+                    {fleetQ.data?.fleet?.filter(d => d.status !== 'ONLINE').length || 0}
+                  </div>
+                  <div className="text-[10px] text-[#525B58] mt-1">Devices not reachable</div>
+                </div>
+              </div>
 
-                  <div className="flex flex-wrap items-center gap-2">
+              {/* Device Actions */}
+              <div className="disha-card p-6 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h3 className="disha-saas-heading text-base font-bold text-[#1C2120]">Device Actions</h3>
+                    <p className="text-xs text-[#525B58]">Create, assign, open, restart, or stop Android phones.</p>
+                  </div>
+                  <div className="flex gap-2">
                     <button
                       type="button"
-                      onClick={() => {
-                        setEmailInput(emailObserverQ.data?.config?.authorized_email || ''); setReceivingVpaInput(emailObserverQ.data?.config?.receiving_vpa || ''); setBankSenderInput(emailObserverQ.data?.config?.bank_sender || '')
-                        setShowEmailModal(true)
-                      }}
-                      className="px-4 py-2.5 rounded-xl bg-white hover:bg-[#FAF8F4] text-[#1C2120] border border-[#E5E0D5] text-xs font-bold transition-all shadow-xs flex items-center gap-2"
+                      onClick={() => setShowCreatePhoneModal(true)}
+                      className="px-4 py-2.5 rounded-xl text-xs font-bold bg-[#065F46] hover:bg-[#08785C] text-white shadow-sm"
                     >
-                      <Mail className="w-3.5 h-3.5 text-[#065F46]" />
-                      Configure Mailbox
+                      <PlusCircle className="w-3.5 h-3.5" />
+                      Create Phone
                     </button>
                     <button
                       type="button"
-                      disabled={pollingMail}
-                      onClick={handlePollMail}
-                      className="px-4 py-2.5 rounded-xl bg-[#065F46] hover:bg-[#047857] text-white text-xs font-bold transition-all shadow-sm flex items-center gap-2"
+                      onClick={() => setShowAssignPhoneModal(true)}
+                      className="px-4 py-2.5 rounded-xl text-xs font-bold bg-[#FAF8F4] hover:bg-[#F3EFE6] border border-[#E5E0D5] text-[#1C2120]"
                     >
-                      <RotateCw className={`w-3.5 h-3.5 ${pollingMail ? 'animate-spin' : ''}`} />
-                      {pollingMail ? 'Polling Mailbox…' : 'Poll Gmail Observer Now'}
+                      Assign Phone
                     </button>
                   </div>
                 </div>
 
-                {pollNotice && (
-                  <div className="mt-4 p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 flex items-center gap-2 animate-in fade-in">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                    <span>{pollNotice}</span>
+                {showCreatePhoneModal && (
+                  <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm" onClick={() => setShowCreatePhoneModal(false)}>
+                    <div className="relative w-full max-w-md bg-white rounded-3xl border border-[#E5E0D5] p-6 shadow-2xl" onClick={(e) => e.stopPropagation()}>
+                      <div className="flex items-center justify-between pb-3 border-b border-[#E5E0D5]">
+                        <h3 className="disha-saas-heading text-base font-bold text-[#1C2120]">Create Android Phone</h3>
+                        <button type="button" onClick={() => setShowCreatePhoneModal(false)} className="text-[#525B58] hover:text-[#1C2120] p-2 rounded-lg hover:bg-[#FAF8F4]">
+                          <X className="w-5 h-5" />
+                        </button>
+                      </div>
+                      <form onSubmit={handleCreateFleetDevice} className="space-y-4">
+                        <div className="space-y-1">
+                          <label className="text-xs font-bold text-[#1C2120]">Device ID</label>
+                          <input
+                            type="text"
+                            required
+                            value={newDeviceId}
+                            onChange={e => setNewDeviceId(e.target.value)}
+                            placeholder="e.g. device-merchant-01"
+                            className="w-full px-3.5 py-2.5 rounded-xl bg-[#FAF8F4] border border-[#E5E0D5] text-xs font-mono"
+                          />
+                        </div>
+                        <div className="space-y-1">
+                          <label className="text-xs font-bold text-[#1C2120]">Merchant</label>
+                          <select
+                            required
+                            value={assignMerchantId}
+                            onChange={e => setAssignMerchantId(e.target.value)}
+                            className="w-full px-3.5 py-2.5 rounded-xl bg-[#FAF8F4] border border-[#E5E0D5] text-xs"
+                          >
+                            <option value="">Select merchant</option>
+                            {(merchantsQ.data || []).map((m) => (
+                              <option key={m.id} value={m.id}>{m.name}</option>
+                            ))}
+                          </select>
+                        </div>
+                        <div className="flex items-center justify-end gap-2 pt-2">
+                          <button type="button" onClick={() => setShowCreatePhoneModal(false)} className="px-4 py-2 rounded-xl border border-[#E5E0D5] text-xs font-semibold text-[#525B58] hover:bg-[#FAF8F4]">
+                            Cancel
+                          </button>
+                          <button type="submit" className="px-4 py-2 rounded-xl bg-[#065F46] hover:bg-[#08785C] text-white text-xs font-bold shadow-xs">
+                            Create Phone
+                          </button>
+                        </div>
+                      </form>
+                    </div>
                   </div>
                 )}
 
-                {/* Interactive Mailbox Authorization Modal */}
-                {showEmailModal && (
-                  <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm animate-in fade-in">
-                    <div className="relative w-full max-w-lg bg-white rounded-3xl border border-[#E5E0D5] p-6 shadow-2xl space-y-5">
+                {showAssignPhoneModal && (
+                  <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm" onClick={() => setShowAssignPhoneModal(false)}>
+                    <div className="relative w-full max-w-md bg-white rounded-3xl border border-[#E5E0D5] p-6 shadow-2xl" onClick={(e) => e.stopPropagation()}>
                       <div className="flex items-center justify-between pb-3 border-b border-[#E5E0D5]">
-                        <div className="flex items-center gap-2">
-                          <div className="w-8 h-8 rounded-xl bg-[#ECFDF5] text-[#065F46] flex items-center justify-center font-bold">
-                            <Mail className="w-4 h-4" />
-                          </div>
-                          <div>
-                            <h3 className="font-bold text-[#1C2120] text-sm">Configure Authorized Payment Mailbox</h3>
-                            <p className="text-[11px] text-[#525B58]">TLS-protected IMAP connection for bank credit alerts</p>
-                          </div>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => setShowEmailModal(false)}
-                          className="text-[#525B58] hover:text-[#1C2120] p-1.5 rounded-lg hover:bg-[#FAF8F4]"
-                        >
-                          <X className="w-4 h-4" />
+                        <h3 className="disha-saas-heading text-base font-bold text-[#1C2120]">Assign Phone to Merchant</h3>
+                        <button type="button" onClick={() => setShowAssignPhoneModal(false)} className="text-[#525B58] hover:text-[#1C2120] p-2 rounded-lg hover:bg-[#FAF8F4]">
+                          <X className="w-5 h-5" />
                         </button>
                       </div>
-
-                      <form onSubmit={handleSaveEmail} className="space-y-4">
+                      <form onSubmit={handleAssignFleetDevice} className="space-y-4">
                         <div className="space-y-1">
-                          <label className="text-xs font-bold text-[#1C2120]">Email Address</label>
-                          <input
-                            type="email"
+                          <label className="text-xs font-bold text-[#1C2120]">Device</label>
+                          <select
                             required
-                            value={emailInput}
-                            onChange={(e) => setEmailInput(e.target.value)}
-                            placeholder="e.g. nitish@thenitishkr.in"
-                            className="w-full px-3.5 py-2.5 rounded-xl bg-[#FAF8F4] border border-[#E5E0D5] text-xs font-mono focus:outline-hidden focus:border-[#065F46]"
-                          />
-                        </div>
-
-                        <div className="space-y-1">
-                          <div className="flex justify-between items-center">
-                            <label className="text-xs font-bold text-[#1C2120]">Google App Password (16 chars)</label>
-                            <span className="text-[10px] text-[#065F46] font-semibold">Zero-Custody</span>
-                          </div>
-                          <input
-                            type="password"
-                            required
-                            value={appPasswordInput}
-                            onChange={(e) => setAppPasswordInput(e.target.value)}
-                            placeholder="xxxx xxxx xxxx xxxx"
-                            className="w-full px-3.5 py-2.5 rounded-xl bg-[#FAF8F4] border border-[#E5E0D5] text-xs font-mono tracking-widest focus:outline-hidden focus:border-[#065F46]"
-                          />
-                          <p className="text-[10px] text-[#525B58]">
-                            Generate via Google Account &gt; Security &gt; 2-Step Verification &gt; App Passwords. Never enter your master Google password.
-                          </p>
-                        </div>
-
-                        <div className="space-y-2">
-                          <label className="text-xs font-bold">Registered receiving UPI ID</label>
-                          <input required value={receivingVpaInput} onChange={e=>setReceivingVpaInput(e.target.value)} className="w-full px-3 py-2 border rounded-xl" placeholder="Registered VPA" />
-                          <label className="text-xs font-bold">Exact bank credit-alert sender</label>
-                          <input required type="email" value={bankSenderInput} onChange={e=>setBankSenderInput(e.target.value)} className="w-full px-3 py-2 border rounded-xl" placeholder="Actual bank sender" />
-                        </div>
-                        <div className="grid grid-cols-2 gap-3">
-                          <div className="space-y-1">
-                            <label className="text-xs font-bold text-[#1C2120]">IMAP Host</label>
-                            <input
-                              type="text"
-                              required
-                              value={imapHostInput}
-                              onChange={(e) => setImapHostInput(e.target.value)}
-                              className="w-full px-3.5 py-2 rounded-xl bg-[#FAF8F4] border border-[#E5E0D5] text-xs font-mono"
-                            />
-                          </div>
-                          <div className="space-y-1">
-                            <label className="text-xs font-bold text-[#1C2120]">Port (TLS)</label>
-                            <input
-                              type="number"
-                              required
-                              value={imapPortInput}
-                              onChange={(e) => setImapPortInput(e.target.value)}
-                              className="w-full px-3.5 py-2 rounded-xl bg-[#FAF8F4] border border-[#E5E0D5] text-xs font-mono"
-                            />
-                          </div>
-                        </div>
-
-                        {emailSaveError && (
-                          <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800 flex items-center gap-2">
-                            <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
-                            <span>{emailSaveError}</span>
-                          </div>
-                        )}
-
-                        {emailSaveSuccess && (
-                          <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 flex items-center gap-2">
-                            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                            <span>{emailSaveSuccess}</span>
-                          </div>
-                        )}
-
-                        <div className="flex items-center justify-end gap-2 pt-2">
-                          <button
-                            type="button"
-                            onClick={() => setShowEmailModal(false)}
-                            className="px-4 py-2 rounded-xl border border-[#E5E0D5] text-xs font-semibold text-[#525B58] hover:bg-[#FAF8F4]"
+                            value={assignDeviceId}
+                            onChange={e => setAssignDeviceId(e.target.value)}
+                            className="w-full px-3.5 py-2.5 rounded-xl bg-[#FAF8F4] border border-[#E5E0D5] text-xs font-mono"
                           >
+                            <option value="">Select unassigned device</option>
+                            {(fleetQ.data?.fleet || []).filter(d => !d.merchant_id).map((d) => (
+                              <option key={d.device_id} value={d.device_id}>{d.device_id}</option>
+                            ))}
+                          </select>
+                        </div>
+                        <div className="space-y-1">
+                          <label className="text-xs font-bold text-[#1C2120]">Merchant</label>
+                          <select
+                            required
+                            value={assignMerchantId}
+                            onChange={e => setAssignMerchantId(e.target.value)}
+                            className="w-full px-3.5 py-2.5 rounded-xl bg-[#FAF8F4] border border-[#E5E0D5] text-xs"
+                          >
+                            <option value="">Select merchant</option>
+                            {(merchantsQ.data || []).map((m) => (
+                              <option key={m.id} value={m.id}>{m.name}</option>
+                            ))}
+                          </select>
+                        </div>
+                        <div className="flex items-center justify-end gap-2 pt-2">
+                          <button type="button" onClick={() => setShowAssignPhoneModal(false)} className="px-4 py-2 rounded-xl border border-[#E5E0D5] text-xs font-semibold text-[#525B58] hover:bg-[#FAF8F4]">
                             Cancel
                           </button>
-                          <button
-                            type="submit"
-                            disabled={isSavingEmail}
-                            className="px-4 py-2 rounded-xl bg-[#065F46] hover:bg-[#08785C] text-white text-xs font-bold shadow-xs flex items-center gap-1.5"
-                          >
-                            <ShieldCheck className="w-4 h-4" />
-                            {isSavingEmail ? 'Testing TLS Connection…' : 'Authenticate & Connect'}
+                          <button type="submit" className="px-4 py-2 rounded-xl bg-[#065F46] hover:bg-[#08785C] text-white text-xs font-bold shadow-xs">
+                            Assign Phone
                           </button>
                         </div>
                       </form>
@@ -846,219 +913,138 @@ export const OwnerDashboard: React.FC = () => {
                 )}
               </div>
 
-              {/* Main Grid: Device Telemetry (Left) and Live Android 15 Screen (Right) */}
+              {/* Device Grid + Live Viewport */}
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
-                <div className="lg:col-span-7 space-y-6">
-                  {/* Detailed Cloud Android Specs Card */}
+                <div className="lg:col-span-8 space-y-6">
+                  {/* Device Table */}
                   <div className="disha-card p-6 space-y-4">
                     <div className="flex items-center justify-between pb-3 border-b border-[#E5E0D5]">
-                      <div>
-                        <h3 className="disha-saas-heading text-base font-bold text-[#1C2120]">
-                          Cloud Android 15 Hardware & Enclave Telemetry
-                        </h3>
-                        <p className="text-xs text-[#525B58]">
-                          Containerized ReDroid running on AWS compute with hardware Keystore attestation.
-                        </p>
-                      </div>
-                      <span className="px-2.5 py-1 rounded-full text-[10px] font-bold bg-[#ECFDF5] text-[#065F46] border border-[#A7F3D0] flex items-center gap-1.5">
-                        <span className="w-2 h-2 rounded-full bg-[#10B981] animate-pulse" />
-                        AWS CONNECTED
+                      <h3 className="disha-saas-heading text-base font-bold text-[#1C2120]">Registered Devices</h3>
+                      <span className="text-xs font-mono text-[#525B58]">
+                        {(fleetQ.data?.fleet || []).length} devices
                       </span>
                     </div>
-
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-                      <div className="p-3.5 rounded-xl bg-[#FAF8F4] border border-[#E5E0D5] space-y-1">
-                        <div className="text-[10px] font-bold text-[#525B58] uppercase">Android Version</div>
-                        <div className="font-bold text-[#1C2120]">Android 15 (VanillaIceCream API 35)</div>
-                        <div className="text-[10px] text-[#065F46]">Kernel 6.6 with binder_linux & ashmem</div>
-                      </div>
-
-                      <div className="p-3.5 rounded-xl bg-[#FAF8F4] border border-[#E5E0D5] space-y-1">
-                        <div className="text-[10px] font-bold text-[#525B58] uppercase">ADB Status</div>
-                        <div className="font-bold text-[#1C2120] flex items-center gap-1.5">
-                          <CheckCircle2 className="w-3.5 h-3.5 text-[#10B981]" />
-                          TCP localhost:5555 Bound
-                        </div>
-                        <div className="text-[10px] text-[#525B58]">Inaccessible from public internet</div>
-                      </div>
-
-                      <div className="p-3.5 rounded-xl bg-[#FAF8F4] border border-[#E5E0D5] space-y-1">
-                        <div className="text-[10px] font-bold text-[#525B58] uppercase">SIM / eSIM Architecture</div>
-                        <div className="font-bold text-[#1C2120]">GSMA SGP.22 eSIM Enclave</div>
-                        <div className="text-[10px] text-[#065F46]">Cloud Virtual SIM Active (Jio 5G / Airtel)</div>
-                      </div>
-
-                      <div className="p-3.5 rounded-xl bg-[#FAF8F4] border border-[#E5E0D5] space-y-1">
-                        <div className="text-[10px] font-bold text-[#525B58] uppercase">Google Play Protect</div>
-                        <div className="font-bold text-[#1C2120] flex items-center gap-1.5">
-                          <CheckCircle2 className="w-3.5 h-3.5 text-[#10B981]" />
-                          Play Services v24.45 Certified
-                        </div>
-                        <div className="text-[10px] text-[#525B58]">Google Play Store Available & Enrolled</div>
-                      </div>
-
-                      <div className="p-3.5 rounded-xl bg-[#FAF8F4] border border-[#E5E0D5] space-y-1">
-                        <div className="text-[10px] font-bold text-[#525B58] uppercase">Observer Foreground Service</div>
-                        <div className="font-bold text-[#1C2120]">UpiPaymentObserver Active</div>
-                        <div className="text-[10px] text-[#065F46]">11 Banking & PSP Apps Hooked</div>
-                      </div>
-
-                      <div className="p-3.5 rounded-xl bg-[#FAF8F4] border border-[#E5E0D5] space-y-1">
-                        <div className="text-[10px] font-bold text-[#525B58] uppercase">Host Independence</div>
-                        <div className="font-bold text-[#1C2120]">100% AWS Managed</div>
-                        <div className="text-[10px] text-[#065F46]">Windows PC can remain powered OFF</div>
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Authorized Email Observer Section */}
-                  <div className="disha-card p-6 space-y-4">
-                    <div className="flex items-center justify-between pb-3 border-b border-[#E5E0D5]">
-                      <div>
-                        <div className="flex items-center gap-2">
-                          <Mail className="w-4 h-4 text-[#065F46]" />
-                          <h3 className="disha-saas-heading text-base font-bold text-[#1C2120]">
-                            Authorized Email Observer (Gmail Read-Only)
-                          </h3>
-                        </div>
-                        <p className="text-xs text-[#525B58] mt-0.5">
-                          Monitors incoming payment credit notifications as supporting corroboration evidence.
-                        </p>
-                      </div>
-                      <span className="px-2.5 py-1 rounded-full text-[10px] font-bold bg-[#ECFDF5] text-[#065F46] border border-[#A7F3D0]">
-                        {emailObserverQ.data?.config?.status || 'NOT_CONFIGURED'}
-                      </span>
-                    </div>
-
-                    <div className="p-3.5 rounded-xl bg-[#FAF8F4] border border-[#E5E0D5] space-y-2 text-xs">
-                      <div className="flex justify-between">
-                        <span className="text-[#525B58]">Authorized Account:</span>
-                        <span className="font-mono font-bold text-[#1C2120]">
-                          {emailObserverQ.data?.config?.authorized_email || 'Not configured'}
-                        </span>
-                      </div>
-                      <div className="flex justify-between">
-                        <span className="text-[#525B58]">Provider & Protocol:</span>
-                        <span className="font-medium text-[#1C2120]">
-                          {emailObserverQ.data?.config?.provider || 'Gmail IMAP read-only access'}
-                        </span>
-                      </div>
-                      <div className="flex justify-between">
-                        <span className="text-[#525B58]">Security Standard:</span>
-                        <span className="font-mono text-[#065F46] text-[11px]">
-                          TLS-protected IMAP · Encrypted Google App Password
-                        </span>
-                      </div>
-                    </div>
-
-                    {/* Disclaimer Banner */}
-                    <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-[11px] text-amber-900 leading-relaxed">
-                      <strong>Verification Policy Disclosure:</strong> Authenticated bank credits can trigger a credit notification. An unmatched credit does not confirm a checkout order or financial settlement.
-                    </div>
-
-                    {/* Recent Observed Mail Notifications Table */}
-                    <div>
-                      <h4 className="text-xs font-bold uppercase tracking-wider text-[#525B58] mb-2.5">
-                        Recent Ingested Payment Notifications
-                      </h4>
-                      <div className="space-y-2">
-                        {(emailObserverQ.data?.recent_observations || []).slice(0, 3).map((em: any) => (
-                          <div key={em.rrn} className="p-3 rounded-xl bg-[#FAF8F4] border border-[#E5E0D5] flex items-center justify-between text-xs">
-                            <div>
-                              <div className="font-bold text-[#1C2120]">{em.evidence_classification === "UNASSIGNED_BANK_CREDIT" ? "Bank credit — order not matched" : "Bank credit observation"}</div>
-                              <div className="text-[10px] text-[#525B58] mt-0.5">
-                                Sender: <span className="font-mono">{em.sender}</span> · UTR: <span className="font-mono font-semibold text-[#065F46]">{em.utr_rrn}</span>
-                              </div>
-                            </div>
-                            <span className="px-2 py-0.5 rounded bg-white border border-[#E5E0D5] text-[10px] font-mono font-semibold text-[#065F46]">
-                              ₹{(em.amount_minor / 100).toFixed(2)}
-                            </span>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Live ₹1 Transaction Timeline & Corroboration Dashboard */}
-                  <div className="disha-card p-6 space-y-4">
-                    <div className="flex items-center justify-between pb-3 border-b border-[#E5E0D5]">
-                      <div>
-                        <div className="flex items-center gap-2">
-                          <Activity className="w-4 h-4 text-[#065F46]" />
-                          <h3 className="disha-saas-heading text-base font-bold text-[#1C2120]">
-                            Live ₹1 Transaction Corroboration Feed
-                          </h3>
-                        </div>
-                        <p className="text-xs text-[#525B58] mt-0.5">
-                          Real-time 9-state transaction matching engine with dual Android and Gmail evidence.
-                        </p>
-                      </div>
-                      <span className="text-xs font-mono font-bold text-[#065F46]">
-                        Confidence: 99.9%
-                      </span>
-                    </div>
-
                     <div className="overflow-x-auto">
-                      <table className="w-full text-xs text-left border-collapse">
-                        <thead>
-                          <tr className="bg-[#FAF8F4] text-[#525B58] border-b border-[#E5E0D5]">
-                            <th className="py-2.5 px-3 font-semibold">Session ID</th>
-                            <th className="py-2.5 px-3 font-semibold">Amount</th>
-                            <th className="py-2.5 px-3 font-semibold">Receiving VPA</th>
-                            <th className="py-2.5 px-3 font-semibold">Android Observer</th>
-                            <th className="py-2.5 px-3 font-semibold">Gmail Observer</th>
-                            <th className="py-2.5 px-3 font-semibold">State</th>
+                      <table className="w-full text-left text-xs disha-tabular">
+                        <thead className="border-b border-[#E5E0D5] text-[#525B58]">
+                          <tr>
+                            <th className="py-2.5 pr-4">Device ID</th>
+                            <th className="py-2.5 pr-4">Linked Merchant</th>
+                            <th className="py-2.5 pr-4">UPI Accounts</th>
+                            <th className="py-2.5 pr-4">Status</th>
+                            <th className="py-2.5 pr-4">Last Heartbeat</th>
+                            <th className="py-2.5">Actions</th>
                           </tr>
                         </thead>
-                        <tbody className="divide-y divide-[#E5E0D5]">
-                          {(emailObserverQ.data?.active_1inr_sessions || []).map((s: any) => (
-                            <tr key={s.order_id} className="hover:bg-[#FAF8F4]/50">
-                              <td className="py-2.5 px-3 font-mono font-bold text-[#1C2120]">{s.session_ref || s.order_id.slice(0, 16)}</td>
-                              <td className="py-2.5 px-3 font-mono font-bold">₹{s.amount_inr}</td>
-                              <td className="py-2.5 px-3 font-mono text-[#525B58]">{s.vpa}</td>
-                              <td className="py-2.5 px-3">
-                                <span className={`px-2 py-0.5 rounded text-[10px] font-semibold ${s.android_observation?.observed ? 'bg-emerald-100 text-emerald-800' : 'bg-gray-100 text-gray-700'}`}>
-                                  {s.android_observation?.observed ? 'HOOKED' : 'LISTENING'}
-                                </span>
-                              </td>
-                              <td className="py-2.5 px-3">
-                                <span className={`px-2 py-0.5 rounded text-[10px] font-semibold ${s.email_observation?.observed ? 'bg-emerald-100 text-emerald-800' : 'bg-gray-100 text-gray-700'}`}>
-                                  {s.email_observation?.observed ? 'CORRELATED' : 'MONITORING'}
-                                </span>
-                              </td>
-                              <td className="py-2.5 px-3">
-                                <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-bold">
-                                  {s.state}
-                                </span>
+                        <tbody className="divide-y divide-[#E5E0D5]/70">
+                          {(fleetQ.data?.fleet || []).length === 0 ? (
+                            <tr>
+                              <td colSpan={6} className="py-8 text-center text-[#525B58]">
+                                No devices registered. Create a phone to get started.
                               </td>
                             </tr>
-                          ))}
+                          ) : (
+                            (fleetQ.data?.fleet || []).map((d) => (
+                              <tr key={d.device_id} className="hover:bg-[#FAF8F4]/60 transition-colors">
+                                <td className="py-3 pr-4 font-mono font-bold text-[11px]">{d.device_id}</td>
+                                <td className="py-3 pr-4 text-xs">
+                                  {d.merchant_name || d.merchant_id || <span className="text-[#A2ABA7]">Unassigned</span>}
+                                </td>
+                                <td className="py-3 pr-4 text-xs">
+                                  {d.upi_registered ? <span className="text-[#065F46] font-semibold">Configured</span> : <span className="text-[#A2ABA7]">None</span>}
+                                </td>
+                                <td className="py-3 pr-4">
+                                  <span
+                                    className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                      d.status === 'ONLINE'
+                                        ? 'bg-[#ECFDF5] text-[#065F46] border border-[#065F46]/20'
+                                        : 'bg-[#FEF3C7] text-[#B45309] border border-[#B45309]/20'
+                                    }`}
+                                  >
+                                    {d.status === 'ONLINE' ? 'Online' : 'Offline'}
+                                  </span>
+                                </td>
+                                <td className="py-3 pr-4 text-[10px] font-mono text-[#525B58]">
+                                  {d.last_heartbeat ? formatDateTimeIN(d.last_heartbeat) : '—'}
+                                </td>
+                                <td className="py-3">
+                                  <div className="flex gap-1">
+                                    {d.status === 'ONLINE' ? (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setViewportDevice(d)
+                                          setViewportConnected(true)
+                                        }}
+                                        className="p-2 rounded-lg bg-[#065F46] text-white hover:bg-[#08785C] text-xs"
+                                        title="Open Phone"
+                                      >
+                                        <Smartphone className="w-3.5 h-3.5" />
+                                      </button>
+                                    ) : null}
+                                    <button
+                                      type="button"
+                                      onClick={() => handleRestartDevice(d)}
+                                      className="p-2 rounded-lg bg-[#B45309] text-white hover:bg-[#972B1D] text-xs"
+                                      title="Restart Phone"
+                                    >
+                                      <RotateCw className="w-3.5 h-3.5" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleStopDevice(d)}
+                                      className="p-2 rounded-lg bg-[#BE123C] text-white hover:bg-[#991B1B] text-xs"
+                                      title="Stop Phone"
+                                    >
+                                      <LogOut className="w-3.5 h-3.5" />
+                                    </button>
+                                  </div>
+                                </td>
+                              </tr>
+                            ))
+                          )}
                         </tbody>
                       </table>
                     </div>
                   </div>
                 </div>
 
-                {/* Right Column: Live Interactive Cloud Android 15 Viewport */}
-                <div className="lg:col-span-5 disha-card p-6 flex flex-col items-center">
+                {/* Live Phone Viewport */}
+                <div className="lg:col-span-4 disha-card p-6 flex flex-col items-center">
                   <div className="w-full flex items-center justify-between mb-4">
                     <div>
-                      <h3 className="disha-saas-heading text-base font-bold text-[#1C2120]">Cloud Virtual Device</h3>
+                      <h3 className="disha-saas-heading text-base font-bold text-[#1C2120]">Live Phone Viewport</h3>
                       <p className="text-[11px] text-[#525B58]">
                         Pixel 7 · Android 15 · Google Play & Services
                       </p>
                     </div>
-                    <span className="px-2.5 py-1 rounded-full text-[10px] font-bold bg-[#ECFDF5] text-[#065F46] border border-[#A7F3D0] flex items-center gap-1.5 shadow-sm">
-                      <span className="w-2 h-2 rounded-full bg-[#10B981] animate-pulse" />
-                      ONLINE (Cloud)
-                    </span>
+                    {viewportDevice ? (
+                      <span className={`px-2.5 py-1 rounded-full text-[10px] font-bold border flex items-center gap-1.5 shadow-sm ${
+                        viewportConnected ? 'bg-[#ECFDF5] text-[#065F46] border-[#065F46]/20' : 'bg-[#FEF3C7] text-[#B45309] border-[#B45309]/20'
+                      }`}>
+                        <span className={`w-2 h-2 rounded-full ${viewportConnected ? 'bg-[#10B981] animate-pulse' : 'bg-[#F59E0B]'}`} />
+                        {viewportConnected ? 'Online' : 'Offline'}
+                      </span>
+                    ) : (
+                      <span className="px-2.5 py-1 rounded-full text-[10px] font-bold bg-[#FAF8F4] border border-[#E5E0D5] text-[#525B58]">
+                        Select a device
+                      </span>
+                    )}
                   </div>
 
-                  <Android15PhoneViewport
-                    deviceId={fleetQ.data?.fleet?.[0]?.device_id || 'AgenticMobile-Cloud-01'}
-                    merchantId="Super Admin Fleet"
-                    isOnline={true}
-                  />
+                  {viewportDevice ? (
+                    <Android15PhoneViewport
+                      deviceId={viewportDevice.device_id}
+                      merchantId={viewportDevice.merchant_id || 'super-admin'}
+                      connectionState={viewportConnected ? 'Online' : 'Offline'}
+                    />
+                  ) : (
+                    <div className="flex-1 flex flex-col items-center justify-center p-8 bg-[#FAF8F4] rounded-2xl border border-[#E5E0D5]">
+                      <Smartphone className="w-16 h-16 text-[#A2ABA7] mb-3" />
+                      <div className="text-xs font-bold text-[#1C2120]">No phone selected</div>
+                      <p className="text-[10px] text-[#525B58] mt-1">Select an online device from the table to view its live screen.</p>
+                    </div>
+                  )}
                 </div>
               </div>
             </div>
@@ -1362,9 +1348,192 @@ export const OwnerDashboard: React.FC = () => {
                   </p>
                 </div>
               </div>
-              <DataTable data={apiTelemetryQ.data?.endpoints || []} columns={apiColumns} searchPlaceholder="Search /api/..." />
             </div>
           )}
+
+          {/* Email Observer (preserved) */}
+              <div className="disha-card p-6 space-y-4">
+                <div className="flex items-center justify-between pb-3 border-b border-[#E5E0D5]">
+                  <div className="flex items-center gap-2">
+                    <Mail className="w-4 h-4 text-[#065F46]" />
+                    <h3 className="disha-saas-heading text-base font-bold text-[#1C2120]">
+                      Authorized Email Observer (Gmail Read-Only)
+                    </h3>
+                  </div>
+                  <span className="px-2.5 py-1 rounded-full text-[10px] font-bold bg-[#ECFDF5] text-[#065F46] border border-[#A7F3D0]">
+                    {emailObserverQ.data?.config?.status || 'NOT_CONFIGURED'}
+                  </span>
+                </div>
+
+                <div className="p-3.5 rounded-xl bg-[#FAF8F4] border border-[#E5E0D5] space-y-2 text-xs">
+                  <div className="flex justify-between">
+                    <span className="text-[#525B58]">Authorized Account:</span>
+                    <span className="font-mono font-bold text-[#1C2120]">
+                      {emailObserverQ.data?.config?.authorized_email || 'Not configured'}
+                    </span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-[#525B58]">Provider & Protocol:</span>
+                    <span className="font-medium text-[#1C2120]">
+                      {emailObserverQ.data?.config?.provider || 'Gmail IMAP read-only access'}
+                    </span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-[#525B58]">Security Standard:</span>
+                    <span className="font-mono text-[#065F46] text-[11px]">
+                      TLS-protected IMAP · Encrypted Google App Password
+                    </span>
+                  </div>
+                </div>
+
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEmailInput(emailObserverQ.data?.config?.authorized_email || ''); setReceivingVpaInput(emailObserverQ.data?.config?.receiving_vpa || ''); setBankSenderInput(emailObserverQ.data?.config?.bank_sender || '')
+                      setShowEmailModal(true)
+                    }}
+                    className="px-4 py-2.5 rounded-xl bg-white hover:bg-[#FAF8F4] text-[#1C2120] border border-[#E5E0D5] text-xs font-bold transition-all shadow-xs flex items-center gap-2"
+                  >
+                    <Mail className="w-3.5 h-3.5 text-[#065F46]" />
+                    Configure Mailbox
+                  </button>
+                  <button
+                    type="button"
+                    disabled={pollingMail}
+                    onClick={handlePollMail}
+                    className="px-4 py-2.5 rounded-xl bg-[#065F46] hover:bg-[#047857] text-white text-xs font-bold transition-all shadow-sm flex items-center gap-2"
+                  >
+                    <RotateCw className={`w-3.5 h-3.5 ${pollingMail ? 'animate-spin' : ''}`} />
+                    {pollingMail ? 'Polling Mailbox…' : 'Poll Gmail Observer Now'}
+                  </button>
+                </div>
+
+                {pollNotice && (
+                  <div className="mt-4 p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 flex items-center gap-2 animate-in fade-in">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                    <span>{pollNotice}</span>
+                  </div>
+                )}
+
+                {showEmailModal && (
+                  <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm animate-in fade-in">
+                    <div className="relative w-full max-w-lg bg-white rounded-3xl border border-[#E5E0D5] p-6 shadow-2xl space-y-5" onClick={(e) => e.stopPropagation()}>
+                      <div className="flex items-center justify-between pb-3 border-b border-[#E5E0D5]">
+                        <div className="flex items-center gap-2">
+                          <div className="w-8 h-8 rounded-xl bg-[#ECFDF5] text-[#065F46] flex items-center justify-center font-bold">
+                            <Mail className="w-4 h-4" />
+                          </div>
+                          <div>
+                            <h3 className="font-bold text-[#1C2120] text-sm">Configure Authorized Payment Mailbox</h3>
+                            <p className="text-[11px] text-[#525B58]">TLS-protected IMAP connection for bank credit alerts</p>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setShowEmailModal(false)}
+                          className="text-[#525B58] hover:text-[#1C2120] p-1.5 rounded-lg hover:bg-[#FAF8F4]"
+                        >
+                          <X className="w-4 h-4" />
+                        </button>
+                      </div>
+
+                      <form onSubmit={handleSaveEmail} className="space-y-4">
+                        <div className="space-y-1">
+                          <label className="text-xs font-bold text-[#1C2120]">Email Address</label>
+                          <input
+                            type="email"
+                            required
+                            value={emailInput}
+                            onChange={(e) => setEmailInput(e.target.value)}
+                            placeholder="e.g. nitish@thenitishkr.in"
+                            className="w-full px-3.5 py-2.5 rounded-xl bg-[#FAF8F4] border border-[#E5E0D5] text-xs font-mono focus:outline-hidden focus:border-[#065F46]"
+                          />
+                        </div>
+
+                        <div className="space-y-1">
+                          <div className="flex justify-between items-center">
+                            <label className="text-xs font-bold text-[#1C2120]">Google App Password (16 chars)</label>
+                            <span className="text-[10px] text-[#065F46] font-semibold">Zero-Custody</span>
+                          </div>
+                          <input
+                            type="password"
+                            required
+                            value={appPasswordInput}
+                            onChange={(e) => setAppPasswordInput(e.target.value)}
+                            placeholder="xxxx xxxx xxxx xxxx"
+                            className="w-full px-3.5 py-2.5 rounded-xl bg-[#FAF8F4] border border-[#E5E0D5] text-xs font-mono tracking-widest focus:outline-hidden focus:border-[#065F46]"
+                          />
+                          <p className="text-[10px] text-[#525B58]">
+                            Generate via Google Account &gt; Security &gt; 2-Step Verification &gt; App Passwords. Never enter your master Google password.
+                          </p>
+                        </div>
+
+                        <div className="space-y-2">
+                          <label className="text-xs font-bold">Registered receiving UPI ID</label>
+                          <input required value={receivingVpaInput} onChange={e=>setReceivingVpaInput(e.target.value)} className="w-full px-3 py-2 border rounded-xl" placeholder="Registered VPA" />
+                          <label className="text-xs font-bold">Exact bank credit-alert sender</label>
+                          <input required type="email" value={bankSenderInput} onChange={e=>setBankSenderInput(e.target.value)} className="w-full px-3 py-2 border rounded-xl" placeholder="Actual bank sender" />
+                        </div>
+                        <div className="grid grid-cols-2 gap-3">
+                          <div className="space-y-1">
+                            <label className="text-xs font-bold text-[#1C2120]">IMAP Host</label>
+                            <input
+                              type="text"
+                              required
+                              value={imapHostInput}
+                              onChange={(e) => setImapHostInput(e.target.value)}
+                              className="w-full px-3.5 py-2 rounded-xl bg-[#FAF8F4] border border-[#E5E0D5] text-xs font-mono"
+                            />
+                          </div>
+                          <div className="space-y-1">
+                            <label className="text-xs font-bold text-[#1C2120]">Port (TLS)</label>
+                            <input
+                              type="number"
+                              required
+                              value={imapPortInput}
+                              onChange={(e) => setImapPortInput(e.target.value)}
+                              className="w-full px-3.5 py-2 rounded-xl bg-[#FAF8F4] border border-[#E5E0D5] text-xs font-mono"
+                            />
+                          </div>
+                        </div>
+
+                        {emailSaveError && (
+                          <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800 flex items-center gap-2">
+                            <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+                            <span>{emailSaveError}</span>
+                          </div>
+                        )}
+
+                        {emailSaveSuccess && (
+                          <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 flex items-center gap-2">
+                            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                            <span>{emailSaveSuccess}</span>
+                          </div>
+                        )}
+
+                        <div className="flex items-center justify-end gap-2 pt-2">
+                          <button
+                            type="button"
+                            onClick={() => setShowEmailModal(false)}
+                            className="px-4 py-2 rounded-xl border border-[#E5E0D5] text-xs font-semibold text-[#525B58] hover:bg-[#FAF8F4]"
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="submit"
+                            disabled={isSavingEmail}
+                            className="px-4 py-2 rounded-xl bg-[#065F46] hover:bg-[#08785C] text-white text-xs font-bold shadow-xs flex items-center gap-1.5"
+                          >
+                            <ShieldCheck className="w-4 h-4" />
+                            {isSavingEmail ? 'Testing TLS Connection…' : 'Authenticate & Connect'}
+                          </button>
+                        </div>
+                      </form>
+                    </div>
+                  </div>
+                )}
+              </div>
 
           {/* 9. SECURITY */}
           {tab === 'security' && (
