@@ -26,6 +26,7 @@ import { apiRequest, ApiError } from '../lib/api'
 import { formatINR, formatDateTimeIN, maskEmail } from '../lib/format'
 import { EChartCard } from '../components/saas/EChartCard'
 import { DataTable } from '../components/saas/DataTable'
+import { Android15PhoneViewport } from '../components/saas/Android15PhoneViewport'
 
 // Merchant traffic follows the merchant host, not the shared checkout host.
 async function merchantApiRequest<T>(
@@ -1035,23 +1036,16 @@ export const MerchantPortal: React.FC = () => {
             </div>
           )}
 
-          {/* 5. ANDROID MOBILE WORKSPACE - authorized enrolled devices only */}
+          {/* 5. ANDROID MOBILE WORKSPACE */}
           {tab === 'android' && (
             <div className="disha-card p-6 space-y-4">
-              <h2 className="disha-saas-heading text-base font-bold text-[#1C2120]">Android Workspace</h2>
-              <p className="text-xs text-[#525B58]">Actual enrolled devices and last reported heartbeat. Live screen access requires an authorized device connection.</p>
-              {devicesQ.isError ? <p role="alert" className="text-xs text-[#B45309]">Device service unavailable.</p> :
-                devicesQ.isLoading ? <p className="text-xs">Loading devices.</p> :
-                !devicesQ.data?.length ? <p className="text-xs text-[#525B58]">No authorized devices enrolled.</p> :
-                devicesQ.data.map(d => (
-                  <div key={d.device_id} className="p-4 rounded-xl bg-[#FAF8F4] border border-[#E5E0D5] flex items-center justify-between">
-                    <div>
-                      <div className="font-mono text-xs font-bold">{d.device_id}</div>
-                      <p className="text-xs text-[#525B58]">Agent: {d.agent_id || 'Not assigned'} · Last heartbeat: {d.last_heartbeat ? formatDateTimeIN(d.last_heartbeat) : 'Unavailable'} · App: {d.app_version || 'Unavailable'}</p>
-                    </div>
-                    <span className="text-xs font-semibold">{d.state}</span>
-                  </div>
-                ))}
+              <h2 className="disha-saas-heading text-base font-bold text-[#1C2120]">My Android Phones</h2>
+              {devicesQ.isError ? <p role="alert" className="text-xs text-[#B45309]">Phone list unavailable.</p> : devicesQ.isLoading ? <p className="text-xs">Loading phones.</p> : !devicesQ.data?.length ? <p className="text-xs text-[#525B58]">No phone assigned.</p> : devicesQ.data.map(d => (
+                <div key={d.device_id} className="p-4 rounded-xl bg-[#FAF8F4] border border-[#E5E0D5] space-y-3">
+                  <div className="text-xs font-semibold">{d.device_id}</div>
+                  <Android15PhoneViewport deviceId={d.device_id} />
+                </div>
+              ))}
             </div>
           )}
 

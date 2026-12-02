@@ -36,6 +36,7 @@ import {
 import { apiRequest } from '../lib/api'
 import { formatINR, formatDateTimeIN, maskEmail } from '../lib/format'
 import { DataTable } from '../components/saas/DataTable'
+import { Android15PhoneViewport } from '../components/saas/Android15PhoneViewport'
 
 type AdminTab =
   | 'executive'
@@ -1024,7 +1025,8 @@ export const OwnerDashboard: React.FC = () => {
 
                 <div className="lg:col-span-5 disha-card p-6 space-y-3">
                   <h3 className="disha-saas-heading text-base font-bold">My Android Phones</h3>
-                  <p className="text-xs text-[#525B58]">Live screen unavailable. Registered phones appear below.</p>
+                  <p className="text-xs text-[#525B58]">Registered phones</p>
+                  {fleetQ.data?.fleet?.length ? <Android15PhoneViewport deviceId={fleetQ.data.fleet[0].device_id} ownerScope /> : null}
                   <DataTable data={fleetQ.data?.fleet ?? []} columns={fleetColumns} emptyMessage={fleetQ.isError ? 'Fleet unavailable.' : 'No registered devices.'} />
                 </div>
               </div>

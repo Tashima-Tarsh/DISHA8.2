@@ -3039,3 +3039,59 @@ def daace_ownership(request: Request, account_id: str):
     return {"account_id": account_id, "current_daace_id": owner, "capacity": capacity}
 
 
+# ============================================================================
+# Merchant/owner-scoped cloud Android controls; no inferred device identity.
+# ============================================================================
+from checkout.managed_android_workspace import WorkspaceRuntime, RuntimeUnavailable
+
+
+def _workspace_device(request: Request, device_id: str, authorization: Token):
+    if not DEVICE_ID.fullmatch(device_id):
+        raise HTTPException(404, "Device not found")
+    owner_scope = request.url.path.startswith("/api/super-admin/android/device/")
+    if owner_scope:
+        require_owner(request, authorization)
+        identity = None
+    else:
+        identity = merchant_id(request, authorization)
+    query = select(devices).where(devices.c.device_id == device_id)
+    if identity is not None:
+        query = query.where(devices.c.merchant_id == identity)
+    with request.app.state.engine.connect() as conn:
+        row = conn.execute(query).mappings().first()
+    if row is None or row["state"] == DEVICE_STATE_REVOKED:
+        raise HTTPException(404, "Device not found")
+    return dict(row)
+
+
+def _workspace_runtime(request, device_id, authorization):
+    row = _workspace_device(request, device_id, authorization)
+    try:
+        return row, WorkspaceRuntime.for_device(row["merchant_id"], row["device_id"])
+    except RuntimeUnavailable as exc:
+        raise HTTPException(503, str(exc)) from None
+
+
+@router.get("/android/device/{device_id}/status")
+@router.get("/super-admin/android/device/{device_id}/status")
+def merchant_device_status(request: Request, device_id: str, authorization: Token = None):
+    row = _workspace_device(request, device_id, authorization)
+    try:
+        runtime = WorkspaceRuntime.for_device(row["merchant_id"], device_id)
+        connected = runtime.probe()
+        state = "Online" if connected else "Offline"
+    except RuntimeUnavailable:
+        connected, state = False, "Action Required"
+    return {"device_id": device_id, "state": state, "connected": connected,
+            "last_heartbeat": row["last_heartbeat"], "app_version": row["app_version"]}
+
+
+@router.get("/android/device/{device_id}/live-screen")
+@router.get("/super-admin/android/device/{device_id}/live-screen")
+def merchant_device_live_screen(request: Request, device_id: str, authorization: Token = None):
+    from fastapi import Response
+    _, runtime = _workspace_runtime(request, device_id, authorization)
+    try:
+        return Response(runtime.screenshot(), media_type="image/png", headers={"Cache-Control": "no-store, private"})
+    except RuntimeUnavailable as exc:
+        raise HTTPException(503, str(exc)) from None
