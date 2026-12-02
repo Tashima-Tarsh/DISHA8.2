@@ -25,6 +25,52 @@ def _make_rs256_jwt(priv_key: rsa.RSAPrivateKey, kid: str, claims: dict) -> str:
     return f"{header}.{payload}.{_b64u(sig)}"
 
 
+def test_owner_can_link_a_clerk_login_to_an_existing_merchant(tmp_path, monkeypatch):
+    engine = create_engine("sqlite:///" + str(tmp_path / "clerk_binding.db"))
+    metadata.create_all(engine)
+    monkeypatch.setattr(app.state, "engine", engine, raising=False)
+    monkeypatch.setattr(app.state, "owner_token_hash", digest("owner-secret-token"), raising=False)
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    monkeypatch.setattr(clerk_jwt, "_load_jwks", lambda force=False: {"key": key.public_key()})
+    original, empty, other = "a" * 32, "b" * 32, "c" * 32
+    timestamp = int(time.time())
+    with engine.begin() as conn:
+        conn.execute(merchants.insert(), [
+            {"id": original, "name": "Original", "token_hash": digest("original-key"), "email": "owner@example.com"},
+            {"id": empty, "name": "Empty", "token_hash": digest("clerk:user_owner"), "email": None},
+            {"id": other, "name": "Unrelated", "token_hash": digest("clerk:user_other"), "email": None},
+        ])
+        conn.execute(orders.insert().values(
+            id="d" * 48, merchant_id=original, account_id="account", amount_minor=100,
+            created=timestamp - 10, expires=timestamp + 60, status="AWAITING_PAYMENT", mode="P2P",
+        ))
+
+    def headers(subject, **claims):
+        token = _make_rs256_jwt(key, "key", {"sub": subject, "exp": timestamp + 300, **claims})
+        return {"Authorization": f"Bearer {token}"}
+
+    client = TestClient(app)
+    path = f"/api/owner/merchants/{original}/clerk-login"
+    owner = headers("user_owner", role="superadmin")
+    other_user = headers("user_other", email="owner@example.com")
+    assert client.get("/api/merchant/overview", headers=owner).json()["merchant_id"] == empty
+    assert client.put(path, headers=other_user).status_code == 403
+    assert client.put(path, headers={"Authorization": "Bearer owner-secret-token"}).status_code == 401
+    assert client.put(path, headers=owner).json() == {"merchant_id": original}
+    assert client.put(path, headers=owner).status_code == 200
+    assert client.put(path, headers=headers("user_another_owner", role="superadmin")).status_code == 409
+    assert client.put(f"/api/owner/merchants/{other}/clerk-login", headers=owner).status_code == 409
+
+    refreshed = headers("user_owner")
+    overview = client.get("/api/merchant/overview", headers=refreshed)
+    assert overview.json()["merchant_id"] == original
+    ledger = client.get("/api/merchant/ledger", headers=refreshed)
+    assert [entry["order_id"] for entry in ledger.json()["entries"]] == ["d" * 48]
+    assert client.get("/api/merchant/overview", headers=other_user).json()["merchant_id"] == other
+    assert client.get("/api/merchant/ledger", headers=other_user).json()["entries"] == []
+    engine.dispose()
+
+
 def test_tenant_isolation_ledger_and_superadmin_rbac(tmp_path, monkeypatch):
     engine = create_engine("sqlite:///" + str(tmp_path / "saas_intel.db"))
     metadata.create_all(engine)

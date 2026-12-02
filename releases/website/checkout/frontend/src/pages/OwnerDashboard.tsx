@@ -300,6 +300,17 @@ export const OwnerDashboard: React.FC = () => {
     }
   }
 
+  const handleLinkMerchantLogin = async (merchant: { id: string; name: string }) => {
+    setNotice('')
+    try {
+      await apiRequest(`/owner/merchants/${merchant.id}/clerk-login`, getToken, { method: 'PUT' })
+      await refreshAll()
+      setNotice(`Your Merchant Portal login is linked to ${merchant.name}.`)
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : 'Unable to link the Merchant Portal login.')
+    }
+  }
+
   const handleTriggerWorkflow = async (workflowId: string) => {
     try {
       const res = await apiRequest<{ ok: boolean; status: string; latency_ms?: number }>(
@@ -661,11 +672,25 @@ export const OwnerDashboard: React.FC = () => {
                 <h3 className="disha-saas-heading text-base font-bold mb-3">Registered Merchants</h3>
                 <table className="w-full text-left text-xs disha-tabular">
                   <thead className="border-b border-[#E5E0D5] text-[#525B58]">
-                    <tr><th className="py-2 pr-4">Name</th><th className="py-2">Merchant ID</th></tr>
+                    <tr>
+                      <th className="py-2 pr-4">Name</th>
+                      <th className="py-2">Merchant ID</th>
+                      <th className="py-2">Portal login</th>
+                    </tr>
                   </thead>
                   <tbody className="divide-y divide-[#E5E0D5]/70">
                     {(merchantsQ.data || []).map((m) => (
-                      <tr key={m.id}><td className="py-2.5 pr-4 font-semibold">{m.name}</td><td className="py-2.5 font-mono text-[11px]">{m.id}</td></tr>
+                      <tr key={m.id}>
+                        <td className="py-2.5 pr-4 font-semibold">{m.name}</td>
+                        <td className="py-2.5 font-mono text-[11px]">{m.id}</td>
+                        <td className="py-2.5">
+                          <button type="button" onClick={() => handleLinkMerchantLogin(m)}
+                            aria-label={`Link my Merchant Portal login to ${m.name}`}
+                            className="font-semibold text-[#065F46] hover:underline">
+                            Link my login
+                          </button>
+                        </td>
+                      </tr>
                     ))}
                   </tbody>
                 </table>
