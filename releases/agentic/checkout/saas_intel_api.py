@@ -34,6 +34,11 @@ from checkout.agentic_storage import (
     credit_events,
     daace_instances,
     daace_certificates,
+    daace_bank_evidence,
+    email_test_config,
+    email_test_observations,
+    email_unassigned_credits,
+    email_credit_details,
     devices,
     orders,
     settlement_states,
@@ -167,60 +172,108 @@ def merchant_overview(request: Request, identity: Merchant) -> dict[str, Any]:
 # Merchant ledger - derived from real DB records
 # ------------------------------------------------------------------
 
+@router.get("/merchant/email-observer/status", response_model=dict)
+def merchant_email_observer(request: Request, identity: Merchant) -> dict[str, Any]:
+    """Expose only the observer assigned to the authenticated merchant's account."""
+    with request.app.state.engine.connect() as conn:
+        row = conn.execute(select(email_test_config.c.status, email_test_config.c.last_poll,
+            accounts.c.vpa).join(accounts, accounts.c.id == email_test_config.c.account_id)
+            .where(accounts.c.merchant_id == identity)).mappings().first()
+    return {"is_configured": row is not None, "status": row["status"] if row else "NOT_CONFIGURED",
+            "last_sync_timestamp": row["last_poll"] if row else None,
+            "receiving_vpa": row["vpa"] if row else None}
+
+
 @router.get("/merchant/ledger", response_model=dict)
 def merchant_ledger(request: Request, identity: Merchant) -> dict[str, Any]:
-    """Return chronological double-entry ledger view with running balance."""
+    """Preserve order history and expose bank credits without changing their settlement status."""
+    from checkout.email_test_pilot import payment_reference
     with request.app.state.engine.connect() as conn:
-        order_rows = conn.execute(
-            select(orders).where(orders.c.merchant_id == identity).order_by(orders.c.created.asc())
-        ).mappings().all()
-        acc_rows = conn.execute(
-            select(accounts).where(accounts.c.merchant_id == identity)
-        ).mappings().all()
+        order_rows = conn.execute(select(orders).where(orders.c.merchant_id == identity)).mappings().all()
+        acc_rows = conn.execute(select(accounts.c.id, accounts.c.vpa).where(accounts.c.merchant_id == identity)).mappings().all()
         vpa_by_acc = {a["id"]: a["vpa"] for a in acc_rows}
-
+        acc_ids = list(vpa_by_acc)
         order_ids = [r["id"] for r in order_rows]
-        settlements_by_id: dict[str, dict] = {}
-        if order_ids:
-            s_rows = conn.execute(
-                select(settlement_states).where(settlement_states.c.order_id.in_(order_ids))
-            ).mappings().all()
-            settlements_by_id = {s["order_id"]: dict(s) for s in s_rows}
-
-    running_paise = 0
-    entries: list[dict[str, Any]] = []
+        settlements = {s["order_id"]: s for s in conn.execute(select(settlement_states)
+            .where(settlement_states.c.order_id.in_(order_ids))).mappings()}
+        observations = {s["order_id"]: s for s in conn.execute(select(email_test_observations)
+            .where(email_test_observations.c.order_id.in_(order_ids),
+                   email_test_observations.c.account_id.in_(acc_ids))).mappings()}
+        names = {(s["account_id"], s["reference"], s["message_digest"]): s["payer_name"]
+                 for s in conn.execute(select(email_credit_details)
+                    .where(email_credit_details.c.account_id.in_(acc_ids))).mappings()}
+        credits = conn.execute(select(email_unassigned_credits)
+            .where(email_unassigned_credits.c.account_id.in_(acc_ids))).mappings().all()
+        instances = conn.execute(select(daace_instances).where(
+            daace_instances.c.merchant_id == identity, daace_instances.c.account_id.in_(acc_ids))).mappings().all()
+        evidence = conn.execute(select(daace_bank_evidence)
+            .where(daace_bank_evidence.c.account_id.in_(acc_ids))).mappings().all()
+    entries = []
+    seen = set()
+    def payer(account, rrn, digest):
+        return names.get((account, rrn, digest))
+    def add(account, identifier, timestamp, amount, state, rrn=None, digest=None,
+            reconciliation="PENDING", direction="CREDIT", timestamp_source="Checkout created",
+            record_kind="BANK_CREDIT", rail=None):
+        entries.append({"order_id": identifier, "timestamp": int(timestamp),
+            "timestamp_source": timestamp_source, "record_kind": record_kind, "rail": rail,
+            "direction": direction, "amount_paise": int(amount),
+            "account_vpa": vpa_by_acc.get(account, "—"), "reference": rrn or "—",
+            "payer_name": payer(account, rrn, digest), "evidence_status": state,
+            "reconciliation_state": reconciliation})
+        if rrn:
+            seen.add((account, rrn))
     for row in order_rows:
-        st = settlements_by_id.get(row["id"], {})
+        st = settlements.get(row["id"], {})
         state = st.get("state") or row["status"]
-        amt = int(row["amount_minor"] or 0)
-        is_verified = state in ("VERIFIED", "SETTLED", "CONFIRMED", "FINANCIALLY_VERIFIED")
-        is_reversed = state == "REVERSED"
-        direction = "DEBIT" if is_reversed else "CREDIT"
-
-        if is_verified:
-            running_paise += amt
-        elif is_reversed:
-            running_paise = max(0, running_paise - amt)
-
-        entries.append({
-            "order_id": row["id"],
-            "timestamp": int(row["created"]),
-            "direction": direction,
-            "amount_paise": amt,
-            "running_balance_paise": running_paise,
-            "account_vpa": vpa_by_acc.get(row["account_id"], "—"),
-            "reference": row["id"][:12],
-            "evidence_status": st.get("state") or row["status"],
-            "reconciliation_state": "RECONCILED" if is_verified else ("REVERSED" if is_reversed else "PENDING"),
-        })
-
-    entries.reverse()
-    return {
-        "merchant_id": identity,
-        "opening_balance_paise": 0,
-        "closing_balance_paise": running_paise,
-        "entries": entries[:200],
-    }
+        obs = observations.get(row["id"])
+        if obs and (obs["account_id"] != row["account_id"] or
+                    obs["order_reference"] != payment_reference(row["id"]) or
+                    obs["amount_minor"] != row["amount_minor"]):
+            obs = None
+        verified = state in ("VERIFIED", "SETTLED", "CONFIRMED", "FINANCIALLY_VERIFIED")
+        reversed_ = state == "REVERSED"
+        add(row["account_id"], row["id"], obs["sent_at"] if obs else row["created"],
+            row["amount_minor"], state, obs["reference"] if obs else None,
+            obs["message_digest"] if obs else None,
+            "RECONCILED" if verified else "REVERSED" if reversed_ else "PENDING",
+            "DEBIT" if reversed_ else "CREDIT", "Bank email time" if obs else "Checkout created",
+            record_kind="CHECKOUT_ORDER", rail=row["mode"])
+    evidence_by_match = {e["matched_daace_id"]: e for e in evidence if e["matched_daace_id"]}
+    for row in instances:
+        ev = evidence_by_match.get(row["id"])
+        rrn = row["bank_rrn"]
+        if rrn and (row["account_id"], rrn) in seen:
+            continue
+        add(row["account_id"], row["id"], row["bank_credit_timestamp"] or row["created_at"],
+            row["amount_paise"], row["state"], rrn, ev["evidence_digest"] if ev else None,
+            "OBSERVED" if rrn else "PENDING", timestamp_source="Recorded bank alert time" if rrn else "Checkout created",
+            record_kind="DAACE_SESSION")
+    for row in credits:
+        if (row["account_id"], row["reference"]) not in seen:
+            add(row["account_id"], row["reference"], row["sent_at"], row["amount_minor"],
+                "UNASSIGNED_BANK_CREDIT", row["reference"], row["message_digest"],
+                "UNMATCHED", timestamp_source="Bank email time")
+    for obs in observations.values():
+        if (obs["account_id"], obs["reference"]) not in seen:
+            add(obs["account_id"], obs["reference"], obs["sent_at"], obs["amount_minor"],
+                "UNASSIGNED_BANK_CREDIT", obs["reference"], obs["message_digest"],
+                "UNMATCHED", timestamp_source="Bank email time")
+    for ev in evidence:
+        if ev["rrn"] and (ev["account_id"], ev["rrn"]) not in seen:
+            add(ev["account_id"], ev["id"], ev["bank_credit_timestamp"], ev["amount_paise"],
+                "BANK_CREDIT_OBSERVED", ev["rrn"], ev["evidence_digest"], "UNMATCHED",
+                timestamp_source="Recorded bank alert time")
+    running_paise = 0
+    entries.sort(key=lambda item: (item["timestamp"], item["order_id"]))
+    for entry in entries:
+        if entry["reconciliation_state"] == "RECONCILED":
+            running_paise += entry["amount_paise"]
+        elif entry["reconciliation_state"] == "REVERSED":
+            running_paise = max(0, running_paise - entry["amount_paise"])
+        entry["running_balance_paise"] = running_paise
+    return {"merchant_id": identity, "opening_balance_paise": 0,
+            "closing_balance_paise": running_paise, "entries": list(reversed(entries))}
 
 
 # ------------------------------------------------------------------

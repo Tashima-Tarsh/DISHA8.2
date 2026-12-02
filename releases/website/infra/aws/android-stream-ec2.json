@@ -1,6 +1,6 @@
 {
   "AWSTemplateFormatVersion": "2010-09-09",
-  "Description": "DISHA 8.2 Dedicated EC2 Instance with Official Android Emulator (Android 15 Google Play) & ADB Bridge for Cloud Android Workspace",
+  "Description": "Candidate dedicated Android emulator host; verified KVM capability and secure transport binding required before launch",
   "Parameters": {
     "FoundationStackName": {
       "Type": "String",
@@ -9,21 +9,28 @@
     },
     "InstanceType": {
       "Type": "String",
-      "Default": "c6i.xlarge",
-      "AllowedValues": [
-        "c6i.xlarge",
-        "c6i.2xlarge",
-        "c5.xlarge",
-        "c5.2xlarge",
-        "m6i.xlarge",
-        "m5.xlarge"
-      ],
-      "Description": "EC2 Instance type supporting nested virtualization for Android Emulator (Nitro-based instances in ap-southeast-2)"
+      "Description": "Select an approved x86_64 instance type with verified KVM support"
     },
     "AdbPort": {
       "Type": "Number",
       "Default": 5555,
       "Description": "TCP ADB port exposed internally within VPC for Agentic Pay backend ADB bridge"
+    },
+    "AndroidHostAmi": {
+      "Type": "AWS::EC2::Image::Id",
+      "Description": "Approved Ubuntu x86_64 AMI for Android host"
+    },
+    "WorkspaceDeviceId": {
+      "Type": "String",
+      "AllowedPattern": "[A-Za-z0-9_-]{8,64}"
+    },
+    "WorkspaceMerchantId": {
+      "Type": "String",
+      "AllowedPattern": "[0-9a-f]{32}"
+    },
+    "AgenticTaskSecurityGroupId": {
+      "Type": "AWS::EC2::SecurityGroup::Id",
+      "Description": "Dedicated authorized backend security group"
     }
   },
   "Resources": {
@@ -51,6 +58,23 @@
             "Key": "Name",
             "Value": "disha8-2-android-host-role"
           }
+        ],
+        "Policies": [
+          {
+            "PolicyName": "SignalOwnStack",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Effect": "Allow",
+                  "Action": "cloudformation:SignalResource",
+                  "Resource": {
+                    "Fn::Sub": "arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/${AWS::StackName}/*"
+                  }
+                }
+              ]
+            }
+          }
         ]
       }
     },
@@ -76,10 +100,16 @@
         "SecurityGroupIngress": [
           {
             "IpProtocol": "tcp",
-            "FromPort": 5555,
-            "ToPort": 5555,
-            "CidrIp": "10.80.0.0/16",
-            "Description": "TCP ADB from VPC-internal Agentic Pay backend only"
+            "FromPort": {
+              "Ref": "AdbPort"
+            },
+            "ToPort": {
+              "Ref": "AdbPort"
+            },
+            "SourceSecurityGroupId": {
+              "Ref": "AgenticTaskSecurityGroupId"
+            },
+            "Description": "Dedicated backend transport only; no public ADB"
           }
         ],
         "SecurityGroupEgress": [
@@ -116,7 +146,9 @@
             "Fn::Sub": "${FoundationStackName}-PrivateSubnetA"
           }
         },
-        "ImageId": "ami-04f77a04f293b9e76",
+        "ImageId": {
+          "Ref": "AndroidHostAmi"
+        },
         "BlockDeviceMappings": [
           {
             "DeviceName": "/dev/sda1",
@@ -132,15 +164,31 @@
         "InstanceInitiatedShutdownBehavior": "stop",
         "UserData": {
           "Fn::Base64": {
-            "Fn::Sub": "#!/bin/bash\nset -euxo pipefail\n\n# Update system\napt-get update -y\napt-get upgrade -y\napt-get install -y wget curl unzip openjdk-17-jdk python3 python3-pip awscli\n\n# Install Amazon SSM Agent (already present on Amazon Linux 2, ensure on Ubuntu)\nsystemctl enable --now amazon-ssm-agent || true\n\n# Install CloudWatch agent\nwget https://s3.amazonaws.com/amazoncloudwatch-agent/ubuntu/amd64/latest/amazon-cloudwatch-agent.deb\napt-get install -y ./amazon-cloudwatch-agent.deb || true\n\n# Create Android SDK directory\nmkdir -p /opt/android-sdk/cmdline-tools\nmkdir -p /opt/android-sdk/platform-tools\nchown -R ubuntu:ubuntu /opt/android-sdk\n\n# Download Android SDK command-line tools\ncd /tmp\nwget -q https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip -o cmdline-tools.zip\nunzip -o cmdline-tools.zip -d /opt/android-sdk/cmdline-tools\nmv /opt/android-sdk/cmdline-tools/cmdline-tools /opt/android-sdk/cmdline-tools/latest\nchown -R ubuntu:ubuntu /opt/android-sdk/cmdline-tools\n\n# Set environment variables\ncat > /etc/environment.d/android-sdk.conf << 'EOF'\nANDROID_SDK_ROOT=/opt/android-sdk\nANDROID_HOME=/opt/android-sdk\nPATH=$PATH:/opt/android-sdk/cmdline-tools/latest/bin:/opt/android-sdk/platform-tools\nEOF\n\nexport ANDROID_SDK_ROOT=/opt/android-sdk\nexport ANDROID_HOME=/opt/android-sdk\nexport PATH=$PATH:/opt/android-sdk/cmdline-tools/latest/bin:/opt/android-sdk/platform-tools\n\n# Accept SDK licenses\nyes | sdkmanager --licenses > /dev/null 2>&1 || true\n\n# Install Android SDK platform tools\nsdkmanager \"platform-tools\" \"emulator\" > /dev/null 2>&1 || true\n\n# Install Android 15 (API 35) Google Play system image for x86_64\nsdkmanager \"system-images;android-35;google_apis_playstore;x86_64\" > /dev/null 2>&1 || true\n\n# Install platform\nsdkmanager \"platforms;android-35\" > /dev/null 2>&1 || true\n\n# Create Pixel 7-style AVD\nsu - ubuntu -c \"echo 'no' | avdmanager create avd -n AgenticMobile0001 -k 'system-images;android-35;google_apis_playstore;x86_64' -d 'pixel_7'\" > /dev/null 2>&1 || true\n\n# Configure AVD hardware acceleration and persistent storage\ncat >> /home/ubuntu/.android/avd/AgenticMobile0001.avd/config.ini << 'AVDCFG'\nhw.keyboard=yes\nhw.mainKeys=no\nhw.ramSize=4096\nvm.heapSize=512\ndata.file.path=/data/user-data.img\ndata.file.size=4G\nsdcard.path=/data/sdcard.img\ngpu.mode=host\ngpu.enabled=yes\nAVDCFG\nchown -R ubuntu:ubuntu /home/ubuntu/.android\n\n# Start Android Emulator in background (ADB on localhost:5555, VPC-internal only)\nsu - ubuntu -c \"nohup /opt/android-sdk/emulator/emulator -avd AgenticMobile0001 -wipe-data -no-snapshot -gpu host -accel on -qemu -enable-kvm -m 4096 -cpus 2 -noaudio -no-boot-anim -ports 5554,5555 > /var/log/android-emulator.log 2>&1 &\"\n\n# Wait for ADB to be available\nfor i in $(seq 1 60); do\n  if /opt/android-sdk/platform-tools/adb connect 127.0.0.1:5555 2>/dev/null; then\n    break\n  fi\n  sleep 5\ndone\n\n# Start CloudWatch agent\n/opt/aws/amazon-cloudwatch-agent/bin/amazon-cloudwatch-agent-ctl -a fetch-config -m ec2 -s -c file:/opt/aws/amazon-cloudwatch-agent/etc/config.json || true\n\n# Tag instance\nINSTANCE_ID=$(curl -s http://169.254.169.254/latest/meta-data/instance-id)\naws ec2 create-tags --resources $INSTANCE_ID --tags Key=Name,Value=disha8-2-android-host --region ap-southeast-2 || true\n",
+            "Fn::Sub": "#!/bin/bash\nset -euo pipefail\n[ -c /dev/kvm ] || { echo 'KVM unavailable; refusing to provision'; exit 1; }\n\n# Update system\napt-get update -y\napt-get upgrade -y\napt-get install -y wget curl unzip openjdk-17-jdk python3 python3-pip awscli\n\n# Install Amazon SSM Agent (already present on Amazon Linux 2, ensure on Ubuntu)\nsystemctl enable --now amazon-ssm-agent || true\n\n# Install CloudWatch agent\nwget https://s3.amazonaws.com/amazoncloudwatch-agent/ubuntu/amd64/latest/amazon-cloudwatch-agent.deb\napt-get install -y ./amazon-cloudwatch-agent.deb || true\n\n# Create Android SDK directory\nmkdir -p /opt/android-sdk/cmdline-tools\nmkdir -p /opt/android-sdk/platform-tools\nchown -R ubuntu:ubuntu /opt/android-sdk\n\n# Download Android SDK command-line tools\ncd /tmp\nwget -q https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip -O cmdline-tools.zip\nunzip -o cmdline-tools.zip -d /opt/android-sdk/cmdline-tools\nmv /opt/android-sdk/cmdline-tools/cmdline-tools /opt/android-sdk/cmdline-tools/latest\nchown -R ubuntu:ubuntu /opt/android-sdk/cmdline-tools\n\n# Set environment variables\ncat > /etc/environment.d/android-sdk.conf << 'EOF'\nANDROID_SDK_ROOT=/opt/android-sdk\nANDROID_HOME=/opt/android-sdk\nPATH=$PATH:/opt/android-sdk/cmdline-tools/latest/bin:/opt/android-sdk/platform-tools\nEOF\n\nexport ANDROID_SDK_ROOT=/opt/android-sdk\nexport ANDROID_HOME=/opt/android-sdk\nexport PATH=$PATH:/opt/android-sdk/cmdline-tools/latest/bin:/opt/android-sdk/platform-tools\n\n# Accept SDK licenses\nyes | sdkmanager --licenses > /dev/null 2>&1 || true\n\n# Install Android SDK platform tools\nsdkmanager \"platform-tools\" \"emulator\" > /dev/null 2>&1\n\n# Install Android 15 (API 35) Google Play system image for x86_64\nsdkmanager \"system-images;android-35;google_apis_playstore;x86_64\" > /dev/null 2>&1\n\n# Install platform\nsdkmanager \"platforms;android-35\" > /dev/null 2>&1 || true\n\n# Create Pixel 7-style AVD\nsu - ubuntu -c \"echo 'no' | avdmanager create avd -n AgenticMobile0001 -k 'system-images;android-35;google_apis_playstore;x86_64' -d 'pixel_7'\" > /dev/null 2>&1\n\n# Configure AVD hardware acceleration and persistent storage\ncat >> /home/ubuntu/.android/avd/AgenticMobile0001.avd/config.ini << 'AVDCFG'\nhw.keyboard=yes\nhw.mainKeys=no\nhw.ramSize=4096\nvm.heapSize=512\ndata.file.size=4G\ngpu.mode=swiftshader_indirect\ngpu.enabled=yes\nAVDCFG\nchown -R ubuntu:ubuntu /home/ubuntu/.android\n\n# Start Android Emulator in background (ADB on localhost:5555, VPC-internal only)\nsu - ubuntu -c \"nohup /opt/android-sdk/emulator/emulator -avd AgenticMobile0001 -no-snapshot -gpu swiftshader_indirect -accel on -qemu -enable-kvm -m 4096 -cpus 2 -noaudio -no-boot-anim -ports 5554,5555 > /var/log/android-emulator.log 2>&1 &\"\n\n# Wait for ADB to be available\nfor i in $(seq 1 60); do\n  if /opt/android-sdk/platform-tools/adb connect 127.0.0.1:5555 2>/dev/null; then\n    break\n  fi\n  sleep 5\ndone\n\n# Start CloudWatch agent\n/opt/aws/amazon-cloudwatch-agent/bin/amazon-cloudwatch-agent-ctl -a fetch-config -m ec2 -s -c file:/opt/aws/amazon-cloudwatch-agent/etc/config.json || true\n\n# Runtime readiness requires a real boot and an independently verified dedicated transport.\nfor i in $(seq 1 120); do\n  if [ \"$(/opt/android-sdk/platform-tools/adb -s emulator-5554 shell getprop sys.boot_completed 2>/dev/null || true)\" = 1 ]; then\n    aws cloudformation signal-resource --stack-name '${AWS::StackName}' --logical-resource-id AndroidHostInstance --unique-id '${WorkspaceDeviceId}' --status SUCCESS --region '${AWS::Region}'\n    exit 0\n  fi\n  sleep 5\ndone\nexit 1\n"
           }
         },
         "Tags": [
           {
             "Key": "Name",
             "Value": "disha8-2-android-host"
+          },
+          {
+            "Key": "DishaWorkspaceDeviceId",
+            "Value": {
+              "Ref": "WorkspaceDeviceId"
+            }
+          },
+          {
+            "Key": "DishaWorkspaceMerchantId",
+            "Value": {
+              "Ref": "WorkspaceMerchantId"
+            }
           }
-        ]
+        ],
+        "MetadataOptions": {
+          "HttpTokens": "required",
+          "HttpEndpoint": "enabled"
+        }
       },
       "Metadata": {
         "AWS::CloudFormation::Init": {}
@@ -148,20 +196,6 @@
       "CreationPolicy": {
         "ResourceSignal": {
           "Timeout": "PT30M"
-        }
-      },
-      "UpdatePolicy": {
-        "AutoScalingRollingUpdate": {
-          "PauseTime": "PT1M",
-          "WaitOnResourceSignals": true
-        }
-      }
-    },
-    "AndroidHostAutoRecovery": {
-      "Type": "AWS::EC2::InstanceRecoveryAttribute",
-      "Properties": {
-        "InstanceId": {
-          "Ref": "AndroidHostInstance"
         }
       }
     }
@@ -199,7 +233,7 @@
           ]
         ]
       },
-      "Description": "VPC-internal ADB endpoint for Agentic Pay backend"
+      "Description": "Candidate private endpoint; not proof of authenticated transport or Android readiness"
     }
   }
 }

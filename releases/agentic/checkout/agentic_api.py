@@ -2995,29 +2995,36 @@ def daace_ownership(request: Request, account_id: str):
 
 
 # ============================================================================
-# Merchant-scoped Android device screen and control
+# Merchant/owner-scoped cloud Android controls; no inferred device identity.
 # ============================================================================
-
-from checkout.android_bridge import android_bridge
-
-
-def _device_user_state(db_state: str, hb: int | None, now_ts: int) -> str:
-    """Map internal device state to a simple user-facing connection state."""
-    if db_state == DEVICE_STATE_REVOKED:
-        return "Action Required"
-    if db_state == DEVICE_STATE_ENROLLMENT_PENDING:
-        return "Not Assigned"
-    if db_state == DEVICE_STATE_OFFLINE:
-        return "Offline"
-    if db_state == DEVICE_STATE_ONLINE:
-        if hb is None or now_ts - hb > HEARTBEAT_OFFLINE_TIMEOUT:
-            return "Offline"
-        return "Online"
-    return "Offline"
+from checkout.managed_android_workspace import WorkspaceRuntime, RuntimeUnavailable
 
 
-class DeviceScreenInput(BaseModel):
-    pass
+def _workspace_device(request: Request, device_id: str, authorization: Token):
+    if not DEVICE_ID.fullmatch(device_id):
+        raise HTTPException(404, "Device not found")
+    owner_scope = request.url.path.startswith("/api/super-admin/android/device/")
+    if owner_scope:
+        require_owner(request, authorization)
+        identity = None
+    else:
+        identity = merchant_id(request, authorization)
+    query = select(devices).where(devices.c.device_id == device_id)
+    if identity is not None:
+        query = query.where(devices.c.merchant_id == identity)
+    with request.app.state.engine.connect() as conn:
+        row = conn.execute(query).mappings().first()
+    if row is None or row["state"] == DEVICE_STATE_REVOKED:
+        raise HTTPException(404, "Device not found")
+    return dict(row)
+
+
+def _workspace_runtime(request, device_id, authorization):
+    row = _workspace_device(request, device_id, authorization)
+    try:
+        return row, WorkspaceRuntime.for_device(row["merchant_id"], row["device_id"])
+    except RuntimeUnavailable as exc:
+        raise HTTPException(503, str(exc)) from None
 
 
 class DeviceTapInput(BaseModel):
@@ -3042,198 +3049,94 @@ class DeviceTextInput(BaseModel):
 
 
 class DeviceLaunchAppInput(BaseModel):
-    package: str = Field(min_length=1, max_length=256)
+    package: str = Field(min_length=1, max_length=256, pattern=r"^[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)+$")
 
 
-@router.get("/android/device/{device_id}/status", response_model=dict)
-def merchant_device_status(request: Request, device_id: str, identity: Merchant):
-    """Return the merchant's assigned device connection status.
-
-    Simple user-facing states only: Ready, Starting, Online, Offline,
-    Connecting, Restarting, Action Required, Not Assigned.
-    """
-    if not DEVICE_ID.fullmatch(device_id):
-        raise HTTPException(404, "Device not found")
-    now_ts = now()
-    with request.app.state.engine.connect() as conn:
-        row = conn.execute(select(devices).where(
-            devices.c.device_id == device_id,
-            devices.c.merchant_id == identity,
-        )).mappings().first()
-    if row is None:
-        raise HTTPException(404, "Device not found")
-    return {
-        "device_id": row["device_id"],
-        "state": _device_user_state(row["state"], row["last_heartbeat"], now_ts),
-        "connected": row["state"] == DEVICE_STATE_ONLINE,
-        "last_heartbeat": row["last_heartbeat"],
-        "app_version": row["app_version"],
-    }
+@router.get("/android/device/{device_id}/status")
+@router.get("/super-admin/android/device/{device_id}/status")
+def merchant_device_status(request: Request, device_id: str, authorization: Token = None):
+    row = _workspace_device(request, device_id, authorization)
+    try:
+        runtime = WorkspaceRuntime.for_device(row["merchant_id"], device_id)
+        connected = runtime.probe()
+        state = "Online" if connected else "Offline"
+    except RuntimeUnavailable:
+        connected, state = False, "Action Required"
+    return {"device_id": device_id, "state": state, "connected": connected,
+            "last_heartbeat": row["last_heartbeat"], "app_version": row["app_version"]}
 
 
-@router.get("/android/device/{device_id}/live-screen", response_model=dict)
-def merchant_device_live_screen(request: Request, device_id: str, identity: Merchant):
-    """Return live screen capture for the merchant's assigned device."""
-    if not DEVICE_ID.fullmatch(device_id):
-        raise HTTPException(404, "Device not found")
-    with request.app.state.engine.connect() as conn:
-        row = conn.execute(select(devices).where(
-            devices.c.device_id == device_id,
-            devices.c.merchant_id == identity,
-        )).mappings().first()
-    if row is None:
-        raise HTTPException(404, "Device not found")
-    img_bytes = android_bridge.capture_screenshot()
-    if img_bytes:
-        from fastapi import Response
-        return Response(content=img_bytes, media_type="image/png")
-    return {"screen": None, "state": "Offline"}
+@router.get("/android/device/{device_id}/live-screen")
+@router.get("/super-admin/android/device/{device_id}/live-screen")
+def merchant_device_live_screen(request: Request, device_id: str, authorization: Token = None):
+    from fastapi import Response
+    _, runtime = _workspace_runtime(request, device_id, authorization)
+    try:
+        return Response(runtime.screenshot(), media_type="image/png", headers={"Cache-Control": "no-store, private"})
+    except RuntimeUnavailable as exc:
+        raise HTTPException(503, str(exc)) from None
 
 
-@router.post("/android/device/{device_id}/tap", response_model=dict)
-def merchant_device_tap(request: Request, device_id: str, body: DeviceTapInput, identity: Merchant):
-    """Send tap to the merchant's assigned Android device."""
-    if not DEVICE_ID.fullmatch(device_id):
-        raise HTTPException(404, "Device not found")
-    with request.app.state.engine.connect() as conn:
-        row = conn.execute(select(devices).where(
-            devices.c.device_id == device_id,
-            devices.c.merchant_id == identity,
-        )).mappings().first()
-    if row is None:
-        raise HTTPException(404, "Device not found")
-    success = android_bridge.send_tap(body.x, body.y)
-    return {"success": success, "x": body.x, "y": body.y}
+def _workspace_command(request, device_id, authorization, command):
+    _, runtime = _workspace_runtime(request, device_id, authorization)
+    try:
+        runtime.command(command)
+    except RuntimeUnavailable as exc:
+        raise HTTPException(503, str(exc)) from None
+    return {"success": True}
 
 
-@router.post("/android/device/{device_id}/swipe", response_model=dict)
-def merchant_device_swipe(request: Request, device_id: str, body: DeviceSwipeInput, identity: Merchant):
-    """Send swipe to the merchant's assigned Android device."""
-    if not DEVICE_ID.fullmatch(device_id):
-        raise HTTPException(404, "Device not found")
-    with request.app.state.engine.connect() as conn:
-        row = conn.execute(select(devices).where(
-            devices.c.device_id == device_id,
-            devices.c.merchant_id == identity,
-        )).mappings().first()
-    if row is None:
-        raise HTTPException(404, "Device not found")
-    success = android_bridge.send_swipe(body.x1, body.y1, body.x2, body.y2, body.duration_ms)
-    return {"success": success, "from": [body.x1, body.y1], "to": [body.x2, body.y2]}
+@router.post("/android/device/{device_id}/tap")
+@router.post("/super-admin/android/device/{device_id}/tap")
+def merchant_device_tap(request: Request, device_id: str, body: DeviceTapInput, authorization: Token = None):
+    return _workspace_command(request, device_id, authorization, ["input", "tap", str(body.x), str(body.y)])
 
 
-@router.post("/android/device/{device_id}/key", response_model=dict)
-def merchant_device_key(request: Request, device_id: str, body: DeviceKeyInput, identity: Merchant):
-    """Send Android hardware key to the merchant's assigned device."""
-    if not DEVICE_ID.fullmatch(device_id):
-        raise HTTPException(404, "Device not found")
-    with request.app.state.engine.connect() as conn:
-        row = conn.execute(select(devices).where(
-            devices.c.device_id == device_id,
-            devices.c.merchant_id == identity,
-        )).mappings().first()
-    if row is None:
-        raise HTTPException(404, "Device not found")
-    success = android_bridge.send_key(body.keycode)
-    return {"success": success, "keycode": body.keycode}
+@router.post("/android/device/{device_id}/swipe")
+@router.post("/super-admin/android/device/{device_id}/swipe")
+def merchant_device_swipe(request: Request, device_id: str, body: DeviceSwipeInput, authorization: Token = None):
+    return _workspace_command(request, device_id, authorization, ["input", "swipe", str(body.x1), str(body.y1), str(body.x2), str(body.y2), str(body.duration_ms)])
 
 
-@router.post("/android/device/{device_id}/text", response_model=dict)
-def merchant_device_text(request: Request, device_id: str, body: DeviceTextInput, identity: Merchant):
-    """Send text input to the merchant's assigned Android device."""
-    if not DEVICE_ID.fullmatch(device_id):
-        raise HTTPException(404, "Device not found")
-    with request.app.state.engine.connect() as conn:
-        row = conn.execute(select(devices).where(
-            devices.c.device_id == device_id,
-            devices.c.merchant_id == identity,
-        )).mappings().first()
-    if row is None:
-        raise HTTPException(404, "Device not found")
-    success = android_bridge.send_text(body.text)
-    return {"success": success, "text": body.text}
+@router.post("/android/device/{device_id}/key")
+@router.post("/super-admin/android/device/{device_id}/key")
+def merchant_device_key(request: Request, device_id: str, body: DeviceKeyInput, authorization: Token = None):
+    return _workspace_command(request, device_id, authorization, ["input", "keyevent", str(body.keycode)])
 
 
-@router.post("/android/device/{device_id}/launch-app", response_model=dict)
-def merchant_device_launch_app(request: Request, device_id: str, body: DeviceLaunchAppInput, identity: Merchant):
-    """Launch an app on the merchant's assigned Android device."""
-    if not DEVICE_ID.fullmatch(device_id):
-        raise HTTPException(404, "Device not found")
-    with request.app.state.engine.connect() as conn:
-        row = conn.execute(select(devices).where(
-            devices.c.device_id == device_id,
-            devices.c.merchant_id == identity,
-        )).mappings().first()
-    if row is None:
-        raise HTTPException(404, "Device not found")
-    success = android_bridge.launch_app(body.package)
-    return {"success": success, "package": body.package}
+@router.post("/android/device/{device_id}/text")
+@router.post("/super-admin/android/device/{device_id}/text")
+def merchant_device_text(request: Request, device_id: str, body: DeviceTextInput, authorization: Token = None):
+    return _workspace_command(request, device_id, authorization, ["input", "text", body.text.replace(" ", "%s")])
 
 
-class DevicePowerInput(BaseModel):
-    pass
+@router.post("/android/device/{device_id}/launch-app")
+@router.post("/super-admin/android/device/{device_id}/launch-app")
+def merchant_device_launch_app(request: Request, device_id: str, body: DeviceLaunchAppInput, authorization: Token = None):
+    return _workspace_command(request, device_id, authorization, ["monkey", "-p", body.package, "-c", "android.intent.category.LAUNCHER", "1"])
 
 
-@router.post("/android/device/{device_id}/start", response_model=dict)
-def merchant_device_start(request: Request, device_id: str, identity: Merchant):
-    """Start the merchant's assigned Android phone."""
-    if not DEVICE_ID.fullmatch(device_id):
-        raise HTTPException(404, "Device not found")
-    now_ts = now()
-    with request.app.state.engine.begin() as conn:
-        row = conn.execute(select(devices).where(
-            devices.c.device_id == device_id,
-            devices.c.merchant_id == identity,
-        )).mappings().first()
-        if row is None:
-            raise HTTPException(404, "Device not found")
-        conn.execute(devices.update().where(devices.c.device_id == device_id).values(
-            state=DEVICE_STATE_ONLINE, last_heartbeat=now_ts,
-        ))
-        event(conn, identity, "DEVICE_STARTED")
-    return {"device_id": device_id, "state": "Starting", "started_at": now_ts}
+def _workspace_power(request, device_id, authorization, operation):
+    _, runtime = _workspace_runtime(request, device_id, authorization)
+    try:
+        return runtime.power(operation)
+    except RuntimeUnavailable as exc:
+        raise HTTPException(503, str(exc)) from None
 
 
-@router.post("/android/device/{device_id}/stop", response_model=dict)
-def merchant_device_stop(request: Request, device_id: str, identity: Merchant):
-    """Stop the merchant's assigned Android phone."""
-    if not DEVICE_ID.fullmatch(device_id):
-        raise HTTPException(404, "Device not found")
-    now_ts = now()
-    with request.app.state.engine.begin() as conn:
-        row = conn.execute(select(devices).where(
-            devices.c.device_id == device_id,
-            devices.c.merchant_id == identity,
-        )).mappings().first()
-        if row is None:
-            raise HTTPException(404, "Device not found")
-        conn.execute(devices.update().where(devices.c.device_id == device_id).values(
-            state=DEVICE_STATE_OFFLINE,
-        ))
-        event(conn, identity, "DEVICE_STOPPED")
-    return {"device_id": device_id, "state": "Offline", "stopped_at": now_ts}
+@router.post("/android/device/{device_id}/start")
+@router.post("/super-admin/android/device/{device_id}/start")
+def merchant_device_start(request: Request, device_id: str, authorization: Token = None):
+    return _workspace_power(request, device_id, authorization, "start")
 
 
-@router.post("/android/device/{device_id}/restart", response_model=dict)
-def merchant_device_restart(request: Request, device_id: str, identity: Merchant):
-    """Restart the merchant's assigned Android phone."""
-    if not DEVICE_ID.fullmatch(device_id):
-        raise HTTPException(404, "Device not found")
-    now_ts = now()
-    with request.app.state.engine.begin() as conn:
-        row = conn.execute(select(devices).where(
-            devices.c.device_id == device_id,
-            devices.c.merchant_id == identity,
-        )).mappings().first()
-        if row is None:
-            raise HTTPException(404, "Device not found")
-        conn.execute(devices.update().where(devices.c.device_id == device_id).values(
-            state=DEVICE_STATE_OFFLINE, last_heartbeat=None,
-        ))
-        conn.execute(devices.update().where(devices.c.device_id == device_id).values(
-            state=DEVICE_STATE_ONLINE, last_heartbeat=now_ts,
-        ))
-        event(conn, identity, "DEVICE_RESTARTED")
-    return {"device_id": device_id, "state": "Restarting", "restarted_at": now_ts}
+@router.post("/android/device/{device_id}/stop")
+@router.post("/super-admin/android/device/{device_id}/stop")
+def merchant_device_stop(request: Request, device_id: str, authorization: Token = None):
+    return _workspace_power(request, device_id, authorization, "stop")
 
 
+@router.post("/android/device/{device_id}/restart")
+@router.post("/super-admin/android/device/{device_id}/restart")
+def merchant_device_restart(request: Request, device_id: str, authorization: Token = None):
+    return _workspace_power(request, device_id, authorization, "restart")

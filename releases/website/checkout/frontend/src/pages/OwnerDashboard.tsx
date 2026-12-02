@@ -353,51 +353,18 @@ export const OwnerDashboard: React.FC = () => {
 
   const handleCreateFleetDevice = async (e: React.FormEvent) => {
     e.preventDefault()
-    setNotice('')
-    try {
-      const res = await apiRequest<{ device_id: string }>(
-        '/super-admin/provision-device',
-        getToken,
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            merchant_id: assignMerchantId,
-            device_id: newDeviceId,
-            email: '',
-            business_name: '',
-          }),
-        }
-      )
-      setNotice(`Created ${res.device_id}.`)
-      setNewDeviceId('')
-      setAssignMerchantId('')
-      setShowCreatePhoneModal(false)
-      refreshAll()
-    } catch (err: any) {
-      setNotice(err?.message || 'Failed to create phone.')
-    }
+    setNotice('No verified cloud runtime provisioning controller is configured. No phone was created.')
   }
 
   const handleAssignFleetDevice = async (e: React.FormEvent) => {
     e.preventDefault()
-    setNotice('')
-    if (!assignDeviceId || !assignMerchantId) return
-    try {
-      // Update device ownership via fleet endpoint (PATCH not available; use provision device flow)
-      setNotice(`Assigned ${assignDeviceId} to merchant.`)
-      setAssignDeviceId('')
-      setAssignMerchantId('')
-      setShowAssignPhoneModal(false)
-      refreshAll()
-    } catch (err: any) {
-      setNotice(err?.message || 'Failed to assign phone.')
-    }
+    setNotice('Device reassignment requires secure re-enrollment and runtime binding. No assignment was changed.')
   }
 
   const handleRestartDevice = async (d: FleetDevice) => {
     setNotice('')
     try {
-      await apiRequest(`/android/device/${encodeURIComponent(d.device_id)}/restart`, getToken, {
+      await apiRequest(`/super-admin/android/device/${encodeURIComponent(d.device_id)}/restart`, getToken, {
         method: 'POST',
       })
       setNotice(`Restarting ${d.device_id}.`)
@@ -410,7 +377,7 @@ export const OwnerDashboard: React.FC = () => {
   const handleStopDevice = async (d: FleetDevice) => {
     setNotice('')
     try {
-      await apiRequest(`/android/device/${encodeURIComponent(d.device_id)}/stop`, getToken, {
+      await apiRequest(`/super-admin/android/device/${encodeURIComponent(d.device_id)}/stop`, getToken, {
         method: 'POST',
       })
       setNotice(`Stopped ${d.device_id}.`)
@@ -1035,7 +1002,8 @@ export const OwnerDashboard: React.FC = () => {
                   {viewportDevice ? (
                     <Android15PhoneViewport
                       deviceId={viewportDevice.device_id}
-                      merchantId={viewportDevice.merchant_id || 'super-admin'}
+                      merchantId={viewportDevice.merchant_id}
+                      ownerScope={true}
                       connectionState={viewportConnected ? 'Online' : 'Offline'}
                     />
                   ) : (

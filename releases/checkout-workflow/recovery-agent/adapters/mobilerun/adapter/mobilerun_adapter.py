@@ -42,6 +42,9 @@ class MobilerunAdapter:
         self.port = ADB_PORT
         self._connected = False
         self._last_status_check = 0
+        self.bound_merchant = os.getenv("MOBILERUN_BOUND_MERCHANT_ID")
+        self.bound_device = os.getenv("MOBILERUN_BOUND_DEVICE_ID")
+        self.expected_serial = os.getenv("MOBILERUN_EXPECTED_SERIAL")
 
     def _run_adb(self, args: list[str], timeout: int = 5) -> subprocess.CompletedProcess:
         cmd = [ADB_BIN, "-s", f"{self.host}:{self.port}"] + args
@@ -49,13 +52,17 @@ class MobilerunAdapter:
 
     def _ensure_connected(self) -> bool:
         """Connect ADB client to the Android emulator TCP socket."""
+        if not (self.bound_merchant and self.bound_device and self.expected_serial):
+            return False
         try:
             res = subprocess.run(
                 [ADB_BIN, "connect", f"{self.host}:{self.port}"],
                 capture_output=True, text=True, timeout=3,
             )
             output = (res.stdout or "") + (res.stderr or "")
-            self._connected = "connected" in output.lower() or "already" in output.lower()
+            state = self._run_adb(["get-state"], timeout=3)
+            serial = self._run_adb(["shell", "getprop", "ro.serialno"], timeout=3)
+            self._connected = state.returncode == 0 and state.stdout.strip() == "device" and serial.returncode == 0 and serial.stdout.strip() == self.expected_serial
             return self._connected
         except Exception as e:
             log.debug("ADB connect failed: %s", e)
@@ -71,7 +78,7 @@ class MobilerunAdapter:
             self._last_status_check = now
         return {
             "adapter_name": "mobilerun",
-            "configured": True,
+            "configured": bool(self.bound_merchant and self.bound_device and self.expected_serial),
             "reachable": connected,
             "adb_endpoint": f"{self.host}:{self.port}",
             "connected": connected,
@@ -90,6 +97,8 @@ class MobilerunAdapter:
           - launch_app: launch app by package name
           - device_status: get device connection status
         """
+        if not self.bound_device or not self.bound_merchant or task_payload.get("device_id") != self.bound_device or task_payload.get("merchant_id") != self.bound_merchant:
+            return {"status": "FAILED", "error_message": "Dedicated runtime binding required", "task_type": task_type}
         if not self._ensure_connected():
             return {
                 "status": "FAILED",
@@ -99,8 +108,8 @@ class MobilerunAdapter:
 
         try:
             if task_type == "screen_capture":
-                res = self._run_adb(["exec-out", "screencap", "-p"], timeout=5)
-                if res.returncode == 0 and len(res.stdout) > 1024:
+                res = subprocess.run([ADB_BIN, "-s", f"{self.host}:{self.port}", "exec-out", "screencap", "-p"], capture_output=True, timeout=5)
+                if res.returncode == 0 and res.stdout.startswith(b"\x89PNG\r\n\x1a\n"):
                     import base64
                     png_bytes = res.stdout if isinstance(res.stdout, bytes) else res.stdout.encode("latin-1")
                     return {
@@ -157,18 +166,21 @@ class MobilerunAdapter:
 
             elif task_type == "text_input":
                 text = str(task_payload.get("text", ""))
-                safe_text = text.replace(" ", "%s").replace("'", "\\'")
+                import shlex
+                safe_text = shlex.quote(text.replace(" ", "%s"))
                 res = self._run_adb(
                     ["shell", "input", "text", safe_text], timeout=3
                 )
                 return {
                     "status": "COMPLETED" if res.returncode == 0 else "FAILED",
-                    "text": text,
                     "task_type": task_type,
                 }
 
             elif task_type == "launch_app":
+                import re
                 package = str(task_payload.get("package", ""))
+                if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)+", package):
+                    return {"status": "FAILED", "error_message": "Invalid package", "task_type": task_type}
                 res = self._run_adb(
                     ["shell", "monkey", "-p", package,
                      "-c", "android.intent.category.LAUNCHER", "1"],

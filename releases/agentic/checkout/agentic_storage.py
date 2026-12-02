@@ -130,6 +130,14 @@ email_unassigned_credits = Table(
     Column("sent_at", BigInteger, nullable=False),
     Column("observed_at", BigInteger, nullable=False),
 )
+# Display-only metadata from authenticated bank messages. Never settlement evidence.
+email_credit_details = Table(
+    "ap_email_credit_details", metadata,
+    Column("message_digest", String(64), primary_key=True),
+    Column("account_id", ForeignKey("ap_accounts.id"), nullable=False, index=True),
+    Column("reference", String(12), nullable=False),
+    Column("payer_name", String(150), nullable=False),
+)
 # First-party bank-credit test callbacks are separate from order callbacks.
 email_credit_callbacks = Table(
     "ap_email_credit_callbacks", metadata,

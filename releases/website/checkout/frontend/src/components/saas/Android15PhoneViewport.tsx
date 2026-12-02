@@ -23,6 +23,7 @@ import { apiRequest, ApiError, API_ORIGIN } from '../../lib/api'
 export interface Android15PhoneViewportProps {
   deviceId?: string
   merchantId?: string
+  ownerScope?: boolean
   connectionState?: 'Ready' | 'Starting' | 'Online' | 'Offline' | 'Connecting' | 'Restarting' | 'Action Required' | 'Not Assigned'
   redactScreen?: boolean
   onToggleRedact?: () => void
@@ -31,20 +32,23 @@ export interface Android15PhoneViewportProps {
 type ViewportMode = 'live_stream' | 'offline'
 
 export const Android15PhoneViewport: React.FC<Android15PhoneViewportProps> = ({
-  deviceId = 'AgenticMobile0001',
-  merchantId = 'merchant-0001',
+  deviceId,
+  merchantId,
+  ownerScope = false,
   connectionState = 'Not Assigned',
   redactScreen = false,
   onToggleRedact,
 }) => {
   const { getToken, isSignedIn } = useAuth()
-  const [mode, setMode] = useState<ViewportMode>('live_stream')
+  const [mode, setMode] = useState<ViewportMode>('offline')
   const [screenTimestamp, setScreenTimestamp] = useState<number>(Date.now())
   const [inputText, setInputText] = useState<string>('')
   const [actionFeedback, setActionFeedback] = useState<string | null>(null)
   const [deviceStatus, setDeviceStatus] = useState<string>('Not Assigned')
   const [deviceConnected, setDeviceConnected] = useState<boolean>(false)
   const screenRef = useRef<HTMLDivElement>(null)
+  const [screenUrl, setScreenUrl] = useState<string | null>(null)
+  const devicePath = `${ownerScope ? '/super-admin' : ''}/android/device/${encodeURIComponent(deviceId || '')}`
 
   // Clock
   useEffect(() => {
@@ -63,7 +67,7 @@ export const Android15PhoneViewport: React.FC<Android15PhoneViewportProps> = ({
       if (!deviceId || !isSignedIn) return
       try {
         const status = await apiRequest<{ device_id: string; state: string; connected: boolean; last_heartbeat?: number }>(
-          `/android/device/${encodeURIComponent(deviceId)}/status`,
+          `${devicePath}/status`,
           getToken,
         )
         if (isMounted) {
@@ -89,7 +93,34 @@ export const Android15PhoneViewport: React.FC<Android15PhoneViewportProps> = ({
       isMounted = false
       clearInterval(timer)
     }
-  }, [deviceId, isSignedIn, getToken, mode])
+  }, [deviceId, isSignedIn, getToken, mode, ownerScope])
+
+  useEffect(() => {
+    let active = true
+    let frame: string | null = null
+    const controller = new AbortController()
+    setScreenUrl(null)
+    if (!deviceId || !deviceConnected || redactScreen || !isSignedIn) return () => controller.abort()
+    const capture = async () => {
+      try {
+        const token = await getToken()
+        if (!token) throw new Error('Session unavailable')
+        const res = await fetch(`${API_ORIGIN}/api${devicePath}/live-screen`, { headers: { Authorization: `Bearer ${token}` }, cache: 'no-store', signal: controller.signal })
+        if (!res.ok || !res.headers.get('content-type')?.startsWith('image/png')) throw new Error('Screen unavailable')
+        const blob = await res.blob()
+        if (!active) return
+        const next = URL.createObjectURL(blob)
+        if (frame) URL.revokeObjectURL(frame)
+        frame = next
+        setScreenUrl(next)
+      } catch {
+        if (active) { if (frame) URL.revokeObjectURL(frame); frame = null; setScreenUrl(null) }
+      }
+    }
+    void capture()
+    const timer = setInterval(capture, 2000)
+    return () => { active = false; controller.abort(); clearInterval(timer); if (frame) URL.revokeObjectURL(frame) }
+  }, [deviceId, deviceConnected, devicePath, isSignedIn, redactScreen, getToken, screenTimestamp])
 
   const showFeedback = (msg: string) => {
     setActionFeedback(msg)
@@ -97,19 +128,23 @@ export const Android15PhoneViewport: React.FC<Android15PhoneViewportProps> = ({
   }
 
   const handleScreenClick = async (e: React.MouseEvent<HTMLDivElement>) => {
-    if (mode !== 'live_stream' || !screenRef.current || !deviceId) return
-    const rect = screenRef.current.getBoundingClientRect()
-    const clickX = e.clientX - rect.left
-    const clickY = e.clientY - rect.top
-    const androidX = Math.round((clickX / rect.width) * 1080)
-    const androidY = Math.round((clickY / rect.height) * 2400)
+    if (mode !== 'live_stream' || !screenRef.current || !deviceId || !deviceConnected || redactScreen || !screenUrl) return
+    const img = screenRef.current.querySelector('img')
+    if (!img?.naturalWidth || !img.naturalHeight) return
+    const rect = img.getBoundingClientRect()
+    const scale = Math.min(rect.width / img.naturalWidth, rect.height / img.naturalHeight)
+    const x = e.clientX - rect.left - (rect.width - img.naturalWidth * scale) / 2
+    const y = e.clientY - rect.top - (rect.height - img.naturalHeight * scale) / 2
+    if (x < 0 || y < 0 || x >= img.naturalWidth * scale || y >= img.naturalHeight * scale) return
+    const androidX = Math.floor(x / scale)
+    const androidY = Math.floor(y / scale)
 
     try {
-      showFeedback(`Tapped (${androidX}, ${androidY})`)
-      await apiRequest(`/android/device/${encodeURIComponent(deviceId)}/tap`, getToken, {
+      await apiRequest(`${devicePath}/tap`, getToken, {
         method: 'POST',
         body: JSON.stringify({ x: androidX, y: androidY }),
       })
+      showFeedback("Tap delivered")
       setTimeout(() => setScreenTimestamp(Date.now()), 300)
     } catch (err) {
       console.error('Tap failed:', err)
@@ -117,10 +152,10 @@ export const Android15PhoneViewport: React.FC<Android15PhoneViewportProps> = ({
   }
 
   const handleKeyevent = async (keycode: number, label: string) => {
-    if (!deviceId) return
+    if (!deviceId || !deviceConnected || redactScreen) return
     showFeedback(`Key: ${label}`)
     try {
-      await apiRequest(`/android/device/${encodeURIComponent(deviceId)}/key`, getToken, {
+      await apiRequest(`${devicePath}/key`, getToken, {
         method: 'POST',
         body: JSON.stringify({ keycode }),
       })
@@ -132,12 +167,11 @@ export const Android15PhoneViewport: React.FC<Android15PhoneViewportProps> = ({
 
   const handleSendText = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!inputText.trim() || !deviceId) return
+    if (!inputText.trim() || !deviceId || !deviceConnected || redactScreen) return
     const textToSend = inputText
     setInputText('')
-    showFeedback(`Typed: "${textToSend}"`)
     try {
-      await apiRequest(`/android/device/${encodeURIComponent(deviceId)}/text`, getToken, {
+      await apiRequest(`${devicePath}/text`, getToken, {
         method: 'POST',
         body: JSON.stringify({ text: textToSend }),
       })
@@ -148,10 +182,10 @@ export const Android15PhoneViewport: React.FC<Android15PhoneViewportProps> = ({
   }
 
   const handleLaunchApp = async (pkg: string, name: string) => {
-    if (!deviceId) return
+    if (!deviceId || !deviceConnected || redactScreen) return
     showFeedback(`Launching ${name}…`)
     try {
-      await apiRequest(`/android/device/${encodeURIComponent(deviceId)}/launch-app`, getToken, {
+      await apiRequest(`${devicePath}/launch-app`, getToken, {
         method: 'POST',
         body: JSON.stringify({ package: pkg }),
       })
@@ -264,12 +298,7 @@ export const Android15PhoneViewport: React.FC<Android15PhoneViewportProps> = ({
               {new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: false })}
             </div>
             <div className="flex items-center gap-1.5 opacity-90 text-[10px]">
-              <span className="text-[9px] font-bold tracking-tighter">5G</span>
-              <Wifi className="w-3 h-3" />
-              <div className="flex items-center gap-0.5">
-                <span>98%</span>
-                <Battery className="w-3 h-3 fill-current" />
-              </div>
+              <span className="text-[9px]">{deviceConnected ? 'Connected' : 'Not connected'}</span>
             </div>
           </div>
 
@@ -284,11 +313,11 @@ export const Android15PhoneViewport: React.FC<Android15PhoneViewportProps> = ({
             onClick={handleScreenClick}
             className="relative flex-1 w-full overflow-hidden flex flex-col cursor-pointer"
           >
-            {mode === 'live_stream' && deviceConnected ? (
+            {mode === 'live_stream' && deviceConnected && screenUrl && !redactScreen ? (
               <div className="relative flex-1 w-full h-full bg-black flex flex-col items-center justify-center overflow-hidden">
                 <img
                   key={screenTimestamp}
-                  src={`${API_ORIGIN}/api/android/device/${encodeURIComponent(deviceId || '')}/live-screen?t=${screenTimestamp}`}
+                  src={screenUrl}
                   alt="Live Android Screen"
                   className="w-full h-full object-contain pointer-events-auto"
                   onError={(e) => {
@@ -303,7 +332,7 @@ export const Android15PhoneViewport: React.FC<Android15PhoneViewportProps> = ({
                     <span className="w-2 h-2 rounded-full bg-[#10B981] animate-ping" />
                     <span className="font-bold text-[#A7F3D0]">LIVE SCREEN</span>
                   </div>
-                  <span className="text-[#A2ABA7] font-mono">1080×2400</span>
+                  <span className="text-[#A2ABA7]">Authenticated capture</span>
                 </div>
               </div>
             ) : (
