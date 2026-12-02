@@ -681,12 +681,11 @@ def test_android_workspace_without_enrollment_has_no_device_identity(api):
     }
 
 
-
 def test_managed_workspace_binding_is_private_and_tenant_specific(monkeypatch):
     import json
     from checkout.managed_android_workspace import WorkspaceRuntime, RuntimeUnavailable
     merchant, device = "a" * 32, "DeviceAAAA"
-    binding = {"merchant_id": merchant, "host": "10.80.1.20", "port": 5555, "serial": "fixture-serial"}
+    binding = {"purpose": "isolated-development", "merchant_id": merchant, "host": "10.80.1.20", "port": 5555, "serial": "fixture-serial"}
     monkeypatch.delenv("ANDROID_WORKSPACE_BINDINGS", raising=False)
     with pytest.raises(RuntimeUnavailable):
         WorkspaceRuntime.for_device(merchant, device)
@@ -711,7 +710,7 @@ def test_workspace_fails_closed_for_wrong_runtime_serial(monkeypatch):
     from checkout import managed_android_workspace as workspace
     device, merchant = "DeviceAAAA", "a" * 32
     monkeypatch.setenv("ANDROID_WORKSPACE_BINDINGS", json.dumps({device: {
-        "merchant_id": merchant, "host": "10.80.1.20", "port": 5555, "serial": "expected"
+        "purpose": "isolated-development", "merchant_id": merchant, "host": "10.80.1.20", "port": 5555, "serial": "expected"
     }}))
     runtime = workspace.WorkspaceRuntime.for_device(merchant, device)
     runtime.adb = "adb-fixture"
@@ -720,10 +719,6 @@ def test_workspace_fails_closed_for_wrong_runtime_serial(monkeypatch):
     assert not runtime.probe()
     with pytest.raises(workspace.RuntimeUnavailable):
         runtime.screenshot()
-    with pytest.raises(workspace.RuntimeUnavailable):
-        runtime.command(["input", "tap", "1", "1"])
-    with pytest.raises(workspace.RuntimeUnavailable):
-        runtime.power("start")
 
 
 def test_workspace_no_fake_power_or_cross_merchant_screen(api, monkeypatch):
@@ -744,7 +739,7 @@ def test_workspace_no_fake_power_or_cross_merchant_screen(api, monkeypatch):
     status = client.get(base + "/status", headers=owner_headers())
     assert status.status_code == 200 and status.json()["connected"] is False
     assert status.json()["state"] == "Action Required"
-    assert client.post(base + "/start", headers=owner_headers()).status_code == 503
+    assert client.get(base + "/live-screen", headers=owner_headers()).status_code == 503
     with engine.connect() as conn:
         row = conn.execute(select(devices).where(devices.c.device_id == device_id)).mappings().one()
         assert row["state"] == "OFFLINE" and row["last_heartbeat"] is None

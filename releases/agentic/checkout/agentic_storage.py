@@ -16,6 +16,11 @@ merchants = Table(
     Column("email", String(254), nullable=True),
     Column("callback_url", String(1024), nullable=True),
 )
+merchant_clerk_bindings = Table(
+    "ap_merchant_clerk_bindings", metadata,
+    Column("subject_hash", String(64), primary_key=True),
+    Column("merchant_id", ForeignKey("ap_merchants.id"), nullable=False, unique=True),
+)
 subscriptions = Table(
     "ap_subscriptions", metadata,
     Column("merchant_id", ForeignKey("ap_merchants.id"), primary_key=True),

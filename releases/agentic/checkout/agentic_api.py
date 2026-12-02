@@ -32,6 +32,7 @@ from checkout.agentic_storage import (
     device_heartbeats, credit_events, daily_issuance, subscriptions, upi_health,
     upi_ledger, upi_rotation_log, workers, device_upi_apps, automation_config,
     auto_checkout, daace_resource_ownership,
+    merchant_clerk_bindings,
 )
 
 from checkout.config import ENVIRONMENT, BASE_DOMAIN, get_all_urls
@@ -140,17 +141,32 @@ def require_owner(request: Request, authorization: Token = None):
 
 
 def _resolve_or_create_clerk_merchant(conn, claims: dict) -> str:
-    """Resolve an existing merchant by Clerk email/sub, or provision one automatically."""
+    """Use the explicit Clerk binding before the legacy merchant lookup."""
     email = (claims.get("email") or "").strip().lower()
     sub = (claims.get("sub") or "").strip()
+    if sub:
+        bound = conn.scalar(select(merchant_clerk_bindings.c.merchant_id).where(
+            merchant_clerk_bindings.c.subject_hash == digest(sub),
+        ))
+        if bound:
+            return bound
+    unbound_merchants = select(merchants.c.id).where(
+        merchants.c.id.not_in(select(merchant_clerk_bindings.c.merchant_id)),
+    )
     if email:
-        existing = conn.scalar(select(merchants.c.id).where(func.lower(merchants.c.email) == email))
+        existing = conn.scalar(unbound_merchants.where(func.lower(merchants.c.email) == email))
         if existing:
             return existing
     if sub:
-        existing_by_hash = conn.scalar(select(merchants.c.id).where(merchants.c.token_hash == digest(f"clerk:{sub}")))
-        if existing_by_hash:
-            return existing_by_hash
+        legacy = conn.execute(
+            select(merchants.c.id, merchant_clerk_bindings.c.subject_hash)
+            .outerjoin(merchant_clerk_bindings, merchants.c.id == merchant_clerk_bindings.c.merchant_id)
+            .where(merchants.c.token_hash == digest(f"clerk:{sub}"))
+        ).first()
+        if legacy:
+            if legacy.subject_hash:
+                raise HTTPException(403, "Merchant access unavailable")
+            return legacy.id
     new_id = secrets.token_hex(16)
     name = (claims.get("name") or email.split("@")[0] if email else f"Merchant {new_id[:6]}")[:150]
     token_seed = f"clerk:{sub}" if sub else f"clerk-email:{email}:{secrets.token_hex(8)}"
@@ -264,6 +280,35 @@ def create_merchant(request: Request, item: MerchantInput):
 def list_merchants(request: Request):
     with request.app.state.engine.connect() as conn:
         return [dict(row) for row in conn.execute(select(merchants.c.id, merchants.c.name)).mappings()]
+
+
+@router.put("/owner/merchants/{identity}/clerk-login", dependencies=[Depends(require_owner)])
+def bind_owner_clerk_login(request: Request, identity: str, authorization: Token = None):
+    """Link the signed-in owner to an explicitly selected existing merchant."""
+    claims = _clerk_claims_if_jwt(bearer(authorization))
+    subject = (claims or {}).get("sub")
+    if not isinstance(subject, str) or not subject.strip():
+        raise HTTPException(401, "An authenticated Clerk user is required")
+    subject_hash = digest(subject.strip())
+    try:
+        with request.app.state.engine.begin() as conn:
+            if conn.scalar(select(merchants.c.id).where(merchants.c.id == identity)) is None:
+                raise HTTPException(404, "Merchant not found")
+            binding = conn.execute(select(merchant_clerk_bindings).where(
+                (merchant_clerk_bindings.c.subject_hash == subject_hash)
+                | (merchant_clerk_bindings.c.merchant_id == identity),
+            )).mappings().first()
+            if binding:
+                if binding["subject_hash"] != subject_hash or binding["merchant_id"] != identity:
+                    raise HTTPException(409, "The Clerk login or merchant is already linked")
+            else:
+                conn.execute(merchant_clerk_bindings.insert().values(
+                    subject_hash=subject_hash, merchant_id=identity,
+                ))
+                event(conn, identity, "MERCHANT_CLERK_LOGIN_LINKED")
+    except IntegrityError:
+        raise HTTPException(409, "The Clerk login or merchant was linked concurrently") from None
+    return {"merchant_id": identity}
 
 
 class PaidTerm(BaseModel):
@@ -3027,31 +3072,6 @@ def _workspace_runtime(request, device_id, authorization):
         raise HTTPException(503, str(exc)) from None
 
 
-class DeviceTapInput(BaseModel):
-    x: int = Field(ge=0, le=4096)
-    y: int = Field(ge=0, le=8192)
-
-
-class DeviceSwipeInput(BaseModel):
-    x1: int = Field(ge=0, le=4096)
-    y1: int = Field(ge=0, le=8192)
-    x2: int = Field(ge=0, le=4096)
-    y2: int = Field(ge=0, le=8192)
-    duration_ms: int = Field(default=300, ge=0, le=5000)
-
-
-class DeviceKeyInput(BaseModel):
-    keycode: int = Field(ge=0, le=1000)
-
-
-class DeviceTextInput(BaseModel):
-    text: str = Field(max_length=1000)
-
-
-class DeviceLaunchAppInput(BaseModel):
-    package: str = Field(min_length=1, max_length=256, pattern=r"^[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)+$")
-
-
 @router.get("/android/device/{device_id}/status")
 @router.get("/super-admin/android/device/{device_id}/status")
 def merchant_device_status(request: Request, device_id: str, authorization: Token = None):
@@ -3075,68 +3095,3 @@ def merchant_device_live_screen(request: Request, device_id: str, authorization:
         return Response(runtime.screenshot(), media_type="image/png", headers={"Cache-Control": "no-store, private"})
     except RuntimeUnavailable as exc:
         raise HTTPException(503, str(exc)) from None
-
-
-def _workspace_command(request, device_id, authorization, command):
-    _, runtime = _workspace_runtime(request, device_id, authorization)
-    try:
-        runtime.command(command)
-    except RuntimeUnavailable as exc:
-        raise HTTPException(503, str(exc)) from None
-    return {"success": True}
-
-
-@router.post("/android/device/{device_id}/tap")
-@router.post("/super-admin/android/device/{device_id}/tap")
-def merchant_device_tap(request: Request, device_id: str, body: DeviceTapInput, authorization: Token = None):
-    return _workspace_command(request, device_id, authorization, ["input", "tap", str(body.x), str(body.y)])
-
-
-@router.post("/android/device/{device_id}/swipe")
-@router.post("/super-admin/android/device/{device_id}/swipe")
-def merchant_device_swipe(request: Request, device_id: str, body: DeviceSwipeInput, authorization: Token = None):
-    return _workspace_command(request, device_id, authorization, ["input", "swipe", str(body.x1), str(body.y1), str(body.x2), str(body.y2), str(body.duration_ms)])
-
-
-@router.post("/android/device/{device_id}/key")
-@router.post("/super-admin/android/device/{device_id}/key")
-def merchant_device_key(request: Request, device_id: str, body: DeviceKeyInput, authorization: Token = None):
-    return _workspace_command(request, device_id, authorization, ["input", "keyevent", str(body.keycode)])
-
-
-@router.post("/android/device/{device_id}/text")
-@router.post("/super-admin/android/device/{device_id}/text")
-def merchant_device_text(request: Request, device_id: str, body: DeviceTextInput, authorization: Token = None):
-    return _workspace_command(request, device_id, authorization, ["input", "text", body.text.replace(" ", "%s")])
-
-
-@router.post("/android/device/{device_id}/launch-app")
-@router.post("/super-admin/android/device/{device_id}/launch-app")
-def merchant_device_launch_app(request: Request, device_id: str, body: DeviceLaunchAppInput, authorization: Token = None):
-    return _workspace_command(request, device_id, authorization, ["monkey", "-p", body.package, "-c", "android.intent.category.LAUNCHER", "1"])
-
-
-def _workspace_power(request, device_id, authorization, operation):
-    _, runtime = _workspace_runtime(request, device_id, authorization)
-    try:
-        return runtime.power(operation)
-    except RuntimeUnavailable as exc:
-        raise HTTPException(503, str(exc)) from None
-
-
-@router.post("/android/device/{device_id}/start")
-@router.post("/super-admin/android/device/{device_id}/start")
-def merchant_device_start(request: Request, device_id: str, authorization: Token = None):
-    return _workspace_power(request, device_id, authorization, "start")
-
-
-@router.post("/android/device/{device_id}/stop")
-@router.post("/super-admin/android/device/{device_id}/stop")
-def merchant_device_stop(request: Request, device_id: str, authorization: Token = None):
-    return _workspace_power(request, device_id, authorization, "stop")
-
-
-@router.post("/android/device/{device_id}/restart")
-@router.post("/super-admin/android/device/{device_id}/restart")
-def merchant_device_restart(request: Request, device_id: str, authorization: Token = None):
-    return _workspace_power(request, device_id, authorization, "restart")
