@@ -21,6 +21,7 @@ from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
 from sqlalchemy import func, select
 
 from checkout.android_bridge import android_bridge
+from checkout.api_activity import api_category
 from checkout.agentic_api import (
     DAILY_COLLECTION_LIMIT_PAISE,
     Merchant,
@@ -488,23 +489,7 @@ def superadmin_api_telemetry(request: Request) -> dict[str, Any]:
         methods = sorted(getattr(route, "methods", set()) or [])
         clean_methods = [m for m in methods if m not in {"HEAD", "OPTIONS"}]
         if path and path.startswith("/api") and clean_methods:
-            cat = "General API"
-            if "/checkout" in path:
-                cat = "Live Checkout"
-            elif "/email-observer" in path:
-                cat = "Email Observer"
-            elif "/android" in path or "/devices" in path:
-                cat = "Cloud Android Fleet"
-            elif "/merchant" in path or "/onboarding" in path:
-                cat = "Merchant Workspace"
-            elif "/n8n" in path or "/workflow" in path:
-                cat = "Workflow Engine"
-            elif "/aws" in path or "/system" in path:
-                cat = "Cloud Infrastructure"
-            elif "/superadmin" in path or "/owner" in path:
-                cat = "Super Admin Core"
-            elif "/dacp" in path:
-                cat = "Adapter Control Plane"
+            cat = api_category(path)
 
             category_counts[cat] += 1
             endpoints.append({
@@ -520,6 +505,7 @@ def superadmin_api_telemetry(request: Request) -> dict[str, Any]:
         "endpoint_count": len(endpoints),
         "endpoints": endpoints,
         "category_counts": dict(category_counts),
+        "activity": request.app.state.api_activity.snapshot() if hasattr(request.app.state, "api_activity") else None,
         "generated_at": _now_ts(),
     }
 

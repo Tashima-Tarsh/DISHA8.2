@@ -37,6 +37,7 @@ import { apiRequest } from '../lib/api'
 import { formatINR, formatDateTimeIN, maskEmail } from '../lib/format'
 import { DataTable } from '../components/saas/DataTable'
 import { OperationsTopology, OperationsInventory } from '../components/saas/OperationsTopology'
+import { ApiActivityScene, type ApiActivitySnapshot } from '../components/saas/ApiActivityScene'
 import { DaaceHistory, type DaaceHistoryData } from '../components/saas/DaaceHistory'
 import { Android15PhoneViewport } from '../components/saas/Android15PhoneViewport'
 
@@ -165,11 +166,12 @@ export const OwnerDashboard: React.FC = () => {
   const apiTelemetryQ = useQuery({
     queryKey: ['sa-api-telemetry'],
     queryFn: () =>
-      apiRequest<{ service: string; endpoint_count: number; endpoints: ApiEndpointRow[]; opentelemetry_configured: boolean }>(
+      apiRequest<{ service: string; endpoint_count: number; endpoints: ApiEndpointRow[]; category_counts: Record<string,number>; activity?: ApiActivitySnapshot|null }>(
         '/superadmin/api-telemetry',
         getToken
       ),
     enabled: isAuthorized,
+    refetchInterval: tab === 'api' ? 2000 : false,
   })
 
   const securityQ = useQuery({
@@ -220,8 +222,9 @@ export const OwnerDashboard: React.FC = () => {
 
   const adapterInventoryQ = useQuery({
     queryKey: ['sa-dacp-adapters'],
-    queryFn: () => apiRequest<{adapters: {adapter_name: string; state: string}[]}>('/dacp/adapters', getToken),
+    queryFn: () => apiRequest<{adapters: {adapter_name: string; state: string; configured?:boolean; last_checked?:number|null}[]}>('/dacp/adapters', getToken),
     enabled: isAuthorized && tab === 'agents',
+    refetchInterval: 15000,
   })
   const agentInventoryQ = useQuery({
     queryKey: ['sa-dacp-agents'],
@@ -1065,7 +1068,7 @@ export const OwnerDashboard: React.FC = () => {
               <OperationsInventory title="Adapter registry" nodes={adapterInventoryQ.isError?[]:(adapterInventoryQ.data?.adapters || []).map(a=>({id:a.adapter_name,label:a.adapter_name.replace(/_/g,' '),status:a.state.replace(/_/g,' '),tone:a.state==='CONNECTED'?'recorded':'attention'}))}/>
               <div className="disha-card p-6 space-y-3">
                 <h2 className="disha-saas-heading text-base font-bold">Connected Services</h2>
-                {adapterInventoryQ.isError ? <p>Service status unavailable.</p> : adapterInventoryQ.isLoading ? <p>Loading…</p> : !adapterInventoryQ.data?.adapters?.length ? <p>No services registered.</p> : adapterInventoryQ.data.adapters.map(a => <div key={a.adapter_name} className="flex justify-between border-b py-2 text-xs"><span>{a.adapter_name}</span><span>{a.state === 'CONNECTED' ? 'Connected' : a.state === 'NOT_CONFIGURED' ? 'Not connected' : a.state}</span></div>)}
+                {adapterInventoryQ.isError ? <p>Service status unavailable.</p> : adapterInventoryQ.isLoading ? <p>Loading…</p> : !adapterInventoryQ.data?.adapters?.length ? <p>No services registered.</p> : adapterInventoryQ.data.adapters.map(a => <div key={a.adapter_name} className="border-b py-3 text-xs space-y-1"><div className="flex justify-between font-semibold"><span>{a.adapter_name}</span><span>{a.state.replace(/_/g,' ')}</span></div><div className="text-[#525B58]">Configuration: {a.configured===true?'Recorded':a.configured===false?'Not configured':'Unknown'} · Last health check: {a.last_checked?formatDateTimeIN(a.last_checked):'Not recorded'}</div></div>)}
               </div>
               <div className="disha-card p-6 space-y-3">
                 <h2 className="disha-saas-heading text-base font-bold">Registered Agents</h2>
@@ -1364,12 +1367,11 @@ export const OwnerDashboard: React.FC = () => {
                 <div>
                   <h2 className="disha-saas-heading text-base font-bold">API Contract Explorer</h2>
                   <p className="text-xs text-[#525B58]">
-                    {apiTelemetryQ.data ? `${apiTelemetryQ.data.endpoint_count} registered FastAPI routes` : 'Loading routes...'} · OpenTelemetry:{' '}
-                    {apiTelemetryQ.data?.opentelemetry_configured ? 'Configured' : 'Not configured'}
+                    {apiTelemetryQ.data ? `${apiTelemetryQ.data.endpoint_count} registered FastAPI routes` : 'Loading routes...'} · {apiTelemetryQ.data?.activity ? 'Process-local activity measured' : 'Activity unavailable'}
                   </p>
                 </div>
               </div>
-              <OperationsInventory title="API route categories" nodes={apiTelemetryQ.isError?[]:Array.from(new Set((apiTelemetryQ.data?.endpoints||[]).map(e=>e.category||'Uncategorized'))).map(category=>({id:category,label:category.slice(0,28),status:(apiTelemetryQ.data?.endpoints||[]).filter(e=>(e.category||'Uncategorized')===category).length+' registered routes',tone:'recorded'}))} emptyMessage="No route inventory available."/>
+              {apiTelemetryQ.isError ? <p role="alert">API activity unavailable.</p> : <ApiActivityScene categories={apiTelemetryQ.data?.category_counts||{}} snapshot={apiTelemetryQ.data?.activity}/>}
               <DataTable data={apiTelemetryQ.data?.endpoints || []} columns={apiColumns} searchPlaceholder="Search /api/..." />
             </div>
           )}
