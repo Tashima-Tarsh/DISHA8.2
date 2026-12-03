@@ -4,7 +4,7 @@ from checkout.agentic_app import app
 from checkout.agentic_api import digest
 from checkout.agentic_storage import metadata, merchants
 
-TABS = ("overview", "requests", "transactions", "trust", "ledger", "analytics", "incidents", "infrastructure", "integrations", "settings")
+TABS = ("daace", "overview", "requests", "transactions", "trust", "ledger", "analytics", "incidents", "infrastructure", "integrations", "settings")
 
 def test_owner_dashboard_authorization_and_queries(tmp_path, monkeypatch):
     engine = create_engine("sqlite:///" + str(tmp_path / "dashboard.db"))

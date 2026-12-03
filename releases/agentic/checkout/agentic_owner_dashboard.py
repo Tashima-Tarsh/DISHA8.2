@@ -9,6 +9,7 @@ from checkout.agentic_api import callback_endpoint, require_owner
 from checkout.agentic_storage import (
     accounts, agent_sessions, audit, jobs, merchants, orders,
     receipt_observations, settlement_states, evidence_consumption,
+    daace_instances, daace_certificates, callback_outbox,
 )
 
 router = APIRouter(prefix="/api/owner", dependencies=[Depends(require_owner)])
@@ -49,6 +50,39 @@ def first_party_callback_status():
 def dashboard(request: Request, tab: str):
     engine = request.app.state.engine
     with engine.connect() as conn:
+        if tab == "daace":
+            # Read-only operational history. Never expose credentials, bank account
+            # identifiers, public access tokens, signed payloads or callback URLs.
+            sessions = rows(conn, select(
+                daace_instances.c.id.label("session_id"),
+                daace_instances.c.amount_paise,
+                daace_instances.c.currency,
+                daace_instances.c.state,
+                daace_instances.c.terminal,
+                daace_instances.c.created_at,
+                daace_instances.c.updated_at,
+                daace_certificates.c.certified_at,
+            ).outerjoin(daace_certificates,
+                daace_certificates.c.daace_id == daace_instances.c.id)
+                .order_by(daace_instances.c.created_at.desc(),
+                          daace_instances.c.id.desc()))
+            for session in sessions:
+                # Presence of a recorded certificate is not a new verification.
+                events = conn.execute(select(
+                    callback_outbox.c.delivered_at,
+                    callback_outbox.c.dead_lettered_at,
+                ).where(callback_outbox.c.daace_id == session["session_id"])
+                    .where(callback_outbox.c.merchant_id == conn.scalar(
+                        select(daace_instances.c.merchant_id).where(
+                            daace_instances.c.id == session["session_id"])))
+                ).mappings().all()
+                session["callback_status"] = (
+                    "NOT_RECORDED" if not events else
+                    "DELIVERED" if all(e["delivered_at"] is not None for e in events) else
+                    "FAILED" if any(e["dead_lettered_at"] is not None for e in events) else
+                    "NOT_DELIVERED")
+            return {"rows": sessions, "generated_at": int(time.time()),
+                    "limit": LIMIT}
         if tab == "transactions":
             data = rows(conn, select(orders.c.id, merchants.c.name.label("merchant"),
                 orders.c.amount_minor, orders.c.status, orders.c.created)

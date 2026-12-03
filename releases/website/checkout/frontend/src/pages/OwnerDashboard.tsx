@@ -50,6 +50,7 @@ type AdminTab =
   | 'api'
   | 'security'
   | 'transactions'
+  | 'daace'
   | 'audit'
 
 interface FleetDevice {
@@ -82,7 +83,7 @@ export const OwnerDashboard: React.FC = () => {
 
   const isAuthorized = isLoaded && isSignedIn
 
-  const [tab, setTab] = useState<AdminTab>('executive')
+  const [tab, setTab] = useState<AdminTab>(() => window.location.pathname.endsWith('/owner-dashboard/daace') ? 'daace' : 'executive')
   const [sidebarOpen, setSidebarOpen] = useState(false)
   const [notice, setNotice] = useState('')
 
@@ -173,6 +174,17 @@ export const OwnerDashboard: React.FC = () => {
     queryKey: ['sa-security'],
     queryFn: () => apiRequest<any[]>('/superadmin/security', getToken),
     enabled: isAuthorized,
+  })
+
+  const daaceQ = useQuery({
+    queryKey: ['sa-daace-operations'],
+    queryFn: () => apiRequest<{
+      rows: { session_id: string; amount_paise: number; currency: string; state: string; terminal: boolean; created_at: number; updated_at: number; certified_at: number | null; callback_status: string }[];
+      generated_at: number; limit: number
+    }>('/owner/dashboard/daace', getToken),
+    enabled: isAuthorized && tab === 'daace',
+    refetchInterval: 10000,
+    retry: false,
   })
 
   const ledgerQ = useQuery({
@@ -504,6 +516,7 @@ export const OwnerDashboard: React.FC = () => {
     { id: 'finance', label: 'Payments', icon: <Landmark className="w-4 h-4" /> },
     { id: 'api', label: 'Service Status', icon: <Code2 className="w-4 h-4" /> },
     { id: 'security', label: 'Security', icon: <ShieldAlert className="w-4 h-4" /> },
+    { id: 'daace', label: 'DAACE Operations', icon: <Activity className="w-4 h-4" /> },
     { id: 'transactions', label: 'Transactions', icon: <Receipt className="w-4 h-4" /> },
     { id: 'audit', label: 'Activity Log', icon: <ScrollText className="w-4 h-4" /> },
   ]
@@ -550,6 +563,8 @@ export const OwnerDashboard: React.FC = () => {
                 type="button"
                 onClick={() => {
                   setTab(item.id)
+                  if (item.id === 'daace') navigate('/owner-dashboard/daace', { replace: true })
+                  else if (tab === 'daace') navigate('/owner-dashboard', { replace: true })
                   setSidebarOpen(false)
                 }}
                 className={`w-full flex items-center gap-3 px-3.5 py-2 rounded-xl text-xs font-semibold transition-all ${
@@ -1460,6 +1475,42 @@ export const OwnerDashboard: React.FC = () => {
                 </div>
               </div>
             </div>
+          )}
+
+          {tab === 'daace' && (
+            <section className="disha-card p-6 space-y-4">
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <h2 className="disha-saas-heading text-base font-bold">DAACE Operations</h2>
+                  <p className="text-xs text-[#525B58]">Recorded session lifecycle, certificates and callback outcomes.</p>
+                </div>
+                <button type="button" onClick={() => daaceQ.refetch()} disabled={daaceQ.isFetching}
+                  className="px-3 py-2 rounded-xl border border-[#E5E0D5] text-xs font-semibold">Refresh</button>
+              </div>
+              {daaceQ.isError ? <p role="alert" className="text-xs text-[#B45309]">DAACE history unavailable. Refresh to retry.</p> :
+                daaceQ.isLoading ? <p className="text-xs">Loading DAACE sessions...</p> :
+                !daaceQ.data?.rows.length ? <p className="text-xs text-[#525B58]">No DAACE sessions recorded.</p> : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-xs text-left">
+                      <thead className="bg-[#FAF8F4] text-[#525B58]">
+                        <tr>{['Session', 'Amount', 'Recorded state', 'Certificate', 'Callback', 'Updated'].map(h =>
+                          <th key={h} className="p-3 font-semibold">{h}</th>)}</tr>
+                      </thead>
+                      <tbody>{daaceQ.data.rows.map(s => (
+                        <tr key={s.session_id} className="border-b border-[#E5E0D5]">
+                          <td className="p-3 font-mono break-all">{s.session_id}</td>
+                          <td className="p-3">{s.currency === 'INR' ? formatINR(s.amount_paise) : s.currency}</td>
+                          <td className="p-3">{s.state}</td>
+                          <td className="p-3">{s.certified_at ? formatDateTimeIN(s.certified_at) : 'Not recorded'}</td>
+                          <td className="p-3">{s.callback_status.replace(/_/g, ' ')}</td>
+                          <td className="p-3">{formatDateTimeIN(s.updated_at)}</td>
+                        </tr>
+                      ))}</tbody>
+                    </table>
+                  </div>
+                )}
+              {daaceQ.data && !daaceQ.isError && <p className="text-xs text-[#525B58]">Latest {daaceQ.data.limit} sessions · Updated {formatDateTimeIN(daaceQ.data.generated_at)}</p>}
+            </section>
           )}
 
           {/* 11. TRANSACTION INTELLIGENCE */}
