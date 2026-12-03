@@ -1,4 +1,4 @@
-import React, { Suspense } from 'react'
+import React, { Suspense, useState } from 'react'
 import { Canvas } from '@react-three/fiber'
 import { Html, OrbitControls } from '@react-three/drei'
 
@@ -36,7 +36,7 @@ export function OperationsTopology({ title = 'Operations topology', nodes, onSel
             const x = (i % 3 - 1) * 2.7, z = (Math.floor(i/3) - (Math.ceil(nodes.length/3)-1)/2) * 2.7
             return <group key={n.id} position={[x,0,z]}>
               <mesh position={[0,0,0]}><boxGeometry args={[2.1,0.25,1.8]}/><meshStandardMaterial color="#243D4A"/></mesh>
-              <mesh position={[0,0.55,0]}><boxGeometry args={[1.28,0.85,1.15]}/><meshStandardMaterial color={palette[n.tone]} roughness={0.45} metalness={0.2}/></mesh>
+              <mesh position={[0,0.55,0]} onClick={onSelect ? (event) => { event.stopPropagation(); onSelect(n.id) } : undefined}><boxGeometry args={[1.28,0.85,1.15]}/><meshStandardMaterial color={palette[n.tone]} roughness={0.45} metalness={0.2}/></mesh>
               <Html center position={[0,1.17,0]} style={{pointerEvents:'none',whiteSpace:'nowrap',fontSize:'11px',color:'#E7F3F1',fontWeight:600,textShadow:'0 1px 4px #000'}}>{n.label}</Html>
             </group>
           })}
@@ -51,6 +51,24 @@ export function OperationsTopology({ title = 'Operations topology', nodes, onSel
         <span className="mt-1 flex items-center gap-2 text-[11px] text-[#C3D1DA]"><span className="h-2 w-2 rounded-full" style={{backgroundColor:palette[n.tone]}}/>{n.status}</span>
       </button>)}
     </div>
-    <p className="px-5 pb-4 text-[11px] text-[#A8BAC6]">3D modules are a navigation view, not proof of service health or connectivity.</p>
+    <p className="px-5 pb-4 text-[11px] text-[#A8BAC6]">Objects represent the displayed records, not measured dependencies or live traffic.</p>
   </section>
+}
+
+
+export function OperationsInventory({ title, nodes, emptyMessage = 'No inventory records available.' }: {
+  title: string; nodes: TopologyNode[]; emptyMessage?: string
+}) {
+  const [page, setPage] = useState(0)
+  const pageCount = Math.max(1, Math.ceil(nodes.length / 6))
+  const current = Math.min(page, pageCount - 1)
+  if (!nodes.length) return <div className="disha-card p-5 text-xs text-[#525B58]">{emptyMessage}</div>
+  return <div className="space-y-2">
+    <OperationsTopology title={title} nodes={nodes.slice(current * 6, current * 6 + 6)}/>
+    {pageCount > 1 && <div className="flex items-center justify-between text-xs">
+      <button type="button" disabled={current===0} onClick={()=>setPage(current-1)} className="rounded-lg border px-3 py-2 disabled:opacity-40">Previous</button>
+      <span>Page {current+1} of {pageCount} · {nodes.length} records</span>
+      <button type="button" disabled={current===pageCount-1} onClick={()=>setPage(current+1)} className="rounded-lg border px-3 py-2 disabled:opacity-40">Next</button>
+    </div>}
+  </div>
 }

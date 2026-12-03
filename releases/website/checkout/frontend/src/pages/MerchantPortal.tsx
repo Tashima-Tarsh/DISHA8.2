@@ -26,7 +26,7 @@ import { apiRequest, ApiError } from '../lib/api'
 import { formatINR, formatDateTimeIN, maskEmail } from '../lib/format'
 import { EChartCard } from '../components/saas/EChartCard'
 import { DataTable } from '../components/saas/DataTable'
-import { OperationsTopology } from '../components/saas/OperationsTopology'
+import { OperationsTopology, OperationsInventory } from '../components/saas/OperationsTopology'
 import { DaaceHistory, type DaaceHistoryData } from '../components/saas/DaaceHistory'
 import { Android15PhoneViewport } from '../components/saas/Android15PhoneViewport'
 
@@ -1064,6 +1064,7 @@ export const MerchantPortal: React.FC = () => {
           {/* 6. MERCHANT AGENT WORKSPACE - tenant-scoped live API data */}
           {tab === 'agents' && (
             <div className="space-y-6">
+              <OperationsInventory title="Merchant service catalog" nodes={ecosystemQ.isError?[]:(ecosystemQ.data?.catalog||ecosystemQ.data?.adapters||[]).map(a=>({id:a.adapter_name,label:a.adapter_name.replace(/_/g,' '),status:a.state.replace(/_/g,' '),tone:a.state==='CONNECTED'?'recorded':'unknown'}))}/>
               <div className="disha-card p-6 space-y-3">
                 <h2 className="disha-saas-heading text-base font-bold text-[#1C2120]">Agent Ecosystem Center</h2>
                 <p className="text-xs text-[#525B58]">Supported service catalog and your own assignment status.</p>

@@ -1,4 +1,5 @@
-import React from 'react'
+import React, { useState } from 'react'
+import { OperationsTopology } from './OperationsTopology'
 import { formatINR, formatDateTimeIN } from '../../lib/format'
 
 export interface DaaceHistoryData {
@@ -10,6 +11,8 @@ export function DaaceHistory({data, isError, isLoading, isFetching, refresh}: {
   data?: DaaceHistoryData; isError: boolean; isLoading: boolean; isFetching: boolean; refresh: () => void
 }) {
   const rows = data?.rows || []
+  const [selectedId, setSelectedId] = useState('')
+  const selected = rows.find(row => row.session_id === selectedId) || rows[0]
   return <section className="disha-card p-5 space-y-4">
     <div className="flex items-center justify-between gap-3">
       <div><h2 className="disha-saas-heading text-base font-bold">DAACE Operations</h2>
@@ -25,6 +28,22 @@ export function DaaceHistory({data, isError, isLoading, isFetching, refresh}: {
           ['Closed lifecycle', rows.filter(r=>r.terminal).length],
         ].map(([label,value])=><div key={label} className="p-3 rounded-xl bg-[#FAF8F4] border border-[#E5E0D5]"><div className="text-xs text-[#525B58]">{label}</div><div className="text-xl font-bold">{value}</div></div>)}
       </div>
+      {selected && <div className="space-y-3">
+        <label className="block text-xs font-semibold text-[#525B58]">Inspect recorded DAACE lifecycle
+          <select value={selected.session_id} onChange={event=>setSelectedId(event.target.value)}
+            className="mt-2 block w-full rounded-xl border border-[#E5E0D5] bg-white p-3 font-mono text-xs">
+            {rows.map(row=><option key={row.session_id} value={row.session_id}>{row.session_id} · {row.state}</option>)}
+          </select>
+        </label>
+        <OperationsTopology title="DAACE session record" nodes={[
+          {id:'created',label:'Created',status:formatDateTimeIN(selected.created_at),tone:'recorded'},
+          {id:'evidence',label:'Evidence',status:selected.certified_at?'Certificate recorded':'No certificate recorded',tone:selected.certified_at?'recorded':'unknown'},
+          {id:'state',label:'Lifecycle',status:selected.state,tone:selected.state==='TIMEOUT'?'attention':'recorded'},
+          {id:'closed',label:'Closed',status:selected.closed_at?formatDateTimeIN(selected.closed_at):'No closure recorded',tone:selected.closed_at?'recorded':'unknown'},
+          {id:'callback',label:'Callback',status:selected.callback_status.replace(/_/g,' '),tone:selected.callback_status==='DELIVERED'?'recorded':selected.callback_status==='FAILED'?'attention':'unknown'},
+        ]}/>
+        <p className="text-xs text-[#525B58]">Recorded session timestamps and outcomes. This is not a live process or receipt-delivery monitor.</p>
+      </div>}
       {!rows.length ? <p className="text-xs text-[#525B58]">No DAACE sessions recorded.</p> : <div className="overflow-x-auto">
         <table className="w-full text-xs text-left">
           <thead className="bg-[#FAF8F4] text-[#525B58]"><tr>{['Session','Amount','Evidence','RRN','Lifecycle','Created','Closed','Outgoing callback'].map(h=><th key={h} className="p-3">{h}</th>)}</tr></thead>
