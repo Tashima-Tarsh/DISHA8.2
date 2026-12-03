@@ -3,6 +3,7 @@ import asyncio
 import logging
 import os
 import re
+import time
 from contextlib import asynccontextmanager
 
 from cryptography.fernet import Fernet
@@ -26,6 +27,7 @@ from checkout.merchant_auth import router as merchant_auth_router
 from checkout.saas_intel_api import router as saas_intel_router
 from checkout.email_test_pilot import router as email_test_router, poll_loop
 from checkout import agentic_daace
+from checkout.api_activity import ApiActivity
 from checkout.dacp import DACP
 from checkout.dacp_api import router as dacp_router
 from checkout.adapter_factory import AdapterFactory, DurableExecutionWorker, create_worker
@@ -222,6 +224,24 @@ app.include_router(merchant_auth_router)
 app.include_router(saas_intel_router)
 app.include_router(email_test_router)
 app.include_router(dacp_router)
+app.state.api_activity = ApiActivity()
+
+
+@app.middleware("http")
+async def measure_api_activity(request, call_next):
+    started = time.monotonic()
+    status = 500
+    try:
+        response = await call_next(request)
+        status = response.status_code
+        return response
+    finally:
+        template = getattr(request.scope.get("route"), "path", None)
+        if template and request.method not in ("OPTIONS", "HEAD"):
+            try:
+                request.app.state.api_activity.record(template, status, (time.monotonic() - started) * 1000)
+            except Exception:
+                log.warning("API activity counter unavailable")
 
 
 @app.exception_handler(RequestValidationError)
