@@ -382,14 +382,13 @@ export const MerchantPortal: React.FC = () => {
       {
         accessorKey: 'evidence_status', header: 'Payment status', cell: ({ row }) => {
           const entry = row.original
-          const unmatched = entry.reconciliation_state === 'UNMATCHED'
-          const matchedEmail = entry.checkout && entry.timestamp_source === 'Bank email time'
+          const receivedCredit = entry.record_kind === 'BANK_CREDIT' && Boolean(entry.reference && entry.reference !== '-')
+          const completed = entry.reconciliation_state === 'RECONCILED'
           return (
             <div>
-              <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${entry.reconciliation_state === 'RECONCILED' ? 'bg-[#ECFDF5] text-[#065F46]' : 'bg-[#FEF3C7] text-[#B45309]'}`}>
-                {unmatched ? 'Payment received · Order not linked' : entry.evidence_status}
+              <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${(completed || receivedCredit) ? 'bg-[#ECFDF5] text-[#065F46]' : 'bg-[#FEF3C7] text-[#B45309]'}`}>
+                {completed ? 'Completed' : receivedCredit ? 'Payment Received' : entry.evidence_status}
               </span>
-              {matchedEmail && <span className="mt-1 block text-[10px] text-[#525B58]">Bank email matched to this order</span>}
             </div>
           )
         },
@@ -861,21 +860,13 @@ export const MerchantPortal: React.FC = () => {
             <div className="space-y-6">
               {/* Separated Volume Strip */}
               {upiIntelQ.data && (
-                <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
+                <div className="grid grid-cols-2 lg:grid-cols-3 gap-3">
                   <div className="disha-card p-4">
-                    <div className="text-[10px] font-semibold uppercase tracking-wider text-[#525B58]">Attempted</div>
-                    <div className="disha-tabular text-lg font-bold mt-1">{formatINR(upiIntelQ.data.summary.attempted_volume_paise)}</div>
-                  </div>
-                  <div className="disha-card p-4">
-                    <div className="text-[10px] font-semibold uppercase tracking-wider text-[#525B58]">Observed Credits</div>
+                    <div className="text-[10px] font-semibold uppercase tracking-wider text-[#525B58]">Bank Payments Received</div>
                     <div className="disha-tabular text-lg font-bold mt-1">{formatINR(upiIntelQ.data.summary.observed_credits_paise)}</div>
                   </div>
-                  <div className="disha-card p-4">
-                    <div className="text-[10px] font-semibold uppercase tracking-wider text-[#B45309]">Awaiting Match</div>
-                    <div className="disha-tabular text-lg font-bold text-[#B45309] mt-1">{formatINR(upiIntelQ.data.summary.pending_verification_paise)}</div>
-                  </div>
                   <div className="disha-card-champagne p-4">
-                    <div className="text-[10px] font-semibold uppercase tracking-wider text-[#065F46]">Verified</div>
+                    <div className="text-[10px] font-semibold uppercase tracking-wider text-[#065F46]">Verified Checkouts</div>
                     <div className="disha-tabular text-lg font-extrabold text-[#065F46] mt-1">{formatINR(upiIntelQ.data.summary.verified_collections_paise)}</div>
                   </div>
                   <div className="disha-card p-4 col-span-2 lg:col-span-1">

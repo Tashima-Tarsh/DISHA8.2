@@ -2761,8 +2761,7 @@ def superadmin_security(request: Request, authorization: Token = None):
     return events
 
 
-@router.get("/superadmin/aws/resources", response_model=list[dict], dependencies=[Depends(require_unreviewed_feature_disabled)])
-def superadmin_aws_resources(request: Request, authorization: Token = None):
+def _legacy_superadmin_aws_resources(request: Request, authorization: Token = None):
     """AWS resource discovery (read-only). Requires AWS credentials configured."""
     require_owner_token(request)
     # Stub: AWS resources require Boto3 and valid credentials configured in the environment.
@@ -2770,8 +2769,7 @@ def superadmin_aws_resources(request: Request, authorization: Token = None):
     return []
 
 
-@router.get("/superadmin/aws/billing", response_model=dict, dependencies=[Depends(require_unreviewed_feature_disabled)])
-def superadmin_aws_billing(request: Request, authorization: Token = None):
+def _legacy_superadmin_aws_billing(request: Request, authorization: Token = None):
     """AWS billing intelligence (read-only). Requires AWS credentials configured."""
     require_owner_token(request)
     return {

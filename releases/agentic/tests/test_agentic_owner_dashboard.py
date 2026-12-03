@@ -29,3 +29,13 @@ def test_owner_dashboard_authorization_and_queries(tmp_path, monkeypatch):
         assert redirect.headers["location"] == "https://disha8-2.thenitishkr.in/superadmin-login"
     finally:
         engine.dispose()
+
+
+def test_aws_inventory_and_billing_routes_are_not_shadowed():
+    for suffix in ("resources", "billing"):
+        matches = [route for route in app.routes
+                   if getattr(route, "path", None) == "/api/superadmin/aws/" + suffix
+                   and "GET" in (getattr(route, "methods", None) or set())]
+        assert len(matches) == 1
+        assert matches[0].endpoint.__module__ == "checkout.saas_intel_api"
+        assert TestClient(app).get("/api/superadmin/aws/" + suffix).status_code == 401
