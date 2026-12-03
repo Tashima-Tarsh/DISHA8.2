@@ -3,64 +3,23 @@ on:
   pull_request:
     paths:
       - '.github/workflows/upstream-runtime-smoke.yml'
+      - 'ops/upstream-runtime-smoke.sh'
+      - 'docs/UPSTREAM-STARTUP-SMOKE.md'
   workflow_dispatch:
-permissions: {}
+permissions:
+  contents: read
 jobs:
-  isolated-startup:
-    name: Isolated upstream startup
+  aws-smoke-config:
+    name: Validate AWS smoke configuration
     runs-on: ubuntu-latest
-    timeout-minutes: 12
-    strategy:
-      fail-fast: false
-      matrix:
-        runtime: [paperclip, openclaw]
+    timeout-minutes: 3
     steps:
-      - name: Pull genuine upstream container
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check script syntax and immutable image references
         shell: bash
-        env:
-          RUNTIME: ${{ matrix.runtime }}
         run: |
-          set -euo pipefail
-          case "$RUNTIME" in
-            paperclip) image=ghcr.io/paperclipai/paperclip:latest ;;
-            openclaw) image=ghcr.io/openclaw/openclaw:latest ;;
-            *) exit 1 ;;
-          esac
-          docker pull "$image"
-          docker image inspect "$image" --format '{{json .RepoDigests}}'
-          echo "IMAGE_ID=$(docker image inspect "$image" --format '{{.Id}}')" >> "$GITHUB_ENV"
-      - name: Start isolated empty runtime and check loopback health
-        shell: bash
-        env:
-          RUNTIME: ${{ matrix.runtime }}
-        run: |
-          set -euo pipefail
-          name="isolated-upstream-smoke"
-          common=(--name "$name" --network none --security-opt no-new-privileges --cap-drop ALL --memory 3g --cpus 2 --pids-limit 512)
-          trap 'docker rm -f -v "$name" >/dev/null 2>&1 || true' EXIT
-          case "$RUNTIME" in
-            paperclip)
-              docker run -d "${common[@]}" -e HOST=127.0.0.1 -e PAPERCLIP_HOME=/paperclip "$IMAGE_ID"
-              endpoint=http://127.0.0.1:3100/api/health
-              ;;
-            openclaw)
-              export OPENCLAW_GATEWAY_TOKEN="$(openssl rand -hex 32)"
-              docker run -d "${common[@]}" -e OPENCLAW_GATEWAY_TOKEN --entrypoint sh "$IMAGE_ID" -c 'mkdir -p "$HOME/.openclaw"; printf "%s\n" "{\"gateway\":{\"mode\":\"local\",\"auth\":{\"mode\":\"token\"}}}" > "$HOME/.openclaw/openclaw.json"; exec node openclaw.mjs gateway --bind loopback --port 18789 --auth token'
-              endpoint=http://127.0.0.1:18789/healthz
-              ;;
-            *) exit 1 ;;
-          esac
-          unset OPENCLAW_GATEWAY_TOKEN || true
-          for attempt in $(seq 1 40); do
-            if docker exec "$name" node -e 'fetch(process.argv[1], {signal: AbortSignal.timeout(3000), redirect: "error"}).then(async r => {const x=await r.json(); if (!r.ok || !x || typeof x !== "object" || x.status === "error" || x.ok === false) process.exit(1); if(process.argv[1].includes("/api/health") && x.status !== "ok") process.exit(1); console.log("Upstream loopback health responded successfully");}).catch(()=>process.exit(1))' "$endpoint"; then
-              echo "$RUNTIME: isolated startup and health response PASS" >> "$GITHUB_STEP_SUMMARY"
-              exit 0
-            fi
-            if [ "$(docker inspect -f '{{.State.Running}}' "$name")" != true ]; then
-              docker inspect -f 'Container stopped: exit={{.State.ExitCode}} OOM={{.State.OOMKilled}}' "$name"
-              break
-            fi
-            sleep 5
-          done
-          echo "$RUNTIME: startup or health response failed" >> "$GITHUB_STEP_SUMMARY"
-          exit 1
+          bash -n ops/upstream-runtime-smoke.sh
+          bash ops/upstream-runtime-smoke.sh --check-config
+          printf '%s\n' 'Container health is verified separately in the isolated AWS CodeBuild project.' >> "$GITHUB_STEP_SUMMARY"
