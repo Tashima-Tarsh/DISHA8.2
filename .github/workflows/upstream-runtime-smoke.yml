@@ -1,0 +1,25 @@
+name: Isolated upstream startup smoke
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/upstream-runtime-smoke.yml'
+      - 'ops/upstream-runtime-smoke.sh'
+      - 'docs/UPSTREAM-STARTUP-SMOKE.md'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  aws-smoke-config:
+    name: Validate AWS smoke configuration
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check script syntax and immutable image references
+        shell: bash
+        run: |
+          bash -n ops/upstream-runtime-smoke.sh
+          bash ops/upstream-runtime-smoke.sh --check-config
+          printf '%s\n' 'Container health is verified separately in the isolated AWS CodeBuild project.' >> "$GITHUB_STEP_SUMMARY"
