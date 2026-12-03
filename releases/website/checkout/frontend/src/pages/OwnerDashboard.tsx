@@ -36,7 +36,7 @@ import {
 import { apiRequest } from '../lib/api'
 import { formatINR, formatDateTimeIN, maskEmail } from '../lib/format'
 import { DataTable } from '../components/saas/DataTable'
-import { OperationsTopology } from '../components/saas/OperationsTopology'
+import { OperationsTopology, OperationsInventory } from '../components/saas/OperationsTopology'
 import { DaaceHistory, type DaaceHistoryData } from '../components/saas/DaaceHistory'
 import { Android15PhoneViewport } from '../components/saas/Android15PhoneViewport'
 
@@ -1062,6 +1062,7 @@ export const OwnerDashboard: React.FC = () => {
           {/* 4. AGENT INTELLIGENCE CENTER */}
           {tab === 'agents' && (
             <div className="space-y-4">
+              <OperationsInventory title="Adapter registry" nodes={adapterInventoryQ.isError?[]:(adapterInventoryQ.data?.adapters || []).map(a=>({id:a.adapter_name,label:a.adapter_name.replace(/_/g,' '),status:a.state.replace(/_/g,' '),tone:a.state==='CONNECTED'?'recorded':'attention'}))}/>
               <div className="disha-card p-6 space-y-3">
                 <h2 className="disha-saas-heading text-base font-bold">Connected Services</h2>
                 {adapterInventoryQ.isError ? <p>Service status unavailable.</p> : adapterInventoryQ.isLoading ? <p>Loading…</p> : !adapterInventoryQ.data?.adapters?.length ? <p>No services registered.</p> : adapterInventoryQ.data.adapters.map(a => <div key={a.adapter_name} className="flex justify-between border-b py-2 text-xs"><span>{a.adapter_name}</span><span>{a.state === 'CONNECTED' ? 'Connected' : a.state === 'NOT_CONFIGURED' ? 'Not connected' : a.state}</span></div>)}
@@ -1080,6 +1081,7 @@ export const OwnerDashboard: React.FC = () => {
           {/* 5. n8n AGENTIC ORCHESTRATOR */}
           {tab === 'n8n' && (
             <div className="space-y-6">
+              <OperationsInventory title="n8n workflow inventory" nodes={n8nQ.isError||!n8nQ.data?.available?[]:n8nQ.data.workflows.map((w:any)=>({id:String(w.id),label:String(w.name || w.id).slice(0,28),status:w.active?'Enabled (execution not measured)':'Disabled',tone:w.active?'recorded':'unknown'}))} emptyMessage="Workflow inventory unavailable or empty."/>
               <div className="disha-card p-6 space-y-4">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-3 border-b border-[#E5E0D5]">
                   <div>
@@ -1208,6 +1210,7 @@ export const OwnerDashboard: React.FC = () => {
           {/* 6. AWS CLOUD PRODUCTION INFRASTRUCTURE */}
           {tab === 'aws' && (
             <div className="space-y-6">
+              <OperationsInventory title="AWS resource inventory" nodes={awsResourcesQ.isError||!Array.isArray(awsResourcesQ.data)?[]:awsResourcesQ.data.filter(r=>r.status!=='UNAVAILABLE').map((r:any)=>({id:String(r.arn||r.resource_id),label:String(r.type||'Resource').replace('AWS::','').slice(0,28),status:String(r.name||r.resource_id)+' · '+String(r.status),tone:'recorded'}))} emptyMessage="AWS resource inventory unavailable or empty."/>
               <div className="disha-card p-6 space-y-4">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-3 border-b border-[#E5E0D5]">
                   <div>
@@ -1366,6 +1369,7 @@ export const OwnerDashboard: React.FC = () => {
                   </p>
                 </div>
               </div>
+              <OperationsInventory title="API route categories" nodes={apiTelemetryQ.isError?[]:Array.from(new Set((apiTelemetryQ.data?.endpoints||[]).map(e=>e.category||'Uncategorized'))).map(category=>({id:category,label:category.slice(0,28),status:(apiTelemetryQ.data?.endpoints||[]).filter(e=>(e.category||'Uncategorized')===category).length+' registered routes',tone:'recorded'}))} emptyMessage="No route inventory available."/>
               <DataTable data={apiTelemetryQ.data?.endpoints || []} columns={apiColumns} searchPlaceholder="Search /api/..." />
             </div>
           )}
