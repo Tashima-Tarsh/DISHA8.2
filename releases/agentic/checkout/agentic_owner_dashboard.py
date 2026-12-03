@@ -62,6 +62,7 @@ def dashboard(request: Request, tab: str):
                 daace_instances.c.created_at,
                 daace_instances.c.updated_at,
                 daace_certificates.c.certified_at,
+                daace_certificates.c.rrn.label("certified_rrn"),
             ).outerjoin(daace_certificates,
                 daace_certificates.c.daace_id == daace_instances.c.id)
                 .order_by(daace_instances.c.created_at.desc(),
@@ -76,6 +77,10 @@ def dashboard(request: Request, tab: str):
                         select(daace_instances.c.merchant_id).where(
                             daace_instances.c.id == session["session_id"])))
                 ).mappings().all()
+                session["evidence_status"] = (
+                    "BANK_CREDIT_CERTIFIED" if session["certified_at"] is not None else
+                    "TIMEOUT" if session["state"] == "TIMEOUT" else
+                    "NO_CERTIFICATE")
                 session["callback_status"] = (
                     "NOT_RECORDED" if not events else
                     "DELIVERED" if all(e["delivered_at"] is not None for e in events) else

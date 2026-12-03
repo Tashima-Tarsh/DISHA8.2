@@ -206,6 +206,9 @@ def merchant_ledger(request: Request, identity: Merchant) -> dict[str, Any]:
             .where(email_unassigned_credits.c.account_id.in_(acc_ids))).mappings().all()
         instances = conn.execute(select(daace_instances).where(
             daace_instances.c.merchant_id == identity, daace_instances.c.account_id.in_(acc_ids))).mappings().all()
+        certificate_times = dict(conn.execute(select(daace_certificates.c.daace_id, daace_certificates.c.certified_at)
+            .join(daace_instances, daace_instances.c.id == daace_certificates.c.daace_id)
+            .where(daace_instances.c.merchant_id == identity, daace_instances.c.account_id.in_(acc_ids))).all())
         evidence = conn.execute(select(daace_bank_evidence)
             .where(daace_bank_evidence.c.account_id.in_(acc_ids))).mappings().all()
     entries = []
@@ -249,6 +252,7 @@ def merchant_ledger(request: Request, identity: Merchant) -> dict[str, Any]:
             row["amount_paise"], row["state"], rrn, ev["evidence_digest"] if ev else None,
             "OBSERVED" if rrn else "PENDING", timestamp_source="Recorded bank alert time" if rrn else "Checkout created",
             record_kind="DAACE_SESSION")
+        entries[-1]["daace_certified_at"] = certificate_times.get(row["id"])
     for row in credits:
         if (row["account_id"], row["reference"]) not in seen:
             add(row["account_id"], row["reference"], row["sent_at"], row["amount_minor"],

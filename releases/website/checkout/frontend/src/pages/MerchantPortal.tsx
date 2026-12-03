@@ -80,6 +80,7 @@ interface LedgerEntry {
   rail?: string | null
   evidence_status: string
   reconciliation_state: string
+  daace_certified_at?: number | null
 }
 
 interface UpiAccount {
@@ -384,10 +385,11 @@ export const MerchantPortal: React.FC = () => {
           const entry = row.original
           const receivedCredit = entry.record_kind === 'BANK_CREDIT' && Boolean(entry.reference && entry.reference !== '-')
           const completed = entry.reconciliation_state === 'RECONCILED'
+          const certified = entry.record_kind === 'DAACE_SESSION' && entry.daace_certified_at != null
           return (
             <div>
-              <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${(completed || receivedCredit) ? 'bg-[#ECFDF5] text-[#065F46]' : 'bg-[#FEF3C7] text-[#B45309]'}`}>
-                {completed ? 'Completed' : receivedCredit ? 'Payment Received' : entry.evidence_status}
+              <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${(completed || receivedCredit || certified) ? 'bg-[#ECFDF5] text-[#065F46]' : 'bg-[#FEF3C7] text-[#B45309]'}`}>
+                {completed ? 'Completed' : certified ? 'Bank credit certified' : receivedCredit ? 'Payment Received' : entry.evidence_status === 'TIMEOUT' ? 'Timed out' : entry.evidence_status}
               </span>
             </div>
           )

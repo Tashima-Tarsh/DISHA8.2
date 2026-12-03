@@ -179,7 +179,7 @@ export const OwnerDashboard: React.FC = () => {
   const daaceQ = useQuery({
     queryKey: ['sa-daace-operations'],
     queryFn: () => apiRequest<{
-      rows: { session_id: string; amount_paise: number; currency: string; state: string; terminal: boolean; created_at: number; updated_at: number; certified_at: number | null; callback_status: string }[];
+      rows: { session_id: string; amount_paise: number; currency: string; state: string; terminal: boolean; created_at: number; updated_at: number; certified_at: number | null; certified_rrn: string | null; evidence_status: string; callback_status: string }[];
       generated_at: number; limit: number
     }>('/owner/dashboard/daace', getToken),
     enabled: isAuthorized && tab === 'daace',
@@ -1482,7 +1482,7 @@ export const OwnerDashboard: React.FC = () => {
               <div className="flex items-center justify-between gap-3">
                 <div>
                   <h2 className="disha-saas-heading text-base font-bold">DAACE Operations</h2>
-                  <p className="text-xs text-[#525B58]">Recorded session lifecycle, certificates and callback outcomes.</p>
+                  <p className="text-xs text-[#525B58]">Bank-credit evidence, session lifecycle and outgoing notification delivery are separate recorded outcomes.</p>
                 </div>
                 <button type="button" onClick={() => daaceQ.refetch()} disabled={daaceQ.isFetching}
                   className="px-3 py-2 rounded-xl border border-[#E5E0D5] text-xs font-semibold">Refresh</button>
@@ -1493,13 +1493,15 @@ export const OwnerDashboard: React.FC = () => {
                   <div className="overflow-x-auto">
                     <table className="w-full text-xs text-left">
                       <thead className="bg-[#FAF8F4] text-[#525B58]">
-                        <tr>{['Session', 'Amount', 'Recorded state', 'Certificate', 'Callback', 'Updated'].map(h =>
+                        <tr>{['Session', 'Amount', 'Bank credit evidence', 'RRN', 'Lifecycle', 'Certificate', 'Outgoing callback', 'Updated'].map(h =>
                           <th key={h} className="p-3 font-semibold">{h}</th>)}</tr>
                       </thead>
                       <tbody>{daaceQ.data.rows.map(s => (
                         <tr key={s.session_id} className="border-b border-[#E5E0D5]">
                           <td className="p-3 font-mono break-all">{s.session_id}</td>
                           <td className="p-3">{s.currency === 'INR' ? formatINR(s.amount_paise) : s.currency}</td>
+                          <td className="p-3 font-semibold">{s.evidence_status === 'BANK_CREDIT_CERTIFIED' ? 'Bank credit certified' : s.evidence_status === 'TIMEOUT' ? 'Timed out' : 'No certificate recorded'}</td>
+                          <td className="p-3 font-mono">{s.certified_rrn || '—'}</td>
                           <td className="p-3">{s.state}</td>
                           <td className="p-3">{s.certified_at ? formatDateTimeIN(s.certified_at) : 'Not recorded'}</td>
                           <td className="p-3">{s.callback_status.replace(/_/g, ' ')}</td>
