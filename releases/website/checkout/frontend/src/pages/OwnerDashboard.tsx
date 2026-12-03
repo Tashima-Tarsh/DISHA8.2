@@ -937,11 +937,6 @@ export const OwnerDashboard: React.FC = () => {
                       </div>
                     </div>
 
-                    {/* Disclaimer Banner */}
-                    <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-[11px] text-amber-900 leading-relaxed">
-                      Bank credits are shown when received. A checkout is marked paid only when its payment is matched.
-                    </div>
-
                     {/* Recent Observed Mail Notifications Table */}
                     <div>
                       <h4 className="text-xs font-bold uppercase tracking-wider text-[#525B58] mb-2.5">
@@ -951,7 +946,7 @@ export const OwnerDashboard: React.FC = () => {
                         {(emailObserverQ.data?.recent_observations || []).slice(0, 3).map((em: any) => (
                           <div key={em.rrn} className="p-3 rounded-xl bg-[#FAF8F4] border border-[#E5E0D5] flex items-center justify-between text-xs">
                             <div>
-                              <div className="font-bold text-[#1C2120]">{em.evidence_classification === "UNASSIGNED_BANK_CREDIT" ? "Payment received · Order not linked" : "Payment received"}</div>
+                              <div className="font-bold text-[#1C2120]">Payment Received</div>
                               <div className="text-[10px] text-[#525B58] mt-0.5">
                                 Sender: <span className="font-mono">{em.sender}</span> · UTR: <span className="font-mono font-semibold text-[#065F46]">{em.utr_rrn}</span>
                               </div>
@@ -1211,17 +1206,17 @@ export const OwnerDashboard: React.FC = () => {
                     <div className="text-[10px] uppercase font-bold text-[#525B58]">Discovered Resources</div>
                     <div className="text-xl font-bold mt-1 text-[#065F46] flex items-center gap-1.5">
                       <Cloud className="w-4 h-4" />
-                      {Array.isArray(awsResourcesQ.data) ? `${awsResourcesQ.data.length} Resources` : 'Unavailable'}
+                      {Array.isArray(awsResourcesQ.data) && !awsResourcesQ.data.some(r => r.status === 'UNAVAILABLE') ? `${awsResourcesQ.data.length} Resources` : 'Unavailable'}
                     </div>
                     <div className="text-[10px] text-[#065F46] mt-1">Resource inventory only</div>
                   </div>
                   <div className="p-4 rounded-xl bg-[#FAF8F4] border border-[#E5E0D5]">
-                    <div className="text-[10px] uppercase font-bold text-[#525B58]">Monthly Run Rate</div>
+                    <div className="text-[10px] uppercase font-bold text-[#525B58]">Month-to-date AWS Cost</div>
                     <div className="disha-tabular text-xl font-bold mt-1 text-[#1C2120]">
-                      {typeof awsBillingQ.data?.monthly_run_rate_inr === 'number' ? formatINR(awsBillingQ.data.monthly_run_rate_inr * 100) : 'Unavailable'}
+                      {awsBillingQ.data?.status === 'QUERIED' && typeof awsBillingQ.data?.monthly_cost_usd === 'number' ? new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(awsBillingQ.data.monthly_cost_usd) : 'Unavailable'}
                     </div>
                     <div className="text-[10px] text-[#065F46] mt-1 font-semibold">
-                      {awsBillingQ.data?.budget_variance ?? 'Budget variance unavailable'}
+                      {awsBillingQ.data?.status === 'QUERIED' ? awsBillingQ.data.period : 'AWS billing not available'}
                     </div>
                   </div>
                   <div className="p-4 rounded-xl bg-[#FAF8F4] border border-[#E5E0D5]">
@@ -1256,7 +1251,7 @@ export const OwnerDashboard: React.FC = () => {
                       </thead>
                       <tbody className="divide-y divide-[#E5E0D5] bg-white">
                         {(Array.isArray(awsResourcesQ.data) ? awsResourcesQ.data : []).map((r: any) => (
-                          <tr key={r.id} className="hover:bg-[#FAF8F4]/60 transition-colors">
+                          <tr key={r.arn || r.resource_id} className="hover:bg-[#FAF8F4]/60 transition-colors">
                             <td className="p-3">
                               <div className="font-bold text-[#1C2120]">{r.name}</div>
                               <div className="font-mono text-[10px] text-[#525B58] truncate max-w-xs">{r.arn}</div>
@@ -1268,8 +1263,7 @@ export const OwnerDashboard: React.FC = () => {
                             </td>
                             <td className="p-3 font-mono text-[11px] text-[#525B58]">{r.region}</td>
                             <td className="p-3">
-                              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#ECFDF5] text-[#065F46] border border-[#A7F3D0] inline-flex items-center gap-1">
-                                <span className="w-1.5 h-1.5 rounded-full bg-[#10B981]" />
+                              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#FAF8F4] text-[#525B58] border border-[#E5E0D5] inline-flex items-center gap-1">
                                 {r.status}
                               </span>
                             </td>
@@ -1336,7 +1330,7 @@ export const OwnerDashboard: React.FC = () => {
                 <div>
                   <h2 className="disha-saas-heading text-base font-bold">API Contract Explorer</h2>
                   <p className="text-xs text-[#525B58]">
-                    {apiTelemetryQ.data ? `${apiTelemetryQ.data.endpoint_count} live FastAPI routes` : 'Loading routes...'} · OpenTelemetry:{' '}
+                    {apiTelemetryQ.data ? `${apiTelemetryQ.data.endpoint_count} registered FastAPI routes` : 'Loading routes...'} · OpenTelemetry:{' '}
                     {apiTelemetryQ.data?.opentelemetry_configured ? 'Configured' : 'Not configured'}
                   </p>
                 </div>
@@ -1446,14 +1440,14 @@ export const OwnerDashboard: React.FC = () => {
                     {(emailObserverQ.data?.recent_observations || []).map((obs: any) => (
                       <div key={obs.rrn} className="p-3.5 rounded-xl bg-[#FAF8F4] border border-[#E5E0D5] flex items-center justify-between text-xs">
                         <div>
-                          <div className="font-bold text-[#1C2120]">{obs.evidence_classification === "UNASSIGNED_BANK_CREDIT" ? "Payment received · Order not linked" : "Payment received"}</div>
+                          <div className="font-bold text-[#1C2120]">Payment Received</div>
                           <div className="text-[10px] text-[#525B58] mt-0.5 font-mono">
                             Sender: {obs.sender} &bull; UTR: <strong className="text-[#065F46]">{obs.utr_rrn}</strong>
                           </div>
                         </div>
                         <div className="text-right">
                           <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-[#ECFDF5] text-[#065F46]">
-                            {obs.evidence_classification === "UNASSIGNED_BANK_CREDIT" ? "Order not linked" : "Bank credit received"}
+                            Bank credit received
                           </span>
                           {obs.evidence_classification === "UNASSIGNED_BANK_CREDIT" && (
                             <div className="text-[10px] font-semibold mt-1">Notification: {obs.callback_status || "NOT_QUEUED"}</div>
