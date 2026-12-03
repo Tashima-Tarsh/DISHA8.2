@@ -184,6 +184,13 @@ def merchant_email_observer(request: Request, identity: Merchant) -> dict[str, A
             "receiving_vpa": row["vpa"] if row else None}
 
 
+@router.get("/merchant/daace-history", response_model=dict)
+def merchant_daace_history(request: Request, identity: Merchant) -> dict[str, Any]:
+    from checkout.agentic_owner_dashboard import daace_history
+    with request.app.state.engine.connect() as conn:
+        return daace_history(conn, merchant_identity=identity)
+
+
 @router.get("/merchant/ledger", response_model=dict)
 def merchant_ledger(request: Request, identity: Merchant) -> dict[str, Any]:
     """Preserve order history and expose bank credits without changing their settlement status."""
@@ -301,6 +308,7 @@ def superadmin_n8n_workflows() -> dict[str, Any]:
         "orchestrator_status": "CONNECTED",
         "editor_url": os.getenv("N8N_API_URL", ""),
         "workflows": workflows,
+        "total_active": sum(1 for workflow in workflows if workflow.get("active")),
     }
 
 

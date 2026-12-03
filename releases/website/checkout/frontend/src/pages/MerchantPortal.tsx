@@ -26,6 +26,8 @@ import { apiRequest, ApiError } from '../lib/api'
 import { formatINR, formatDateTimeIN, maskEmail } from '../lib/format'
 import { EChartCard } from '../components/saas/EChartCard'
 import { DataTable } from '../components/saas/DataTable'
+import { OperationsTopology } from '../components/saas/OperationsTopology'
+import { DaaceHistory, type DaaceHistoryData } from '../components/saas/DaaceHistory'
 import { Android15PhoneViewport } from '../components/saas/Android15PhoneViewport'
 
 // Merchant traffic follows the merchant host, not the shared checkout host.
@@ -39,7 +41,7 @@ async function merchantApiRequest<T>(
   return apiRequest<T>(`https://merchant.disha8-2.thenitishkr.in/api${path}`, () => Promise.resolve(token), options)
 }
 
-type MerchantTab = 'overview' | 'payments' | 'ledger' | 'upi' | 'android' | 'agents' | 'support'
+type MerchantTab = 'overview' | 'payments' | 'ledger' | 'upi' | 'android' | 'agents' | 'daace' | 'support'
 
 interface OverviewData {
   merchant_id: string
@@ -158,6 +160,12 @@ export const MerchantPortal: React.FC = () => {
     enabled,
   })
 
+  const daaceQ = useQuery({
+    queryKey: ['merchant-daace-history', user?.id],
+    queryFn: () => merchantApiRequest<DaaceHistoryData>('/merchant/daace-history', getToken),
+    enabled: enabled && tab === 'daace',
+    refetchInterval: 15000,
+  })
   const ledgerQ = useQuery({
     queryKey: ['merchant-ledger', user?.id],
     queryFn: () =>
@@ -211,7 +219,7 @@ export const MerchantPortal: React.FC = () => {
 
   const ecosystemQ = useQuery({
     queryKey: ['merchant-agent-ecosystem', user?.id],
-    queryFn: () => merchantApiRequest<{ adapters: { adapter_name: string; state: string }[] }>('/dacp/merchant/adapters', getToken),
+    queryFn: () => merchantApiRequest<{ adapters: { adapter_name: string; state: string }[]; catalog?: { adapter_name: string; state: string }[] }>('/dacp/merchant/adapters', getToken),
     enabled,
   })
 
@@ -493,6 +501,7 @@ export const MerchantPortal: React.FC = () => {
     { id: 'ledger', label: 'Merchant Ledger', icon: <BookOpen className="w-4 h-4" /> },
     { id: 'upi', label: 'UPI Accounts', icon: <Landmark className="w-4 h-4" /> },
     { id: 'android', label: 'Android Workspace', icon: <Smartphone className="w-4 h-4" /> },
+    { id: 'daace', label: 'DAACE Operations', icon: <Bot className="w-4 h-4" /> },
     { id: 'agents', label: 'Agent Workspace', icon: <Bot className="w-4 h-4" /> },
     { id: 'support', label: 'Support & Account', icon: <LifeBuoy className="w-4 h-4" /> },
   ]
@@ -685,6 +694,14 @@ export const MerchantPortal: React.FC = () => {
                 </div>
               </div>
 
+              <OperationsTopology title="Merchant workspace" onSelect={id => setTab(id as MerchantTab)} nodes={[
+                {id:'daace',label:'DAACE',status:'Open recorded lifecycle',tone:'unknown'},
+                {id:'payments',label:'Payments',status:ledgerQ.isError?'History unavailable':ledgerQ.data?'History available':'Loading',tone:ledgerQ.data&&!ledgerQ.isError?'recorded':'unknown'},
+                {id:'upi',label:'Accounts',status:accountsQ.data?accountsQ.data.length+' registered':'Inventory unavailable',tone:accountsQ.data?'recorded':'unknown'},
+                {id:'android',label:'Android',status:devicesQ.isError?'Inventory unavailable':devicesQ.data?devicesQ.data.length+' assigned':'Loading',tone:devicesQ.data&&!devicesQ.isError?'recorded':'unknown'},
+                {id:'agents',label:'Agents',status:runtimeAgentsQ.data?runtimeAgentsQ.data.agents.length+' assigned':'Inventory unavailable',tone:runtimeAgentsQ.data?'recorded':'unknown'},
+                {id:'ledger',label:'Ledger',status:ledgerQ.data&&!ledgerQ.isError?'Records available':'Unavailable',tone:ledgerQ.data&&!ledgerQ.isError?'recorded':'unknown'},
+              ]}/>
               <div className="disha-card p-6 space-y-4">
                 <div className="flex items-center justify-between">
                   <div>
@@ -706,6 +723,8 @@ export const MerchantPortal: React.FC = () => {
               </div>
             </div>
           )}
+
+          {tab === 'daace' && <DaaceHistory data={daaceQ.data} isError={daaceQ.isError} isLoading={daaceQ.isLoading} isFetching={daaceQ.isFetching} refresh={()=>{void daaceQ.refetch()}}/>}
 
           {/* 2. PAYMENT CENTER */}
           {tab === 'payments' && (
@@ -1047,11 +1066,11 @@ export const MerchantPortal: React.FC = () => {
             <div className="space-y-6">
               <div className="disha-card p-6 space-y-3">
                 <h2 className="disha-saas-heading text-base font-bold text-[#1C2120]">Agent Ecosystem Center</h2>
-                <p className="text-xs text-[#525B58]">Only runtime connections reported for your merchant account are displayed.</p>
+                <p className="text-xs text-[#525B58]">Supported service catalog and your own assignment status.</p>
                 {ecosystemQ.isError ? <p role="alert" className="text-xs text-[#B45309]">Adapter service unavailable.</p> :
                   ecosystemQ.isLoading ? <p className="text-xs">Loading adapter connections.</p> :
-                  !ecosystemQ.data?.adapters.length ? <p className="text-xs text-[#525B58]">No connected adapters assigned to your merchant account.</p> :
-                  ecosystemQ.data.adapters.map(adapter => (
+                  !(ecosystemQ.data?.catalog || ecosystemQ.data?.adapters || []).length ? <p className="text-xs text-[#525B58]">No services recorded.</p> :
+                  (ecosystemQ.data?.catalog || ecosystemQ.data?.adapters || []).map(adapter => (
                     <div key={adapter.adapter_name} className="p-3 rounded-xl bg-[#FAF8F4] border border-[#E5E0D5] flex justify-between text-xs">
                       <span className="font-semibold">{adapter.adapter_name}</span>
                       <span>{adapter.state}</span>

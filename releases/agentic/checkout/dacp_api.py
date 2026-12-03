@@ -434,7 +434,8 @@ def merchant_adapters(request: Request, merchant: Merchant):
             and a["state"] in ("CONNECTED", "DEGRADED")
         ]
     return {
-        "adapters": adapters,
+        "adapters": [{"adapter_name": a["adapter_name"], "state": a["state"]} for a in adapters],
+        "catalog": [{"adapter_name": a["adapter_name"], "state": a["state"] if a["adapter_name"] in merchant_adapter_names else "NOT_ASSIGNED"} for a in all_adapters],
         "total": len(adapters),
         "connected": sum(1 for a in adapters if a["state"] == "CONNECTED"),
         "merchant_id": merchant,
