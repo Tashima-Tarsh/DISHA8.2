@@ -748,6 +748,9 @@ class TestTenantScopedMerchantAPI:
         adapter_names_b = {a["adapter_name"] for a in resp.json()["adapters"]}
         assert "paperclip" in adapter_names_b
         assert "openclaw" not in adapter_names_b
+        catalog_b = {a["adapter_name"]: a for a in resp.json()["catalog"]}
+        assert catalog_b["openclaw"]["state"] == "NOT_ASSIGNED"
+        assert all(set(a) == {"adapter_name", "state"} for a in resp.json()["adapters"] + resp.json()["catalog"])
 
     def test_merchant_agents_filtered_by_tenant(self, tmp_path, monkeypatch):
         """Each merchant sees only their own agents."""

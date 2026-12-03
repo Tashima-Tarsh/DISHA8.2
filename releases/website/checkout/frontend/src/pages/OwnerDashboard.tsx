@@ -36,6 +36,8 @@ import {
 import { apiRequest } from '../lib/api'
 import { formatINR, formatDateTimeIN, maskEmail } from '../lib/format'
 import { DataTable } from '../components/saas/DataTable'
+import { OperationsTopology } from '../components/saas/OperationsTopology'
+import { DaaceHistory, type DaaceHistoryData } from '../components/saas/DaaceHistory'
 import { Android15PhoneViewport } from '../components/saas/Android15PhoneViewport'
 
 type AdminTab =
@@ -178,15 +180,22 @@ export const OwnerDashboard: React.FC = () => {
 
   const daaceQ = useQuery({
     queryKey: ['sa-daace-operations'],
-    queryFn: () => apiRequest<{
-      rows: { session_id: string; amount_paise: number; currency: string; state: string; terminal: boolean; created_at: number; updated_at: number; certified_at: number | null; certified_rrn: string | null; evidence_status: string; callback_status: string }[];
-      generated_at: number; limit: number
-    }>('/owner/dashboard/daace', getToken),
+    queryFn: () => apiRequest<DaaceHistoryData>('/owner/dashboard/daace', getToken),
     enabled: isAuthorized && tab === 'daace',
     refetchInterval: 10000,
     retry: false,
   })
 
+  const transactionHistoryQ = useQuery({
+    queryKey: ['sa-transaction-history'],
+    queryFn: () => apiRequest<{rows: {id:string; merchant:string; amount_minor:number; status:string; created:number}[]}>('/owner/dashboard/transactions', getToken),
+    enabled: isAuthorized && tab === 'transactions',
+  })
+  const auditHistoryQ = useQuery({
+    queryKey: ['sa-audit-history'],
+    queryFn: () => apiRequest<{rows: {id:number; event:string; created:number}[]}>('/owner/dashboard/audit', getToken),
+    enabled: isAuthorized && tab === 'audit',
+  })
   const ledgerQ = useQuery({
     queryKey: ['sa-ledger'],
     queryFn: () => apiRequest<{ rows: any[] }>('/owner/dashboard/ledger', getToken),
@@ -676,7 +685,14 @@ export const OwnerDashboard: React.FC = () => {
               </div>
 
               {/* Service Graph Topology (Replaces 3D Mesh Overlaps) */}
-              <div className="disha-card p-6 text-sm text-[#525B58]">Live topology health is not measured. See AWS resource inventory and workflow status for recorded service information.</div>
+              <OperationsTopology onSelect={id => setTab(id as AdminTab)} nodes={[
+                {id:'daace',label:'DAACE',status:'Open recorded lifecycle',tone:'unknown'},
+                {id:'n8n',label:'n8n',status:n8nQ.data?.available ? n8nQ.data.workflows.length+' workflows reported' : 'Inventory unavailable',tone:n8nQ.data?.available?'recorded':'attention'},
+                {id:'api',label:'API',status:apiTelemetryQ.data?apiTelemetryQ.data.endpoint_count+' registered routes':'Inventory unavailable',tone:apiTelemetryQ.data?'recorded':'unknown'},
+                {id:'aws',label:'AWS',status:Array.isArray(awsResourcesQ.data)&&!awsResourcesQ.data.some(r=>r.status==='UNAVAILABLE')?awsResourcesQ.data.length+' resources reported':'Inventory unavailable',tone:Array.isArray(awsResourcesQ.data)&&!awsResourcesQ.data.some(r=>r.status==='UNAVAILABLE')?'recorded':'unknown'},
+                {id:'agents',label:'Agents',status:'Open runtime registry',tone:'unknown'},
+                {id:'security',label:'Security',status:'Open audit records',tone:'unknown'},
+              ]}/>
             </div>
           )}
 
@@ -1081,8 +1097,8 @@ export const OwnerDashboard: React.FC = () => {
                     </p>
                   </div>
                   <div className="flex items-center gap-2">
-                    <a
-                      href={n8nQ.data?.studio_url || 'https://n8n.disha8-2.thenitishkr.in'}
+                    {n8nQ.data?.studio_url ? <a
+                      href={n8nQ.data?.studio_url}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="px-4 py-2 rounded-xl bg-white border border-[#E5E0D5] text-xs font-bold hover:bg-[#FAF8F4] flex items-center gap-2 text-[#1C2120]"
@@ -1090,7 +1106,7 @@ export const OwnerDashboard: React.FC = () => {
                       <Workflow className="w-3.5 h-3.5 text-[#065F46]" />
                       Open n8n Studio
                       <ExternalLink className="w-3 h-3 text-[#525B58]" />
-                    </a>
+                    </a> : <span className="text-xs text-[#525B58]">Studio link not configured</span>}
                   </div>
                 </div>
 
@@ -1477,84 +1493,17 @@ export const OwnerDashboard: React.FC = () => {
             </div>
           )}
 
-          {tab === 'daace' && (
-            <section className="disha-card p-6 space-y-4">
-              <div className="flex items-center justify-between gap-3">
-                <div>
-                  <h2 className="disha-saas-heading text-base font-bold">DAACE Operations</h2>
-                  <p className="text-xs text-[#525B58]">Bank-credit evidence, session lifecycle and outgoing notification delivery are separate recorded outcomes.</p>
-                </div>
-                <button type="button" onClick={() => daaceQ.refetch()} disabled={daaceQ.isFetching}
-                  className="px-3 py-2 rounded-xl border border-[#E5E0D5] text-xs font-semibold">Refresh</button>
-              </div>
-              {daaceQ.isError ? <p role="alert" className="text-xs text-[#B45309]">DAACE history unavailable. Refresh to retry.</p> :
-                daaceQ.isLoading ? <p className="text-xs">Loading DAACE sessions...</p> :
-                !daaceQ.data?.rows.length ? <p className="text-xs text-[#525B58]">No DAACE sessions recorded.</p> : (
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-xs text-left">
-                      <thead className="bg-[#FAF8F4] text-[#525B58]">
-                        <tr>{['Session', 'Amount', 'Bank credit evidence', 'RRN', 'Lifecycle', 'Certificate', 'Outgoing callback', 'Updated'].map(h =>
-                          <th key={h} className="p-3 font-semibold">{h}</th>)}</tr>
-                      </thead>
-                      <tbody>{daaceQ.data.rows.map(s => (
-                        <tr key={s.session_id} className="border-b border-[#E5E0D5]">
-                          <td className="p-3 font-mono break-all">{s.session_id}</td>
-                          <td className="p-3">{s.currency === 'INR' ? formatINR(s.amount_paise) : s.currency}</td>
-                          <td className="p-3 font-semibold">{s.evidence_status === 'BANK_CREDIT_CERTIFIED' ? 'Bank credit certified' : s.evidence_status === 'TIMEOUT' ? 'Timed out' : 'No certificate recorded'}</td>
-                          <td className="p-3 font-mono">{s.certified_rrn || '—'}</td>
-                          <td className="p-3">{s.state}</td>
-                          <td className="p-3">{s.certified_at ? formatDateTimeIN(s.certified_at) : 'Not recorded'}</td>
-                          <td className="p-3">{s.callback_status.replace(/_/g, ' ')}</td>
-                          <td className="p-3">{formatDateTimeIN(s.updated_at)}</td>
-                        </tr>
-                      ))}</tbody>
-                    </table>
-                  </div>
-                )}
-              {daaceQ.data && !daaceQ.isError && <p className="text-xs text-[#525B58]">Latest {daaceQ.data.limit} sessions · Updated {formatDateTimeIN(daaceQ.data.generated_at)}</p>}
-            </section>
-          )}
+          {tab === 'daace' && <DaaceHistory data={daaceQ.data} isError={daaceQ.isError} isLoading={daaceQ.isLoading} isFetching={daaceQ.isFetching} refresh={()=>{void daaceQ.refetch()}}/>}
 
-          {/* 11. TRANSACTION INTELLIGENCE */}
-          {tab === 'transactions' && (
-            <div className="disha-card p-6 space-y-4">
-              <div className="flex items-center justify-between pb-3 border-b border-[#E5E0D5]">
-                <div>
-                  <h2 className="disha-saas-heading text-base font-bold text-[#1C2120]">
-                    Payment History
-                  </h2>
-                  <p className="text-xs text-[#525B58]">
-                    Review recorded payment status and bank references.
-                  </p>
-                </div>
-              </div>
-
-              <div className="space-y-2">
-                {(emailObserverQ.data?.active_1inr_sessions || []).length === 0 ? (
-                  <div className="p-8 text-center text-xs text-[#525B58] bg-[#FAF8F4] rounded-xl border border-[#E5E0D5]">
-                    No recorded transactions available.
-                  </div>
-                ) : (
-                  (emailObserverQ.data?.active_1inr_sessions || []).map((tx: any) => (
-                    <div key={tx.order_id} className="p-4 rounded-xl bg-[#FAF8F4] border border-[#E5E0D5] space-y-2 text-xs">
-                      <div className="flex items-center justify-between">
-                        <span className="font-mono font-bold text-xs">{tx.order_id}</span>
-                        <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-[#ECFDF5] text-[#065F46] border border-[#A7F3D0]">
-                          {tx.state}
-                        </span>
-                      </div>
-                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
-                        <div>Amount: <strong>₹{tx.amount_inr}</strong></div>
-                        <div>Receiving UPI ID: <span className="font-mono">{tx.vpa}</span></div>
-                        <div>Bank UTR: <span className="font-mono font-bold text-[#065F46]">{tx.utr || 'Awaiting'}</span></div>
-                        
-                      </div>
-                    </div>
-                  ))
-                )}
-              </div>
-            </div>
-          )}
+          {tab === 'transactions' && <section className="disha-card p-6 space-y-4">
+            <h2 className="disha-saas-heading text-base font-bold">Payment request history</h2>
+            <p className="text-xs text-[#525B58]">Latest 100 recorded order requests. DAACE evidence is available in DAACE Operations.</p>
+            {transactionHistoryQ.isError ? <p role="alert">History unavailable.</p> : transactionHistoryQ.isLoading ? <p>Loading history…</p> : !transactionHistoryQ.data?.rows.length ? <p>No order requests recorded.</p> :
+              <div className="overflow-x-auto"><table className="w-full text-xs text-left"><thead><tr>{['Order','Merchant','Amount','Recorded state','Created'].map(h=><th key={h} className="p-3">{h}</th>)}</tr></thead><tbody>
+                {transactionHistoryQ.data.rows.map(o=><tr key={o.id} className="border-t border-[#E5E0D5]"><td className="p-3 font-mono break-all">{o.id}</td><td className="p-3">{o.merchant}</td><td className="p-3">{formatINR(o.amount_minor)}</td><td className="p-3">{o.status}</td><td className="p-3">{formatDateTimeIN(o.created)}</td></tr>)}
+              </tbody></table></div>}
+            <button type="button" className="text-xs font-semibold text-[#065F46]" onClick={()=>setTab('daace')}>View DAACE history</button>
+          </section>}
 
           {/* 12. SYSTEM AUDIT */}
           {tab === 'audit' && (
@@ -1570,7 +1519,7 @@ export const OwnerDashboard: React.FC = () => {
                 </div>
               </div>
               <div className="p-4 rounded-xl bg-[#FAF8F4] border border-[#E5E0D5] text-xs font-mono space-y-1.5 text-[#525B58]">
-                <div>Activity unavailable.</div>
+                {auditHistoryQ.isError ? <p role="alert">Activity unavailable.</p> : auditHistoryQ.isLoading ? <p>Loading events…</p> : !auditHistoryQ.data?.rows.length ? <p>No events recorded.</p> : auditHistoryQ.data.rows.map(e=><div key={e.id} className="flex justify-between gap-3 border-b border-[#E5E0D5] py-2"><span>{e.event}</span><span>{formatDateTimeIN(e.created)}</span></div>)}
               </div>
             </div>
           )}

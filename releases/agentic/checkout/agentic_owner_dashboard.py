@@ -9,7 +9,7 @@ from checkout.agentic_api import callback_endpoint, require_owner
 from checkout.agentic_storage import (
     accounts, agent_sessions, audit, jobs, merchants, orders,
     receipt_observations, settlement_states, evidence_consumption,
-    daace_instances, daace_certificates, callback_outbox,
+    daace_instances, daace_certificates, callback_outbox, DAACE_OBSERVATION_WINDOW_SECONDS,
 )
 
 router = APIRouter(prefix="/api/owner", dependencies=[Depends(require_owner)])
@@ -46,48 +46,53 @@ def first_party_callback_status():
     return "CONFIGURED"
 
 
+def daace_history(conn, merchant_identity=None):
+    """Bounded read-only history; no change to payment or delivery outcomes."""
+    statement = select(
+        daace_instances.c.id.label("session_id"),
+        daace_instances.c.merchant_id,
+        daace_instances.c.amount_paise, daace_instances.c.currency,
+        daace_instances.c.state, daace_instances.c.terminal,
+        daace_instances.c.created_at, daace_instances.c.updated_at,
+        daace_instances.c.closed_at, daace_certificates.c.certified_at,
+        daace_certificates.c.rrn.label("certified_rrn"),
+    ).outerjoin(daace_certificates,
+        daace_certificates.c.daace_id == daace_instances.c.id)
+    if merchant_identity is not None:
+        statement = statement.where(daace_instances.c.merchant_id == merchant_identity)
+    sessions = rows(conn, statement.order_by(daace_instances.c.created_at.desc(), daace_instances.c.id.desc()))
+    session_merchants = {s["session_id"]: s["merchant_id"] for s in sessions}
+    callbacks = {}
+    if sessions:
+        for e in conn.execute(select(callback_outbox.c.daace_id, callback_outbox.c.merchant_id,
+            callback_outbox.c.delivered_at, callback_outbox.c.dead_lettered_at)
+            .where(callback_outbox.c.daace_id.in_(session_merchants))).mappings():
+            if session_merchants.get(e["daace_id"]) == e["merchant_id"]:
+                callbacks.setdefault(e["daace_id"], []).append(e)
+    for session in sessions:
+        events = callbacks.get(session["session_id"], [])
+        session.pop("merchant_id")
+        session["evidence_status"] = (
+            "BANK_CREDIT_CERTIFIED" if session["certified_at"] is not None else
+            "TIMEOUT" if session["state"] == "TIMEOUT" else "NO_CERTIFICATE")
+        session["callback_status"] = (
+            "NOT_RECORDED" if not events else
+            "DELIVERED" if all(e["delivered_at"] is not None for e in events) else
+            "FAILED" if any(e["dead_lettered_at"] is not None for e in events) else
+            "NOT_DELIVERED")
+    return {"rows": sessions, "generated_at": int(time.time()), "limit": LIMIT}
+
+
 @router.get("/dashboard/{tab}")
 def dashboard(request: Request, tab: str):
     engine = request.app.state.engine
     with engine.connect() as conn:
         if tab == "daace":
-            # Read-only operational history. Never expose credentials, bank account
-            # identifiers, public access tokens, signed payloads or callback URLs.
-            sessions = rows(conn, select(
-                daace_instances.c.id.label("session_id"),
-                daace_instances.c.amount_paise,
-                daace_instances.c.currency,
-                daace_instances.c.state,
-                daace_instances.c.terminal,
-                daace_instances.c.created_at,
-                daace_instances.c.updated_at,
-                daace_certificates.c.certified_at,
-                daace_certificates.c.rrn.label("certified_rrn"),
-            ).outerjoin(daace_certificates,
-                daace_certificates.c.daace_id == daace_instances.c.id)
-                .order_by(daace_instances.c.created_at.desc(),
-                          daace_instances.c.id.desc()))
-            for session in sessions:
-                # Presence of a recorded certificate is not a new verification.
-                events = conn.execute(select(
-                    callback_outbox.c.delivered_at,
-                    callback_outbox.c.dead_lettered_at,
-                ).where(callback_outbox.c.daace_id == session["session_id"])
-                    .where(callback_outbox.c.merchant_id == conn.scalar(
-                        select(daace_instances.c.merchant_id).where(
-                            daace_instances.c.id == session["session_id"])))
-                ).mappings().all()
-                session["evidence_status"] = (
-                    "BANK_CREDIT_CERTIFIED" if session["certified_at"] is not None else
-                    "TIMEOUT" if session["state"] == "TIMEOUT" else
-                    "NO_CERTIFICATE")
-                session["callback_status"] = (
-                    "NOT_RECORDED" if not events else
-                    "DELIVERED" if all(e["delivered_at"] is not None for e in events) else
-                    "FAILED" if any(e["dead_lettered_at"] is not None for e in events) else
-                    "NOT_DELIVERED")
-            return {"rows": sessions, "generated_at": int(time.time()),
-                    "limit": LIMIT}
+            return daace_history(conn)
+        if tab == "audit":
+            data = rows(conn, select(audit.c.id, audit.c.event, audit.c.created)
+                .order_by(audit.c.created.desc(), audit.c.id.desc()))
+            return {"rows": data, "note": "Latest recorded audit events; not a security assessment."}
         if tab == "transactions":
             data = rows(conn, select(orders.c.id, merchants.c.name.label("merchant"),
                 orders.c.amount_minor, orders.c.status, orders.c.created)
@@ -133,6 +138,6 @@ def dashboard(request: Request, tab: str):
         if tab == "settings":
             return {"rows": [{"setting": "Email login", "state": "CONFIGURED" if getattr(request.app.state, "password_login", None) else "UNAVAILABLE"},
                 {"setting": "Android runtime", "state": "NOT_CONNECTED"},
-                {"setting": "Checkout TTL seconds", "state": 120}],
+                {"setting": "DAACE observation window seconds", "state": DAACE_OBSERVATION_WINDOW_SECONDS}],
                 "note": "Read-only effective settings. No secrets are returned."}
     raise HTTPException(404, "Unknown dashboard tab")

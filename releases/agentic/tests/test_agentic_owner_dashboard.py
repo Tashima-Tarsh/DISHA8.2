@@ -4,7 +4,7 @@ from checkout.agentic_app import app
 from checkout.agentic_api import digest
 from checkout.agentic_storage import metadata, merchants
 
-TABS = ("daace", "overview", "requests", "transactions", "trust", "ledger", "analytics", "incidents", "infrastructure", "integrations", "settings")
+TABS = ("audit", "daace", "overview", "requests", "transactions", "trust", "ledger", "analytics", "incidents", "infrastructure", "integrations", "settings")
 
 def test_owner_dashboard_authorization_and_queries(tmp_path, monkeypatch):
     engine = create_engine("sqlite:///" + str(tmp_path / "dashboard.db"))
@@ -63,5 +63,13 @@ def test_daace_history_separates_certificate_and_callback(tmp_path, monkeypatch)
         assert by_id["e"*48]["callback_status"] == "FAILED"
         assert by_id["f"*48]["evidence_status"] == "TIMEOUT"
         assert by_id["f"*48]["callback_status"] == "NOT_RECORDED"
+        own = TestClient(app).get("/api/merchant/daace-history", headers={"Authorization": "Bearer " + "d"*43})
+        assert own.status_code == 200, own.text
+        assert len(own.json()["rows"]) == 2
+        with engine.begin() as conn:
+            conn.execute(merchants.insert().values(id="k"*32, name="Other fixture", token_hash=digest("l"*43)))
+        other = TestClient(app).get("/api/merchant/daace-history", headers={"Authorization": "Bearer " + "l"*43})
+        assert other.status_code == 200, other.text
+        assert other.json()["rows"] == []
     finally:
         engine.dispose()
