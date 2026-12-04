@@ -27,6 +27,10 @@ log = logging.getLogger("email_observer")
 
 _ENCRYPTION_KEY = os.getenv("EMAIL_OBSERVER_SECRET_KEY", "disha82-prod-email-observer-key-32b").encode()[:32].ljust(32, b"0")
 
+# H01: IMAP IDLE configuration
+IDLE_TIMEOUT_SECONDS = 290  # IMAP servers typically drop IDLE after ~300s
+IDLE_POLL_FALLBACK_SECONDS = 30  # Bounded polling interval when IDLE unavailable
+
 def encrypt_credential(secret: str) -> str:
     """Encrypts credential token/password with HMAC-based masking for secure local storage."""
     nonce = os.urandom(12)
@@ -157,6 +161,147 @@ class EmailObserverEngine:
         if len(self.recent_observations) > 50:
             self.recent_observations = self.recent_observations[:50]
 
+        return new_obs
+
+    # ------------------------------------------------------------------
+    # H01: IMAP IDLE event-driven observation with bounded fallback polling
+    # ------------------------------------------------------------------
+
+    def idle_wait(self, timeout_seconds: int = IDLE_TIMEOUT_SECONDS) -> bool:
+        """Wait for new messages via IMAP IDLE.
+
+        Holds an IMAP IDLE connection open so the server pushes untagged
+        responses when new messages arrive, eliminating repeated mailbox
+        scans. Returns True if a new-message indication was received,
+        False on timeout or if IDLE is not supported. The caller is
+        responsible for falling back to bounded polling.
+        """
+        if not self.encrypted_credential or self.status not in ("CONNECTED_MONITORING", "INITIALIZED"):
+            return False
+        try:
+            pwd = decrypt_credential(self.encrypted_credential)
+        except Exception:
+            return False
+        if not pwd:
+            return False
+        client = None
+        try:
+            context = ssl.create_default_context()
+            client = imaplib.IMAP4_SSL(self.host, self.port, ssl_context=context, timeout=12)
+            client.login(self.email_address, pwd)
+            client.select("INBOX", readonly=True)
+            # Enter IDLE state; server responds with continuation request.
+            typ, _ = client._simple_command("IDLE")
+            if typ != "CONTINUATION":
+                return False
+            deadline = time.time() + timeout_seconds
+            while time.time() < deadline:
+                remaining = deadline - time.time()
+                if remaining <= 0:
+                    break
+                client.settimeout(min(30, int(remaining)))
+                try:
+                    line = client.file.readline()
+                except Exception:
+                    break
+                if not line:
+                    break
+                line = line.decode(errors="replace").strip()
+                if line.startswith("* ") and ("EXISTS" in line.upper() or "RECENT" in line.upper()):
+                    return True
+                if line.upper() in ("BYE", "LOGOUT", "PREAUTH"):
+                    break
+            # End IDLE state.
+            try:
+                client.send(b"DONE\r\n")
+                client.file.readline()
+            except Exception:
+                pass
+            return False
+        except Exception:
+            log.warning("IMAP IDLE wait interrupted; will fall back to polling")
+            return False
+        finally:
+            if client is not None:
+                try:
+                    client.logout()
+                except Exception:
+                    pass
+
+    def poll_mailbox_with_idle(self, max_messages: int = 15) -> dict[str, Any]:
+        """Poll mailbox using IMAP IDLE first, bounded polling fallback.
+
+        Returns a dict with observations and latency metrics for H01
+        performance validation.
+        """
+        start_ts = time.monotonic()
+        result: dict[str, Any] = {
+            "observations": [],
+            "idle_used": False,
+            "idle_timeout": False,
+            "poll_fallback_used": False,
+            "latency_ms": 0,
+            "error": None,
+        }
+        if not self.encrypted_credential or self.status not in ("CONNECTED_MONITORING", "INITIALIZED"):
+            result["error"] = "Observer not configured or not connected"
+            result["latency_ms"] = int((time.monotonic() - start_ts) * 1000)
+            return result
+
+        # Try IMAP IDLE first (event-driven, no repeated scanning).
+        idle_result = self.idle_wait(timeout_seconds=IDLE_TIMEOUT_SECONDS)
+        result["idle_used"] = True
+        if idle_result:
+            # Server pushed new-message indication; fetch and process.
+            new_obs = self._fetch_new_messages(max_messages)
+            result["observations"] = new_obs
+            result["total_observed"] = len(new_obs)
+        else:
+            # IDLE timed out or unavailable: bounded polling fallback.
+            result["idle_timeout"] = True
+            result["poll_fallback_used"] = True
+            new_obs = self.poll_mailbox(max_messages=max_messages)
+            result["observations"] = new_obs
+            result["total_observed"] = len(new_obs)
+
+        self.last_sync_timestamp = int(time.time())
+        result["latency_ms"] = int((time.monotonic() - start_ts) * 1000)
+        return result
+
+    def _fetch_new_messages(self, max_messages: int = 15) -> list[dict[str, Any]]:
+        """Fetch and parse new messages after an IDLE indication."""
+        try:
+            pwd = decrypt_credential(self.encrypted_credential)
+        except Exception:
+            return []
+        if not pwd:
+            return []
+        new_obs: list[dict[str, Any]] = []
+        try:
+            context = ssl.create_default_context()
+            with imaplib.IMAP4_SSL(self.host, self.port, ssl_context=context, timeout=15) as client:
+                client.login(self.email_address, pwd)
+                client.select("INBOX", readonly=True)
+                search_criteria = '(OR (SUBJECT "credit") (OR (SUBJECT "received") (SUBJECT "UPI")))'
+                status, msg_nums = client.search(None, search_criteria)
+                if status == "OK" and msg_nums[0]:
+                    id_list = msg_nums[0].split()
+                    recent_ids = id_list[-max_messages:]
+                    for msg_id in reversed(recent_ids):
+                        res, msg_data = client.fetch(msg_id, "(RFC822)")
+                        if res != "OK":
+                            continue
+                        raw_email = msg_data[0][1]
+                        parsed = self.parse_payment_email(raw_email)
+                        if parsed and parsed["utr_rrn"] not in self._observed_utrs:
+                            self._observed_utrs.add(parsed["utr_rrn"])
+                            new_obs.append(parsed)
+                            self.recent_observations.insert(0, parsed)
+        except Exception as e:
+            log.warning("IMAP message fetch after IDLE failed: %s", e)
+        self.total_observed += len(new_obs)
+        if len(self.recent_observations) > 50:
+            self.recent_observations = self.recent_observations[:50]
         return new_obs
 
     def parse_payment_email(self, raw_bytes: bytes) -> Optional[dict[str, Any]]:
