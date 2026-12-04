@@ -28,6 +28,9 @@ def _make_rs256_jwt(priv_key: rsa.RSAPrivateKey, kid: str, claims: dict) -> str:
 def test_cors_clerk_jwt_device_login_and_provisioning(tmp_path, monkeypatch):
     engine = create_engine("sqlite:///" + str(tmp_path / "test_observer.db"))
     metadata.create_all(engine)
+    # Android observer and worker-dispatch routes are unreviewed features,
+    # opt-in via env flag.
+    monkeypatch.setenv("AGENTIC_UNREVIEWED_FEATURES", "1")
     monkeypatch.setattr(app.state, "engine", engine, raising=False)
     monkeypatch.setattr(app.state, "owner_token_hash", digest("owner-secret-token"), raising=False)
     monkeypatch.setattr(app.state, "password_login", None, raising=False)

@@ -484,20 +484,29 @@ def superadmin_api_telemetry(request: Request) -> dict[str, Any]:
     endpoints = []
     category_counts: dict[str, int] = defaultdict(int)
 
-    for route in request.app.routes:
-        path = getattr(route, "path", None)
-        methods = sorted(getattr(route, "methods", set()) or [])
-        clean_methods = [m for m in methods if m not in {"HEAD", "OPTIONS"}]
-        if path and path.startswith("/api") and clean_methods:
-            cat = api_category(path)
+    def _collect(routes):
+        for route in routes:
+            rtype = type(route).__name__
+            if rtype in ("_IncludedRouter", "Router", "Mount"):
+                sub = getattr(route, "original_router", None) or getattr(route, "routes", None)
+                if sub is not None:
+                    sub_routes = getattr(sub, "routes", sub)
+                    _collect(sub_routes)
+                continue
+            path = getattr(route, "path", None)
+            methods = sorted(getattr(route, "methods", set()) or [])
+            clean_methods = [m for m in methods if m not in {"HEAD", "OPTIONS"}]
+            if path and path.startswith("/api") and clean_methods:
+                cat = api_category(path)
+                category_counts[cat] += 1
+                endpoints.append({
+                    "path": path,
+                    "methods": clean_methods,
+                    "name": getattr(route, "name", "").replace("_", " ").title(),
+                    "category": cat,
+                })
 
-            category_counts[cat] += 1
-            endpoints.append({
-                "path": path,
-                "methods": clean_methods,
-                "name": getattr(route, "name", "").replace("_", " ").title(),
-                "category": cat,
-            })
+    _collect(request.app.routes)
 
     endpoints.sort(key=lambda e: (e["category"], e["path"]))
     return {

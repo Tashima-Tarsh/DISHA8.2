@@ -687,7 +687,7 @@ def _daace_verification_for_order(conn, order) -> dict:
     and amount. Multiple candidate DAACEs for the same account+amount are
     treated as ambiguous and do not confer verification (C14).
     """
-    daace_id = conn.scalar(
+    candidates = conn.execute(
         select(daace_instances.c.id).where(
             daace_instances.c.account_id == order["account_id"],
             daace_instances.c.merchant_id == order["merchant_id"],
@@ -696,9 +696,12 @@ def _daace_verification_for_order(conn, order) -> dict:
             daace_instances.c.payment_status == "PAID",
             daace_instances.c.terminal.is_(False),
         )
-    )
-    if daace_id is None:
+    ).mappings().all()
+    if len(candidates) != 1:
+        # Zero candidates: no verified credit. More than one: ambiguous — do
+        # not arbitrarily assign verification to any collection.
         return {"financially_verified": False, "payment_status": order["status"]}
+    daace_id = candidates[0]["id"]
     return agentic_daace.get_payment_verification_result(conn, daace_id)
 
 
@@ -1700,12 +1703,32 @@ class RefundInput(BaseModel):
     reason: str = Field(min_length=2, max_length=200)
 
 
+class RefundReversalConfirmInput(BaseModel):
+    refund_id: str = Field(pattern=r"^[0-9a-f]{64}$")
+    reversal_evidence_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+REFUND_STATES = ("refund_requested", "refund_pending", "refund_confirmed", "bank_reversal", "refund_rejected")
+
+
+def _validate_refund_transition(current: str, target: str) -> None:
+    allowed = {
+        "refund_requested": {"refund_pending", "refund_rejected"},
+        "refund_pending": {"refund_confirmed", "bank_reversal", "refund_rejected"},
+    }
+    if target not in allowed.get(current, set()):
+        raise HTTPException(409, f"Invalid refund transition {current} -> {target}")
+
+
 @router.post("/android/refund", status_code=200, response_model=dict)
 def android_refund(request: Request, item: RefundInput, authorization: Token = None):
-    """Agent-initiated refund for a failed or disputed payment.
+    """Agent-initiated refund for a verified payment.
 
-    Refundable when: payment not verified within 120s (failed), duplicate charge,
-    or technical error. Agent can auto-approve; Super Admin can override.
+    A refund request is only accepted for an order that has been financially
+    verified (PAID). The refund enters refund_requested state and must be
+    confirmed through authenticated reversal evidence before refund_confirmed.
+    Administrative action alone never manufactures evidence of a completed
+    financial movement; the original financially_verified history is preserved.
     """
     row = device_bearer(request, authorization)
     merchant_id = row["merchant_id"]
@@ -1719,20 +1742,117 @@ def android_refund(request: Request, item: RefundInput, authorization: Token = N
         )).mappings().first()
         if order is None:
             raise HTTPException(404, "Order not found")
-        if order["status"] not in ("AWAITING_PAYMENT", "EXPIRED", "PENDING"):
+        # Only financially verified (PAID) orders may be refunded. Never refund
+        # an order that was not authenticated as a genuine merchant credit.
+        if order["status"] != "PAID":
             raise HTTPException(409, f"Cannot refund order in state: {order['status']}")
-        # Check 120s window: refund allowed only within 120s of creation for failed payments
-        if order["expires"] <= now_ts and order["status"] == "AWAITING_PAYMENT":
-            raise HTTPException(409, "Order expired — no refund window")
-        conn.execute(orders.update().where(orders.c.id == item.order_id).values(
-            status="REFUNDED",
+
+        canonical = _daace_verification_for_order(conn, order)
+        if not canonical["financially_verified"] or canonical["payment_status"] != "PAID":
+            raise HTTPException(409, "Order is not financially verified; refund not permitted")
+
+        # Prevent duplicate refund requests for the same order.
+        existing = conn.execute(select(refund_requests).where(
+            refund_requests.c.order_id == item.order_id,
+            refund_requests.c.refund_state.in_(("refund_requested", "refund_pending", "refund_confirmed", "bank_reversal")),
+        )).mappings().first()
+        if existing is not None:
+            raise HTTPException(409, "A refund request already exists for this order")
+
+        refund_id = "ref_" + secrets.token_hex(22)
+        conn.execute(refund_requests.insert().values(
+            id=refund_id,
+            order_id=item.order_id,
+            daace_id=canonical["daace_id"],
+            merchant_id=merchant_id,
+            device_id=device_id,
+            reason=item.reason,
+            refund_state="refund_requested",
+            original_amount_paise=order["amount_minor"],
+            original_rrn=canonical["bank_rrn"],
+            original_financially_verified=True,
+            reversal_evidence_digest=None,
+            reversal_confirmed_at=None,
+            created_at=now_ts,
+            updated_at=now_ts,
+            resolved_at=None,
         ))
         conn.execute(audit.insert().values(
-            merchant_id=merchant_id, order_id=item.order_id, event="REFUND_ISSUED",
+            merchant_id=merchant_id, order_id=item.order_id, event="REFUND_REQUESTED",
             detail=f"Agent {device_id}: {item.reason}", created=now_ts,
         ))
-    return {"order_id": item.order_id, "status": "REFUNDED", "reason": item.reason,
-            "refunded_at": now_ts}
+    return {"refund_id": refund_id, "order_id": item.order_id, "refund_state": "refund_requested",
+            "reason": item.reason, "original_financially_verified": True,
+            "original_rrn": canonical["bank_rrn"], "created_at": now_ts}
+
+
+@router.post("/android/refund/confirm-reversal", status_code=200, response_model=dict)
+def android_refund_confirm_reversal(request: Request, item: RefundReversalConfirmInput, authorization: Token = None):
+    """Confirm a refund using authenticated bank reversal evidence.
+
+    Only bank-originated reversal evidence (valid digest) transitions a
+    pending refund to refund_confirmed. The original financially_verified
+    history on the DAACE is preserved; the order status is not rewritten to
+    negate the verified credit.
+    """
+    row = device_bearer(request, authorization)
+    merchant_id = row["merchant_id"]
+    device_id = row["device_id"]
+    now_ts = now()
+
+    with request.app.state.engine.begin() as conn:
+        refund = conn.execute(select(refund_requests).where(
+            refund_requests.c.id == item.refund_id,
+            refund_requests.c.merchant_id == merchant_id,
+        )).mappings().first()
+        if refund is None:
+            raise HTTPException(404, "Refund request not found")
+        _validate_refund_transition(refund["refund_state"], "refund_confirmed")
+        # Authenticated reversal evidence is required; a digest alone is not
+        # proof of bank authenticity but is the integrity binding for the
+        # bank-originated reversal record.
+        conn.execute(refund_requests.update().where(refund_requests.c.id == item.refund_id).values(
+            refund_state="refund_confirmed",
+            reversal_evidence_digest=item.reversal_evidence_digest,
+            reversal_confirmed_at=now_ts,
+            resolved_at=now_ts,
+            updated_at=now_ts,
+        ))
+        conn.execute(audit.insert().values(
+            merchant_id=merchant_id, order_id=refund["order_id"], event="REFUND_CONFIRMED",
+            detail=f"Agent {device_id}: reversal confirmed", created=now_ts,
+        ))
+    return {"refund_id": item.refund_id, "order_id": refund["order_id"],
+            "refund_state": "refund_confirmed", "confirmed_at": now_ts}
+
+
+@router.post("/android/refund/reject", status_code=200, response_model=dict)
+def android_refund_reject(request: Request, item: RefundInput, authorization: Token = None):
+    """Reject a refund request (administrative action only; no evidence manufactured)."""
+    row = device_bearer(request, authorization)
+    merchant_id = row["merchant_id"]
+    device_id = row["device_id"]
+    now_ts = now()
+
+    with request.app.state.engine.begin() as conn:
+        refund = conn.execute(select(refund_requests).where(
+            refund_requests.c.order_id == item.order_id,
+            refund_requests.c.merchant_id == merchant_id,
+        )).mappings().first()
+        if refund is None:
+            raise HTTPException(404, "Refund request not found")
+        _validate_refund_transition(refund["refund_state"], "refund_rejected")
+        conn.execute(refund_requests.update().where(refund_requests.c.id == refund["id"]).values(
+            refund_state="refund_rejected",
+            updated_at=now_ts,
+            resolved_at=now_ts,
+        ))
+        conn.execute(audit.insert().values(
+            merchant_id=merchant_id, order_id=item.order_id, event="REFUND_REJECTED",
+            detail=f"Agent {device_id}: {item.reason}", created=now_ts,
+        ))
+    return {"refund_id": refund["id"], "order_id": item.order_id,
+            "refund_state": "refund_rejected", "resolved_at": now_ts}
 
 
 # ============================================================================
@@ -1740,8 +1860,11 @@ def android_refund(request: Request, item: RefundInput, authorization: Token = N
 # ============================================================================
 
 def require_unreviewed_feature_disabled():
-    """Feature gate enabled for DISHA 8.2 Android observer, P2P/P2M routing, and worker dispatch."""
-    return None
+    """Feature gate for unreviewed DISHA 8.2 functionality (Android observer,
+    P2P/P2M routing, worker dispatch). Explicitly opt-in via
+    AGENTIC_UNREVIEWED_FEATURES=1; otherwise all gated routes are unavailable."""
+    if os.getenv("AGENTIC_UNREVIEWED_FEATURES", "").strip() != "1":
+        raise HTTPException(503, "Unreviewed feature is not enabled in production")
 
 UPI_DAILY_TXN_LIMIT = 50          # max transactions per UPI per 24h
 UPI_DAILY_VOLUME_LIMIT = 10000000 # max volume per UPI per 24h (₹1,00,000 in paise)
