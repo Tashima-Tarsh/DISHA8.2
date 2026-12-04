@@ -452,6 +452,96 @@ def _rr_n_unused(conn: Connection, rrn: Optional[str]) -> bool:
     return int(used or 0) == 0
 
 
+def validate_rrn(rrn: Optional[str]) -> bool:
+    """Validate a bank RRN / UTR reference.
+
+    A qualified RRN is exactly 12 digits. A correctly formatted RRN alone does
+    not establish financial authenticity — it must be bound to authenticated
+    bank-originated evidence and uniquely correlated to a merchant collection.
+    """
+    if rrn is None:
+        return False
+    return bool(re.fullmatch(r"[0-9]{12}", rrn))
+
+
+def reconcile_late_evidence(conn: Connection, evidence_id: str) -> Optional[dict]:
+    """Reconcile authenticated bank evidence that arrived after the observation
+    window elapsed (H08).
+
+    Late evidence that is authentic (valid digest, 12-digit RRN, exact amount)
+    but outside any DAACE's observation window is preserved for reconciliation
+    rather than silently discarded. It is bound to the DAACE that exclusively
+    owned the receiving account at the credit timestamp, transitioning that
+    DAACE to RECONCILIATION_REQUIRED. Ambiguous late credits (multiple eligible
+    DAACEs on the same account+amount) are not arbitrarily assigned.
+    """
+    evidence = conn.execute(
+        select(daace_bank_evidence).where(daace_bank_evidence.c.id == evidence_id)
+    ).mappings().first()
+    if evidence is None:
+        raise NotFound("Bank evidence not found")
+    if evidence["consumed"] or evidence["matched_daace_id"] is not None:
+        return None  # already processed
+    if not validate_rrn(evidence["rrn"]) or not evidence["evidence_digest"]:
+        return None  # not authentic; leave unmatched
+    if evidence["currency"] != "INR" or not evidence["amount_paise"] or evidence["amount_paise"] <= 0:
+        return None
+
+    account_id = evidence["account_id"]
+    amount_paise = evidence["amount_paise"]
+    bank_ts = evidence["bank_credit_timestamp"]
+
+    # Find DAACEs that exclusively owned this account (current or historical
+    # owners on this account+amount), not limited by observation window.
+    candidates = conn.execute(
+        select(daace_instances).where(
+            daace_instances.c.account_id == account_id,
+            daace_instances.c.amount_paise == amount_paise,
+            daace_instances.c.terminal.is_(False),
+        )
+    ).mappings().all()
+
+    # Only consider DAACEs that held exclusive ownership at some point.
+    eligible = [
+        d for d in candidates
+        if d["bank_rrn"] is None and d["state"] in ("RESERVED", "OBSERVING", "COPIED", "DISPATCHED", "TIMEOUT")
+    ]
+
+    if len(eligible) != 1:
+        # Ambiguous: do not arbitrarily assign a late credit to a collection.
+        return None
+
+    daace = eligible[0]
+    daace_id = daace["id"]
+
+    # Bind the evidence to this DAACE and mark it for reconciliation.
+    conn.execute(
+        daace_bank_evidence.update()
+        .where(daace_bank_evidence.c.id == evidence_id)
+        .values(matched_daace_id=daace_id, consumed=True)
+    )
+    conn.execute(
+        daace_instances.update()
+        .where(daace_instances.c.id == daace_id)
+        .values(
+            state="RECONCILIATION_REQUIRED",
+            bank_credit_timestamp=evidence["bank_credit_timestamp"],
+            bank_rrn=evidence["rrn"],
+            amount_matched=True,
+            rrn_consumed=True,
+            updated_at=now(),
+        )
+    )
+    record_signal(conn, daace_id=daace_id, event="late_evidence_reconciled")
+    return {
+        "evidence_id": evidence_id,
+        "daace_id": daace_id,
+        "state": "RECONCILIATION_REQUIRED",
+        "rrn": evidence["rrn"],
+        "amount_paise": amount_paise,
+    }
+
+
 def attempt_deterministic_match(conn: Connection, evidence_id: str) -> Optional[dict]:
     """Formula 8-11 deterministic matching.
 
@@ -490,6 +580,7 @@ def attempt_deterministic_match(conn: Connection, evidence_id: str) -> Optional[
         )
     ).mappings().all()
 
+    evidence_authentic = bool(evidence["evidence_digest"])
     for daace in candidates:
         account_match = daace["account_id"] == account_id
         amount_match = daace["amount_paise"] == amount_paise
@@ -509,6 +600,12 @@ def attempt_deterministic_match(conn: Connection, evidence_id: str) -> Optional[
         if all([account_match, amount_match, time_eligible, rrn_unused,
                 ownership_valid, evidence_authentic]):
             return _commit_match(conn, daace, evidence, match_type="deterministic", score=1.0)
+
+    # No timely match found. If the evidence is authentic but arrived after all
+    # observation windows, preserve it for reconciliation (H08) rather than
+    # silently discarding genuine late bank credit.
+    if evidence_authentic and validate_rrn(rrn):
+        return reconcile_late_evidence(conn, evidence_id)
 
     return None
 

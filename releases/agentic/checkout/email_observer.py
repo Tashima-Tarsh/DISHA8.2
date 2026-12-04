@@ -20,6 +20,7 @@ import re
 import ssl
 import time
 from email.header import decode_header
+from decimal import Decimal, InvalidOperation
 from typing import Any, Optional
 
 log = logging.getLogger("email_observer")
@@ -206,10 +207,10 @@ class EmailObserverEngine:
         amount_inr = "1.00"
         if amount_match:
             try:
-                amt_float = float(amount_match.group(1))
-                amount_minor = int(round(amt_float * 100))
-                amount_inr = f"{amt_float:.2f}"
-            except Exception:
+                amount_decimal = Decimal(amount_match.group(1))
+                amount_minor = int(amount_decimal * 100)
+                amount_inr = f"{amount_decimal:.2f}"
+            except (InvalidOperation, ValueError):
                 pass
 
         if not utr:

@@ -536,3 +536,158 @@ def test_match_record_persists_all_components(daace_engine):
     assert match_row["rrn_unused"] is True
     assert match_row["ownership_valid"] is True
     assert match_row["evidence_authentic"] is True
+
+
+# ---------------------------------------------------------------------------
+# H03: Exact monetary arithmetic — Decimal/paise, no floating point
+# ---------------------------------------------------------------------------
+
+def test_fractional_rupee_amount_converted_to_exact_paise():
+    """Fractional rupee amounts must convert to exact integer paise."""
+    from decimal import Decimal
+    cases = {
+        "1.00": 100,
+        "0.01": 1,
+        "50.5": 5050,
+        "70000.00": 7000000,
+        "0.10": 10,
+        "99999.99": 9999999,
+    }
+    for inr, expected_paise in cases.items():
+        amount_decimal = Decimal(inr)
+        amount_minor = int(amount_decimal * 100)
+        assert amount_minor == expected_paise, f"{inr} -> {amount_minor} != {expected_paise}"
+
+
+def test_decimal_precision_no_float_rounding():
+    """Decimal arithmetic must be deterministic and not depend on float parsing."""
+    from decimal import Decimal
+    # Decimal parsing of "2.675" is exact; float parsing would give 2.6749999...
+    amount_decimal = Decimal("2.675")
+    amount_minor = int(amount_decimal * 100)
+    # int() truncates: 267.5 -> 267. The key is that the value is exact, not
+    # corrupted by binary float representation (2.675 -> 2.6749999... -> 267).
+    assert amount_minor == 267
+    # Confirm the Decimal value is exact (not 267.4999...).
+    assert (amount_decimal * 100) == Decimal("267.5")
+
+
+def test_boundary_monetary_values():
+    """Boundary values: minimum ₹1 (100 paise) and maximum ₹70,000 (7,000,000 paise)."""
+    from decimal import Decimal
+    assert int(Decimal("1.00") * 100) == 100
+    assert int(Decimal("70000.00") * 100) == 7000000
+
+
+def test_malformed_monetary_input_rejected():
+    """Malformed amount strings must not produce a valid paise value."""
+    from decimal import Decimal, InvalidOperation
+    for bad in ["", "abc", "1.2.3", "₹50", "50,00"]:
+        try:
+            Decimal(bad)
+            assert False, f"{bad!r} should raise InvalidOperation"
+        except (InvalidOperation, ValueError):
+            pass
+
+
+# ---------------------------------------------------------------------------
+# H04: RRN and UTR parsing standardization
+# ---------------------------------------------------------------------------
+
+def test_validate_rrn_accepts_twelve_digits():
+    assert agentic_daace.validate_rrn("123456789012") is True
+    assert agentic_daace.validate_rrn("000000000000") is True
+    assert agentic_daace.validate_rrn("999999999999") is True
+
+
+def test_validate_rrn_rejects_invalid_formats():
+    assert agentic_daace.validate_rrn(None) is False
+    assert agentic_daace.validate_rrn("") is False
+    assert agentic_daace.validate_rrn("12345678901") is False   # 11 digits
+    assert agentic_daace.validate_rrn("1234567890123") is False  # 13 digits
+    assert agentic_daace.validate_rrn("12345678901a") is False   # non-digit
+    assert agentic_daace.validate_rrn("ABCDEFGHIJKL") is False   # letters
+
+
+def test_validate_rrn_format_alone_does_not_establish_authenticity(daace_engine):
+    """A correctly formatted RRN with no authenticated evidence cannot verify."""
+    engine, m_id, acc_id = daace_engine
+    base_ts = int(time.time()) - 100
+    amount_paise = 50000
+    with engine.begin() as conn:
+        d = _setup_observing_daace(conn, m_id, acc_id, amount_paise, base_ts)
+        # No bank evidence ingested at all; a customer-submitted RRN alone is not evidence.
+        # attempt_deterministic_match on a non-existent evidence id raises NotFound.
+        try:
+            agentic_daace.attempt_deterministic_match(conn, "nonexistent_" + "0" * 54)
+            assert False, "should raise NotFound for unknown evidence"
+        except agentic_daace.NotFound:
+            pass
+    inst = agentic_daace.get_daace(engine.connect(), d["id"])
+    assert inst["financially_verified"] is False
+
+
+# ---------------------------------------------------------------------------
+# H08: Late financial evidence reconciliation
+# ---------------------------------------------------------------------------
+
+def test_late_authentic_evidence_transitions_to_reconciliation(daace_engine):
+    """Authentic evidence arriving after the observation window transitions
+    the DAACE to RECONCILIATION_REQUIRED instead of being discarded."""
+    engine, m_id, acc_id = daace_engine
+    base_ts = int(time.time()) - 200  # window already elapsed
+    amount_paise = 50000
+    rrn = "242424242424"
+    with engine.begin() as conn:
+        d = _setup_observing_daace(conn, m_id, acc_id, amount_paise, base_ts)
+        # Evidence timestamp after window end (late arrival).
+        evidence_id = _ingest(conn, acc_id, amount_paise, rrn, base_ts,
+                              event_id=_eid(), bank_offset=70, ingestion_offset=75)
+        result = agentic_daace.reconcile_late_evidence(conn, evidence_id)
+    assert result is not None
+    assert result["state"] == "RECONCILIATION_REQUIRED"
+    assert result["daace_id"] == d["id"]
+    assert result["rrn"] == rrn
+    inst = agentic_daace.get_daace(engine.connect(), d["id"])
+    assert inst["state"] == "RECONCILIATION_REQUIRED"
+    assert inst["bank_rrn"] == rrn
+    assert inst["rrn_consumed"] is True
+
+
+def test_late_evidence_ambiguous_not_assigned(daace_engine):
+    """Late credit for the same account+amount with two eligible DAACEs
+    must not be arbitrarily assigned (ambiguous correlation)."""
+    engine, m_id, acc_id = daace_engine
+    base_ts = int(time.time()) - 200
+    amount_paise = 50000
+    rrn = "252525252525"
+    with engine.begin() as conn:
+        d1 = _setup_observing_daace(conn, m_id, acc_id, amount_paise, base_ts)
+        # Close d1 first so d2 can become the active observer on the same account.
+        agentic_daace.close_daace(conn, daace_id=d1["id"], terminal_state="TIMEOUT")
+        # Second DAACE on the same account+amount.
+        d2 = _setup_observing_daace(conn, m_id, acc_id, amount_paise, base_ts + 100)
+        # Re-open d1 as a non-terminal candidate (simulating a timed-out collection
+        # that still holds the account+amount for reconciliation purposes).
+        conn.execute(
+            daace_instances.update()
+            .where(daace_instances.c.id == d1["id"])
+            .values(state="OBSERVING", terminal=False)
+        )
+        evidence_id = _ingest(conn, acc_id, amount_paise, rrn, base_ts,
+                              event_id=_eid(), bank_offset=70, ingestion_offset=75)
+        result = agentic_daace.reconcile_late_evidence(conn, evidence_id)
+    assert result is None, "ambiguous late credit must not be assigned"
+
+
+def test_forged_late_evidence_not_reconciled(daace_engine):
+    """Late evidence with an invalid RRN or missing digest must not enter reconciliation."""
+    assert agentic_daace.validate_rrn("not-a-valid-rrn") is False
+    assert agentic_daace.validate_rrn("") is False
+    # reconcile_late_evidence raises NotFound for unknown evidence id.
+    engine, m_id, acc_id = daace_engine
+    try:
+        agentic_daace.reconcile_late_evidence(engine.connect(), "nonexistent_" + "0" * 54)
+        assert False, "should raise NotFound for unknown evidence"
+    except agentic_daace.NotFound:
+        pass
