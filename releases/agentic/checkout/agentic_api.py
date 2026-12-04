@@ -31,7 +31,7 @@ from checkout.agentic_storage import (
     shared_test_orders, devices, pairing_codes, device_credentials, device_observations,
     device_heartbeats, credit_events, daily_issuance, subscriptions, upi_health,
     upi_ledger, upi_rotation_log, workers, device_upi_apps, automation_config,
-    auto_checkout, daace_resource_ownership,
+    auto_checkout, daace_resource_ownership, daace_instances, daace_bank_evidence,
     merchant_clerk_bindings,
 )
 
@@ -591,6 +591,12 @@ def checkout_info(request: Request, order_id: str):
                 "discount_minor": order["amount_minor"]-payable if payable is not None else 0,
                 "expires": order["expires"], "upi_id": vpa, "status": order["status"],
                 "account_type": account_type, "mcc": mcc}
+        # Canonical financial-verification result from the DAACE engine. One
+        # qualified observer is sufficient; the API must not independently
+        # declare a verified credit false.
+        canonical = _daace_verification_for_order(conn, order)
+        result["financially_verified"] = bool(canonical["financially_verified"])
+        result["payment_status"] = canonical["payment_status"]
         current = dict(order, payable_minor=result["amount_minor"], upi_id=vpa)
         result["settlement"] = get_settlement(conn, current)
         if result["settlement"].get("satisfied") and order["status"] == "PAID":
@@ -667,7 +673,33 @@ def verify(request: Request, order_id: str):
             conn.execute(jobs.insert().values(order_id=order_id, created=now()))
             conn.execute(orders.update().where(orders.c.id == order_id).values(status="PENDING"))
             event(conn, order["merchant_id"], "VERIFICATION_REQUESTED")
-    return {"status": "PENDING", "financially_verified": False}
+        # Derive financial verification from the canonical DAACE engine, never
+        # hardcode it. A single unambiguous qualified match establishes it.
+        verified = _daace_verification_for_order(conn, order)
+    return {"status": order["status"], "financially_verified": verified["financially_verified"],
+            "payment_status": verified["payment_status"]}
+
+
+def _daace_verification_for_order(conn, order) -> dict:
+    """Return the canonical financial-verification result for an order.
+
+    Links an order to at most one unambiguous DAACE match on receiving account
+    and amount. Multiple candidate DAACEs for the same account+amount are
+    treated as ambiguous and do not confer verification (C14).
+    """
+    daace_id = conn.scalar(
+        select(daace_instances.c.id).where(
+            daace_instances.c.account_id == order["account_id"],
+            daace_instances.c.merchant_id == order["merchant_id"],
+            daace_instances.c.amount_paise == order["amount_minor"],
+            daace_instances.c.financially_verified.is_(True),
+            daace_instances.c.payment_status == "PAID",
+            daace_instances.c.terminal.is_(False),
+        )
+    )
+    if daace_id is None:
+        return {"financially_verified": False, "payment_status": order["status"]}
+    return agentic_daace.get_payment_verification_result(conn, daace_id)
 
 
 @router.post("/checkout/{order_id}/device-evidence", status_code=202)
@@ -1230,10 +1262,43 @@ def credit_event(request: Request, item: CreditEventInput, authorization: Token 
                              {"order_id": order["id"], "amount_paise": item.amount_paise,
                               "transaction_reference": item.transaction_reference,
                               "observation_timestamp": item.observation_timestamp}, ts)
+        # Route the authenticated merchant-side credit through the canonical
+        # DAACE financial-verification engine (H02). A single qualified
+        # observer is sufficient to establish financially_verified / PAID.
+        if item.transaction_reference is not None:
+            try:
+                bank_ts = item.observation_timestamp if item.observation_timestamp <= ts else ts
+                evidence_digest = hashlib.sha256(item.event_id.encode("ascii")).hexdigest()
+                agentic_daace.ingest_bank_evidence(
+                    conn, event_id=item.event_id,
+                    account_id=item.receiving_account_id,
+                    amount_paise=item.amount_paise, currency="INR",
+                    rrn=item.transaction_reference,
+                    bank_credit_timestamp=bank_ts,
+                    observer_ingestion_timestamp=ts,
+                    evidence_digest=evidence_digest,
+                )
+                ev_row = conn.execute(
+                    select(daace_bank_evidence).where(
+                        daace_bank_evidence.c.event_id == item.event_id
+                    )
+                ).mappings().first()
+                if ev_row is not None:
+                    match = agentic_daace.attempt_deterministic_match(conn, ev_row["id"])
+                    if match is not None:
+                        # Canonical engine established the credit; promote order.
+                        conn.execute(
+                            orders.update().where(orders.c.id == order["id"])
+                            .values(status="PAID")
+                        )
+                        _save_state(conn, order["id"], "SETTLED", item.amount_paise, ts)
+            except agentic_daace.DaaceError:
+                # Canonical verification unavailable; credit remains matched but
+                # not financially verified until a qualified observer confirms.
+                pass
         return CreditEventOutput(
             event_id=item.event_id, state=OBS_STATE_MATCHED, decision="MATCHED",
-            reason="Credit matched to checkout.",
-            matched_order_id=order["id"])
+            reason="Credit matched to checkout.", matched_order_id=order["id"])
 
 
 def _credit_insert(conn, event_id, device_id, merchant_id, item, state, matched_order_id,

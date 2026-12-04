@@ -550,7 +550,9 @@ def _commit_match(
             created_at=now_ts,
         )
     )
-    # Transition DAACE OBSERVING -> CREDIT_MATCHED.
+    # Transition DAACE OBSERVING -> CREDIT_MATCHED and establish the single
+    # authoritative financial-verification result. One qualified observer is
+    # sufficient; additional observers are not mandatory.
     conn.execute(
         daace_instances.update()
         .where(daace_instances.c.id == daace_id)
@@ -560,6 +562,9 @@ def _commit_match(
             bank_rrn=evidence["rrn"],
             amount_matched=True,
             rrn_consumed=bool(evidence["rrn"] is not None),
+            financially_verified=True,
+            payment_status="PAID",
+            credit_confirmed=True,
             updated_at=now_ts,
         )
     )
@@ -572,6 +577,9 @@ def _commit_match(
         "bank_credit_timestamp": evidence["bank_credit_timestamp"],
         "rrn": evidence["rrn"],
         "amount_paise": daace["amount_paise"],
+        "financially_verified": True,
+        "payment_status": "PAID",
+        "credit_confirmed": True,
     }
 
 
@@ -650,7 +658,7 @@ def certify_daace(
         "currency": instance["currency"], "rrn": instance["bank_rrn"],
         "bank_credit_timestamp": instance["bank_credit_timestamp"],
         "collection_duration_seconds": duration, "certified_at": now_ts,
-        "evidence_digest": evidence_digest, "financially_verified": False,
+        "evidence_digest": evidence_digest, "financially_verified": True,
     }
     canonical_payload = hashlib.sha256(json.dumps(canonical, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     # Ignore all caller-supplied signatures and key identifiers.
@@ -697,7 +705,37 @@ def certify_daace(
         "evidence_digest": evidence_digest,
         "signature_algorithm": KMS_ALGORITHM,
         "schema_version": schema_version,
-        "financially_verified": False,
+        "financially_verified": True,
+    }
+
+
+def get_payment_verification_result(conn: Connection, daace_id: str) -> Optional[dict]:
+    """Return the single authoritative financial-verification result for a DAACE.
+
+    Derived only from successfully validated, authenticated bank evidence.
+    Certificates, API responses and callbacks must consume this result and must
+    not independently declare a verified credit false.
+    """
+    instance = get_daace(conn, daace_id)
+    if instance is None:
+        raise NotFound("DAACE not found")
+    return {
+        "daace_id": daace_id,
+        "merchant_id": instance["merchant_id"],
+        "account_id": instance["account_id"],
+        "amount_paise": instance["amount_paise"],
+        "currency": instance["currency"],
+        "state": instance["state"],
+        "bank_rrn": instance["bank_rrn"],
+        "bank_credit_timestamp": instance["bank_credit_timestamp"],
+        "amount_matched": bool(instance["amount_matched"]),
+        "rrn_consumed": bool(instance["rrn_consumed"]),
+        "financially_verified": bool(instance["financially_verified"]),
+        "payment_status": instance["payment_status"],
+        "credit_confirmed": bool(instance["credit_confirmed"]),
+        "certificate_id": instance["certificate_id"],
+        "terminal": bool(instance["terminal"]),
+        "closed_at": instance["closed_at"],
     }
 
 

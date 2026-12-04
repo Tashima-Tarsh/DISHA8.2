@@ -487,6 +487,9 @@ daace_instances = Table(
     Column("bank_rrn", String(128), nullable=True),
     Column("amount_matched", Boolean, nullable=False, server_default=text("FALSE")),
     Column("rrn_consumed", Boolean, nullable=False, server_default=text("FALSE")),
+    Column("financially_verified", Boolean, nullable=False, server_default=text("FALSE")),
+    Column("payment_status", String(32), nullable=False, server_default=text("'PENDING'")),
+    Column("credit_confirmed", Boolean, nullable=False, server_default=text("FALSE")),
     Column("certificate_id", String(48), nullable=True),
     Column("terminal", Boolean, nullable=False, server_default=text("FALSE")),
     ForeignKeyConstraint(["merchant_id", "account_id"], ["ap_accounts.merchant_id", "ap_accounts.id"]),
@@ -768,7 +771,7 @@ def ensure_schema(engine):
             "ap_orders": {"mode": "VARCHAR(4) DEFAULT 'P2P'", "upi_id": "VARCHAR(321)"},
             "ap_callback_outbox": {"payload_json": "TEXT", "daace_id": "VARCHAR(48)"},
             "ap_email_test_observations": {"order_reference": "VARCHAR(35)"},
-            "ap_daace_instances": {"test_session_digest": "VARCHAR(48)"},
+            "ap_daace_instances": {"test_session_digest": "VARCHAR(48)", "financially_verified": "BOOLEAN DEFAULT FALSE", "payment_status": "VARCHAR(32) DEFAULT 'PENDING'", "credit_confirmed": "BOOLEAN DEFAULT FALSE"},
             "ap_dacp_adapter_registry": {"secret_arn": "VARCHAR(512)"},
         }.items():
             columns = {c["name"] for c in inspector.get_columns(table)}
