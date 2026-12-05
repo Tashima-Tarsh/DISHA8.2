@@ -58,6 +58,24 @@ def _credentials():
     return {"client_id": ident, "client_secret": secret}
 
 
+def require_observer_ready(conn, identity, account_id):
+    if not _observer_configured():
+        raise HTTPException(503, "Gmail payment observation is not configured")
+    ready = conn.scalar(select(mailboxes.c.last_poll_status).where(
+        *_key(identity, account_id),
+        mailboxes.c.connected_at.is_not(None),
+        mailboxes.c.refresh_cipher.is_not(None),
+    ).with_for_update())
+    if ready not in ("AUTHENTICATED_BANK_ALERT", "NO_AUTHENTICATED_BANK_ALERT"):
+        raise HTTPException(409, "Connect Gmail and wait for a successful observer check before creating a checkout")
+
+
+def _observer_configured():
+    return all(os.getenv(key, "").strip() for key in (
+        "MERCHANT_GOOGLE_OAUTH_CLIENT_ID", "MERCHANT_GOOGLE_OAUTH_CLIENT_SECRET", "MERCHANT_GOOGLE_BANK_SENDERS",
+    ))
+
+
 def _cipher(request, value):
     return request.app.state.account_cipher.encrypt(value.encode()).decode()
 
@@ -396,9 +414,7 @@ def poll_merchant_mailbox(app):
 
 async def merchant_mailbox_loop(app, stopped):
     # Without the approved sender configuration, leave background polling disabled.
-    if not all(os.getenv(key, "").strip() for key in (
-        "MERCHANT_GOOGLE_OAUTH_CLIENT_ID", "MERCHANT_GOOGLE_OAUTH_CLIENT_SECRET", "MERCHANT_GOOGLE_BANK_SENDERS",
-    )):
+    if not _observer_configured():
         return
     while not stopped.is_set():
         try:

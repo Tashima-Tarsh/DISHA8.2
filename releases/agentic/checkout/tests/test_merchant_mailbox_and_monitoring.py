@@ -8,8 +8,8 @@ from fastapi import HTTPException, Response
 import pytest
 from sqlalchemy import create_engine, select
 
-from checkout import agentic_daace, aws_monitoring, email_test_pilot, merchant_mailbox
-from checkout.agentic_storage import accounts, daace_bank_evidence, email_unassigned_credits, merchants, metadata, merchant_mailboxes
+from checkout import agentic_api, agentic_daace, aws_monitoring, email_test_pilot, merchant_mailbox
+from checkout.agentic_storage import accounts, daace_bank_evidence, email_unassigned_credits, merchants, metadata, merchant_mailboxes, orders
 
 
 @pytest.fixture
@@ -57,6 +57,39 @@ def test_mailbox_consent_is_tenant_bound_and_single_use(request_context, monkeyp
     assert mailbox["merchant_id"] == "first"
     assert mailbox["verifier_cipher"] is None
     assert hashlib.sha256(state.encode()).hexdigest() != mailbox["state_digest"]
+
+
+def test_reference_checkout_requires_successful_poll_for_the_selected_account(request_context, monkeypatch):
+    account_id = "first-account"
+    order = agentic_api.OrderInput.model_construct(account_id=account_id, amount_minor=1000)
+    reference = order.model_copy(update={"reference_checkout": True})
+    monkeypatch.delenv("DISHA_ENV", raising=False)
+    for key in ("MERCHANT_GOOGLE_OAUTH_CLIENT_ID", "MERCHANT_GOOGLE_OAUTH_CLIENT_SECRET", "MERCHANT_GOOGLE_BANK_SENDERS"):
+        monkeypatch.delenv(key, raising=False)
+    agentic_api.create_order(request_context, "first", order)
+    with pytest.raises(HTTPException) as unavailable:
+        agentic_api.create_order(request_context, "first", reference)
+    assert unavailable.value.status_code == 503
+
+    monkeypatch.setenv("MERCHANT_GOOGLE_OAUTH_CLIENT_ID", "synthetic-client")
+    monkeypatch.setenv("MERCHANT_GOOGLE_OAUTH_CLIENT_SECRET", "synthetic-secret")
+    monkeypatch.setenv("MERCHANT_GOOGLE_BANK_SENDERS", "credit@bank.example")
+    mailbox = merchant_mailbox.EmailAssociation(email="first@example.com")
+    merchant_mailbox.associate_email(request_context, "first", account_id, mailbox)
+    engine = request_context.app.state.engine
+    for status in (None, "MAILBOX_CHECK_UNAVAILABLE", "MAILBOX_IDENTITY_MISMATCH"):
+        with engine.begin() as conn:
+            conn.execute(merchant_mailboxes.update().values(
+                connected_at=1, refresh_cipher="synthetic-refresh", last_poll_status=status,
+            ))
+        with pytest.raises(HTTPException) as unready:
+            agentic_api.create_order(request_context, "first", order)
+        assert unready.value.status_code == 409
+    with engine.begin() as conn:
+        assert len(conn.scalars(select(orders.c.id)).all()) == 1
+        conn.execute(merchant_mailboxes.update().values(last_poll_status="NO_AUTHENTICATED_BANK_ALERT"))
+    result = agentic_api.create_order(request_context, "first", reference)
+    assert result["payment_reference"]
 
 
 def test_telemetry_uses_reported_currency_and_fails_closed(monkeypatch):
