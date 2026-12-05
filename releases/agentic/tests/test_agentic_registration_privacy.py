@@ -6,7 +6,7 @@ from sqlalchemy.pool import StaticPool
 
 from checkout import agentic_app
 from checkout.agentic_api import digest
-from checkout.agentic_storage import accounts, agent_sessions, isolated_database_url, jobs, merchants, metadata
+from checkout.agentic_storage import accounts, agent_sessions, isolated_database_url, jobs, merchant_mailboxes, merchants, metadata
 from checkout.agentic_worker import dispatch_next
 
 
@@ -340,3 +340,31 @@ def test_new_checkout_expires_after_exactly_120_seconds(api, monkeypatch):
         clock[0] = start + 120
         assert client.get(path).status_code == 410
         assert client.post(path + "/verify").status_code == 410
+
+def test_registration_requires_email_and_atomically_associates_mailbox(api):
+    client, engine, _ = api
+    first = merchant(client, "First Merchant")
+    second = merchant(client, "Second Merchant")
+    path = "/api/accounts/with-email"
+    details = {**account(), "associated_email": " Alerts@Example.com "}
+    assert client.post(path, json=details).status_code == 401
+    assert client.post(path, headers=first, json=account()).status_code == 422
+    assert client.post(path, headers=first, json={**account(), "associated_email": "invalid"}).status_code == 422
+    response = client.post(path, headers=first, json=details)
+    assert response.status_code == 201
+    created = response.json()
+    assert created["associated_email"] == "alerts@example.com"
+    assert created["vpa"] == "first@example"
+    duplicate = {**details, "upi_id": "another@example"}
+    assert client.post(path, headers=first, json=duplicate).status_code == 409
+    assert client.get("/api/accounts", headers=second).json() == []
+    assert client.get("/api/merchant/upi-intelligence", headers=second).json()["accounts"] == []
+    account_row = client.get("/api/merchant/upi-intelligence", headers=first).json()["accounts"][0]
+    assert account_row["associated_email"] == "alerts@example.com"
+    assert account_row["mailbox_connected"] is False
+    with engine.connect() as conn:
+        row = conn.execute(select(merchant_mailboxes)).mappings().one()
+        assert row["account_id"] == created["id"]
+        assert row["refresh_cipher"] is None
+        assert len(conn.execute(select(accounts)).all()) == 1
+        assert len(conn.execute(select(agent_sessions)).all()) == 1

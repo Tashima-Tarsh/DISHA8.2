@@ -18,7 +18,7 @@ from urllib.parse import urlsplit
 
 from cryptography.fernet import Fernet
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
-from pydantic import BaseModel, Field, ValidationError, field_validator
+from pydantic import BaseModel, Field, StringConstraints, ValidationError, field_validator
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
@@ -32,7 +32,7 @@ from checkout.agentic_storage import (
     device_heartbeats, credit_events, daily_issuance, subscriptions, upi_health,
     upi_ledger, upi_rotation_log, workers, device_upi_apps, automation_config,
     auto_checkout, daace_resource_ownership, daace_instances, daace_bank_evidence,
-    merchant_clerk_bindings,
+    merchant_clerk_bindings, merchant_mailboxes,
 )
 
 from checkout.config import ENVIRONMENT, BASE_DOMAIN, get_all_urls
@@ -226,6 +226,16 @@ class AccountInput(BaseModel):
         return value or None
 
 
+BankNotificationEmail = Annotated[str, StringConstraints(
+    strip_whitespace=True, to_lower=True, min_length=3, max_length=254,
+    pattern=r"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$",
+)]
+
+
+class AccountWithEmailInput(AccountInput):
+    associated_email: BankNotificationEmail
+
+
 class OrderInput(BaseModel):
     account_id: str = Field(pattern=r"^[0-9a-f]{32}$")
     amount_minor: int = Field(strict=True, ge=100, le=10000000)
@@ -332,7 +342,7 @@ def set_paid_term(request: Request, identity: str, item: PaidTerm):
     return {"paid_until": paid_until}
 
 
-def register_accounts(request, identity, items):
+def register_accounts(request, identity, items, *, associated_email=None):
     if not 1 <= len(items) <= 1000:
         raise HTTPException(422, "Expected 1 to 1,000 accounts")
     cipher = request.app.state.account_cipher
@@ -359,10 +369,22 @@ def register_accounts(request, identity, items):
                 raise HTTPException(409, "Merchant account limit exceeded")
             conn.execute(accounts.insert(), rows)
             conn.execute(agent_sessions.insert(), sessions)
+            if associated_email is not None:
+                conn.execute(merchant_mailboxes.insert().values(
+                    account_id=rows[0]["id"], merchant_id=identity, email=associated_email,
+                ))
             event(conn, identity, "ACCOUNTS_REGISTERED")
     except IntegrityError:
         raise HTTPException(409, "Account could not be registered") from None
+    if associated_email is not None:
+        return {"id": rows[0]["id"], "vpa": rows[0]["vpa"], "associated_email": associated_email}
     return {"registered": len(rows)}
+
+
+@router.post("/accounts/with-email", status_code=201)
+def register_account_with_email(request: Request, identity: Merchant, item: AccountWithEmailInput):
+    """Register a UPI account and bind its email in one tenant-scoped transaction."""
+    return register_accounts(request, identity, [item], associated_email=item.associated_email)
 
 
 @router.post("/accounts", status_code=201)
