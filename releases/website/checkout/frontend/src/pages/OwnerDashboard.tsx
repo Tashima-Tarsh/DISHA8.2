@@ -1259,9 +1259,9 @@ export const OwnerDashboard: React.FC = () => {
                   <div className="p-4 rounded-xl bg-[#FAF8F4] border border-[#E5E0D5]">
                     <div className="text-[10px] uppercase font-bold text-[#525B58]">AWS Cloud Credits</div>
                     <div className="disha-tabular text-xl font-bold mt-1 text-[#065F46]">
-                      {typeof awsCreditsQ.data?.remaining_credits_inr === 'number' ? formatINR(awsCreditsQ.data.remaining_credits_inr * 100) : 'Unavailable'}
+                      {awsCreditsQ.data?.status === 'QUERIED' && typeof awsCreditsQ.data?.remaining_credits_usd === 'number' ? new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(awsCreditsQ.data.remaining_credits_usd) : 'Unavailable'}
                     </div>
-                    <div className="text-[10px] text-[#525B58] mt-1">Credit expiry not reported</div>
+                    <div className="text-[10px] text-[#525B58] mt-1">{awsCreditsQ.data?.status === 'QUERIED' && awsCreditsQ.data?.credit_expiry ? `Plan expires ${new Date(awsCreditsQ.data.credit_expiry).toLocaleDateString('en-GB', { timeZone: 'UTC' })}` : 'Plan expiry unavailable'}</div>
                   </div>
                   <div className="p-4 rounded-xl bg-[#FAF8F4] border border-[#E5E0D5]">
                     <div className="text-[10px] uppercase font-bold text-[#525B58]">Fleet Architecture</div>
