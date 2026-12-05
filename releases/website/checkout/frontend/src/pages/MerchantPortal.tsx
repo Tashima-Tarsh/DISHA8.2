@@ -93,10 +93,11 @@ interface MailboxSetupAccount {
   mailbox_observation_status?: string | null
 }
 
-function MerchantMailboxSetup({ account, getToken, refresh }: {
+function MerchantMailboxSetup({ account, getToken, refresh, initiallyOpen = false }: {
   account: MailboxSetupAccount
   getToken: () => Promise<string | null>
   refresh: () => void
+  initiallyOpen?: boolean
 }) {
   const [email, setEmail] = useState(account.associated_email ?? '')
   const [busy, setBusy] = useState(false)
@@ -138,7 +139,7 @@ function MerchantMailboxSetup({ account, getToken, refresh }: {
   }
 
   return (
-    <details>
+    <details open={initiallyOpen || undefined}>
       <summary className="cursor-pointer underline">{account.associated_email || 'Set up email'}</summary>
       <form onSubmit={event => { event.preventDefault(); void action('save') }} className="mt-2 space-y-2">
         <label className="block">
@@ -225,6 +226,9 @@ export const MerchantPortal: React.FC = () => {
 
   // UPI registration state
   const [upiId, setUpiId] = useState('')
+  const [associatedEmail, setAssociatedEmail] = useState('')
+  const [registeredMailbox, setRegisteredMailbox] = useState<(MailboxSetupAccount & { vpa: string }) | null>(null)
+  const [registrationBusy, setRegistrationBusy] = useState(false)
   const [accountHolder, setAccountHolder] = useState('')
   const [bankName, setBankName] = useState('')
   const [accountNumber, setAccountNumber] = useState('')
@@ -410,30 +414,35 @@ export const MerchantPortal: React.FC = () => {
 
   const handleAddUpi = async (e: React.FormEvent) => {
     e.preventDefault()
+    if (registrationBusy) return
+    setRegistrationBusy(true)
     setStatusNotice('')
     try {
-      await merchantApiRequest('/accounts', getToken, {
+      const result = await merchantApiRequest<NonNullable<typeof registeredMailbox>>('/accounts/with-email', getToken, {
         method: 'POST',
-        body: JSON.stringify([
-          {
-            upi_id: upiId,
-            account_holder: accountHolder,
-            bank_name: bankName,
-            receiving_account_number: accountNumber,
-            registered_mobile: mobile,
-            account_type: accountType,
-          },
-        ]),
+        body: JSON.stringify({
+          upi_id: upiId,
+          account_holder: accountHolder,
+          bank_name: bankName,
+          receiving_account_number: accountNumber,
+          registered_mobile: mobile,
+          account_type: accountType,
+          associated_email: associatedEmail.trim(),
+        }),
       })
       setUpiId('')
       setAccountHolder('')
       setBankName('')
       setAccountNumber('')
       setMobile('')
-      setStatusNotice('Receiving UPI account registered.')
+      setAssociatedEmail('')
+      setRegisteredMailbox(result)
+      setStatusNotice('UPI account and email saved. Authorize Gmail to connect the observer.')
       refreshAll()
-    } catch (err: any) {
-      setStatusNotice(err?.message || 'Failed to register UPI account.')
+    } catch (err) {
+      setStatusNotice(err instanceof Error ? err.message : 'Failed to register UPI account.')
+    } finally {
+      setRegistrationBusy(false)
     }
   }
 
@@ -1133,13 +1142,39 @@ export const MerchantPortal: React.FC = () => {
                     <option value="MERCHANT">MERCHANT</option>
                     <option value="PERSONAL">PERSONAL</option>
                   </select>
+                  <label className="sm:col-span-2 grid gap-1 text-xs font-semibold">
+                    Associated Email ID (required)
+                    <input required type="email" maxLength={254} value={associatedEmail}
+                      onChange={event => setAssociatedEmail(event.target.value)}
+                      className="px-3.5 py-2.5 rounded-lg bg-[#FAF8F4] border border-[#E5E0D5]"
+                      aria-describedby="upi-registration-email-help" />
+                    <span id="upi-registration-email-help" className="font-normal">Bank notification email linked to this UPI account</span>
+                  </label>
+                  <fieldset className="sm:col-span-2 rounded-lg border border-[#E5E0D5] p-3 text-xs">
+                    <legend className="px-1 font-semibold">Email Observer Configuration</legend>
+                    <dl className="grid grid-cols-2 gap-2">
+                      <dt>Email provider</dt><dd>Gmail</dd>
+                      <dt>OAuth authorization</dt><dd>Not connected</dd>
+                      <dt>DKIM / SPF / DMARC</dt><dd>Not verified</dd>
+                      <dt>Observer status</dt><dd>Not configured</dd>
+                    </dl>
+                  </fieldset>
                   <button
                     type="submit"
+                    disabled={registrationBusy}
                     className="sm:col-span-2 py-2.5 rounded-lg text-xs font-bold bg-[#065F46] hover:bg-[#08785C] text-white"
                   >
-                    Register UPI Account
+                    Register UPI Account &amp; Configure Email
                   </button>
                 </form>
+                {registeredMailbox && (
+                  <div className="rounded-lg border border-[#E5E0D5] p-3 text-xs space-y-2">
+                    <p className="font-semibold">Authorize Gmail for {registeredMailbox.vpa}</p>
+                    <MerchantMailboxSetup key={registeredMailbox.id}
+                      account={upiIntelQ.data?.accounts.find(a => a.id === registeredMailbox.id) ?? registeredMailbox}
+                      getToken={getToken} refresh={refreshAll} initiallyOpen />
+                  </div>
+                )}
               </div>
             </div>
           )}

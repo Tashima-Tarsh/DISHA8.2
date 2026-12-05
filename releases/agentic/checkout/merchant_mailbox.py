@@ -16,12 +16,12 @@ import dkim
 from cryptography.fernet import InvalidToken
 from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import RedirectResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from checkout import agentic_daace
-from checkout.agentic_api import Merchant
+from checkout.agentic_api import BankNotificationEmail, Merchant
 from checkout.agentic_storage import accounts, email_unassigned_credits, merchant_mailboxes as mailboxes
 
 log = logging.getLogger(__name__)
@@ -34,7 +34,7 @@ _COOKIE_PATH = "/api/merchant/email-observer/google/callback"
 
 
 class EmailAssociation(BaseModel):
-    email: str = Field(min_length=3, max_length=254, pattern=r"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$")
+    email: BankNotificationEmail
 
 
 def _key(identity, account_id):
@@ -150,7 +150,7 @@ def _check_bank_alert(access, email, vpa, last4):
 
 @router.put("/merchant/upi-accounts/{account_id}/email")
 def associate_email(request: Request, identity: Merchant, account_id: str, item: EmailAssociation):
-    email = item.email.lower()
+    email = item.email
     try:
         with request.app.state.engine.begin() as conn:
             _owned(conn, identity, account_id)
