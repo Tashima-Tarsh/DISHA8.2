@@ -85,6 +85,88 @@ interface LedgerEntry {
   daace_certified_at?: number | null
 }
 
+interface MailboxSetupAccount {
+  id: string
+  associated_email?: string | null
+  mailbox_connected?: boolean
+  mailbox_last_checked_at?: number | null
+  mailbox_observation_status?: string | null
+}
+
+function MerchantMailboxSetup({ account, getToken, refresh }: {
+  account: MailboxSetupAccount
+  getToken: () => Promise<string | null>
+  refresh: () => void
+}) {
+  const [email, setEmail] = useState(account.associated_email ?? '')
+  const [busy, setBusy] = useState(false)
+  const [message, setMessage] = useState('')
+  const base = '/merchant/upi-accounts/' + encodeURIComponent(account.id) + '/email'
+
+  async function action(kind: 'save' | 'authorize' | 'check' | 'disconnect') {
+    setBusy(true)
+    setMessage('')
+    try {
+      if (kind === 'save') {
+        await merchantApiRequest(base, getToken, { method: 'PUT', body: JSON.stringify({ email }) })
+        setMessage('Email association saved.')
+      } else if (kind === 'authorize') {
+        const result = await merchantApiRequest<{ authorization_url: string }>(base + '/google', getToken, {
+          method: 'POST', credentials: 'include',
+        })
+        window.location.assign(result.authorization_url)
+        return
+      } else if (kind === 'check') {
+        const outcome = await merchantApiRequest<{ bank_alert: string }>(base + '/check', getToken, { method: 'POST' })
+        const labels: Record<string, string> = {
+          AUTHENTICATED_BANK_ALERT: 'An authenticated bank notification was found.',
+          BANK_SENDERS_NOT_CONFIGURED: 'Bank notification senders are not configured.',
+          NO_AUTHENTICATED_BANK_ALERT: 'No recent bank notification passed authentication.',
+          BANK_ALERT_CHECK_UNAVAILABLE: 'Bank notification authentication is temporarily unavailable.',
+        }
+        setMessage('Gmail connectivity verified. ' + (labels[outcome.bank_alert] ?? 'Bank notification status unavailable.'))
+      } else {
+        await merchantApiRequest(base, getToken, { method: 'DELETE' })
+        setMessage('Gmail disconnected.')
+      }
+      refresh()
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : 'Mailbox request failed.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <details>
+      <summary className="cursor-pointer underline">{account.associated_email || 'Set up email'}</summary>
+      <form onSubmit={event => { event.preventDefault(); void action('save') }} className="mt-2 space-y-2">
+        <label className="block">
+          Bank notification email
+          <input className="block rounded border p-1" type="email" required maxLength={254}
+            value={email} onChange={event => setEmail(event.target.value)} />
+        </label>
+        <div className="flex flex-wrap gap-2">
+          <button className="underline" disabled={busy} type="submit">Save email</button>
+          <button className="underline" disabled={busy || !account.associated_email} type="button"
+            onClick={() => void action('authorize')}>{account.mailbox_connected ? 'Reconnect Gmail' : 'Authorize Gmail'}</button>
+          {account.mailbox_connected && <>
+            <button className="underline" disabled={busy} type="button" onClick={() => void action('check')}>Check mailbox</button>
+            <button className="underline" disabled={busy} type="button" onClick={() => void action('disconnect')}>Disconnect</button>
+          </>}
+        </div>
+        {account.mailbox_last_checked_at && <p>Last mailbox check {new Date(account.mailbox_last_checked_at * 1000).toLocaleString()}</p>}
+        {account.mailbox_observation_status && <p>Last observer result: {
+          account.mailbox_observation_status === 'AUTHENTICATED_BANK_ALERT' ? 'Authenticated bank notification'
+            : account.mailbox_observation_status === 'NO_AUTHENTICATED_BANK_ALERT' ? 'No authenticated notification found'
+            : 'Mailbox check needs attention'
+        }</p>}
+        {message && <p role="status">{message}</p>}
+      </form>
+    </details>
+  )
+}
+
 interface UpiAccount {
   id: string
   vpa: string
@@ -122,6 +204,17 @@ export const MerchantPortal: React.FC = () => {
   const [tab, setTab] = useState<MerchantTab>('overview')
   const [sidebarOpen, setSidebarOpen] = useState(false)
   const [statusNotice, setStatusNotice] = useState('')
+  useEffect(() => {
+    const current = new URL(window.location.href)
+    const result = current.searchParams.get('mailbox')
+    if (!result) return
+    setTab('upi')
+    setStatusNotice(result === 'connected' ? 'Gmail connected and mailbox access verified.'
+      : result === 'email-mismatch' ? 'Google returned a different email. Authorize the associated email.'
+      : 'Gmail authorization did not complete. You can try again.')
+    current.searchParams.delete('mailbox')
+    window.history.replaceState(window.history.state, '', current)
+  }, [])
 
   // Payment Center state
   const [amountInr, setAmountInr] = useState('')
@@ -247,8 +340,7 @@ export const MerchantPortal: React.FC = () => {
           p2p_daily_used_paise: number
           p2p_daily_limit_paise: number
         }
-        accounts: {
-          id: string
+        accounts: (MailboxSetupAccount & {
           vpa: string
           holder: string
           bank: string
@@ -261,7 +353,7 @@ export const MerchantPortal: React.FC = () => {
           success_rate: number
           device_id?: string | null
           worker_status?: string | null
-        }[]
+        })[]
         rotation_log: {
           id: string
           upi_id: string
@@ -913,6 +1005,7 @@ export const MerchantPortal: React.FC = () => {
                     <thead className="border-b border-[#E5E0D5] text-[#525B58]">
                       <tr>
                         <th className="py-2.5 pr-4">UPI ID</th>
+                        <th className="py-2.5 pr-4">Associated Email ID</th>
                         <th className="py-2.5 pr-4">Holder / Bank</th>
                         <th className="py-2.5 pr-4">Type</th>
                         <th className="py-2.5 pr-4">Health</th>
@@ -924,7 +1017,7 @@ export const MerchantPortal: React.FC = () => {
                     <tbody className="divide-y divide-[#E5E0D5]/70">
                       {!upiIntelQ.data?.accounts.length ? (
                         <tr>
-                          <td colSpan={7} className="py-6 text-center text-[#525B58]">
+                          <td colSpan={8} className="py-6 text-center text-[#525B58]">
                             {upiIntelQ.isError ? 'UPI intelligence unavailable.' : upiIntelQ.isLoading ? 'Loading accounts.' : 'No UPI accounts registered.'}
                           </td>
                         </tr>
@@ -932,6 +1025,9 @@ export const MerchantPortal: React.FC = () => {
                         (upiIntelQ.data?.accounts || []).map((a) => (
                           <tr key={a.id}>
                             <td className="py-3 pr-4 font-mono">{a.vpa}</td>
+                            <td className="py-3 pr-4">
+                              <MerchantMailboxSetup account={a} getToken={getToken} refresh={() => { void upiIntelQ.refetch() }} />
+                            </td>
                             <td className="py-3 pr-4">{a.holder} · {a.bank} (••••{a.last4})</td>
                             <td className="py-3 pr-4">{a.account_type}{a.mcc ? ` · ${a.mcc}` : ''}</td>
                             <td className="py-3 pr-4">

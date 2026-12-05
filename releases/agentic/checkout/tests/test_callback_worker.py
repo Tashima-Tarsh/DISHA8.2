@@ -13,6 +13,7 @@ import os
 import secrets
 import threading
 import time
+from contextlib import contextmanager
 from unittest.mock import patch, MagicMock
 
 import pytest
@@ -26,34 +27,51 @@ from checkout.agentic_storage import (
 from checkout.agentic_api import enqueue_callback, dispatch_callback
 
 
-def _make_engine(tmp_path, name):
+@contextmanager
+def _test_engine(tmp_path):
     url = os.environ.get("AGENTIC_DATABASE_URL")
-    if url and url.startswith(("postgres://", "postgresql://")):
-        url = "postgresql+psycopg://" + url.split("://", 1)[1]
-        engine = create_engine(url, pool_pre_ping=True)
-    else:
-        engine = create_engine("sqlite:///" + str(tmp_path / (name + ".db")))
-    return engine
+    if not url or not url.startswith(("postgres://", "postgresql://", "postgresql+psycopg://")):
+        engine = create_engine("sqlite:///" + str(tmp_path / "callback.db"))
+        try:
+            yield engine
+        finally:
+            engine.dispose()
+        return
+
+    url = "postgresql+psycopg://" + url.split("://", 1)[1]
+    schema = "callback_test_" + secrets.token_hex(8)
+    admin = create_engine(url, pool_pre_ping=True)
+    try:
+        with admin.begin() as conn:
+            conn.execute(text(f'CREATE SCHEMA "{schema}"'))
+        engine = create_engine(url, pool_pre_ping=True, connect_args={"options": f"-csearch_path={schema}"})
+        try:
+            yield engine
+        finally:
+            engine.dispose()
+            with admin.begin() as conn:
+                conn.execute(text(f'DROP SCHEMA "{schema}" CASCADE'))
+    finally:
+        admin.dispose()
 
 
 @pytest.fixture
-def callback_setup(tmp_path):
-    engine = _make_engine(tmp_path, "callback")
-    metadata.create_all(engine)
-    m_id, acc_id = "c" * 32, "d" * 32
-    now_ts = int(time.time())
-    with engine.begin() as conn:
-        conn.execute(merchants.insert().values(id=m_id, name="Test Merchant", token_hash="x"))
-        conn.execute(accounts.insert().values(id=acc_id, merchant_id=m_id,
-            vpa="merchant@okbank", bank="HDFC", holder="Test Merchant",
-            account_cipher="enc", mobile_cipher="enc", last4="1234", account_type="MERCHANT"))
-        conn.execute(orders.insert().values(
-            id="o" * 48, merchant_id=m_id, account_id=acc_id, amount_minor=50000,
-            created=now_ts, expires=now_ts + 3600, status="PAID", mode="P2M",
-            upi_id="merchant@okbank"))
-    os.environ["AGENTIC_CALLBACK_ALLOWED_URLS"] = "https://merchant.example.com/callback"
-    yield engine, m_id, acc_id, now_ts
-    engine.dispose()
+def callback_setup(tmp_path, monkeypatch):
+    with _test_engine(tmp_path) as engine:
+        metadata.create_all(engine)
+        m_id, acc_id = "c" * 32, "d" * 32
+        now_ts = int(time.time())
+        with engine.begin() as conn:
+            conn.execute(merchants.insert().values(id=m_id, name="Test Merchant", token_hash="x"))
+            conn.execute(accounts.insert().values(id=acc_id, merchant_id=m_id,
+                vpa="merchant@okbank", bank="HDFC", holder="Test Merchant",
+                account_cipher="enc", mobile_cipher="enc", last4="1234", account_type="MERCHANT"))
+            conn.execute(orders.insert().values(
+                id="o" * 48, merchant_id=m_id, account_id=acc_id, amount_minor=50000,
+                created=now_ts, expires=now_ts + 3600, status="PAID", mode="P2M",
+                upi_id="merchant@okbank"))
+        monkeypatch.setenv("AGENTIC_CALLBACK_ALLOWED_URLS", "https://merchant.example.com/callback")
+        yield engine, m_id, acc_id, now_ts
 
 
 def _enqueue(engine, m_id, order_id, callback_url, event_type="PAYMENT_MATCHED",

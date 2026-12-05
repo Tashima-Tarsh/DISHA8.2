@@ -17,6 +17,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from checkout.agentic_api import ORDER_ID, digest, now, router, Token, DEVICE_STATE_ONLINE, HEARTBEAT_OFFLINE_TIMEOUT, callback_outbox, dispatch_callback, require_owner
 from checkout.agentic_login import configure, require_session, router as login_router
 from checkout.agentic_live_vision_api import router as live_vision_router
+from checkout.merchant_mailbox import merchant_mailbox_loop, router as merchant_mailbox_router
 from checkout.agentic_storage import accounts, amount_reservations, initialize, make_engine, merchants, orders, expire_previous_uat_links, ensure_schema, devices, device_heartbeats, dacp_adapter_registry
 from checkout.agentic_worker import N8nProvider, dispatch_next
 from checkout.agentic_vision_api import router as vision_router
@@ -222,6 +223,7 @@ async def lifespan(app):
             "license review, and security evaluation to enable."
         )
         email_task = asyncio.create_task(poll_loop(app, stopped))
+        merchant_mailbox_task = asyncio.create_task(merchant_mailbox_loop(app, stopped))
         reaper_task = asyncio.create_task(reap_daace_timeouts(engine, stopped))
         worker_task = asyncio.create_task(
             _execution_worker_loop(app.state.execution_worker, engine, stopped)
@@ -233,6 +235,7 @@ async def lifespan(app):
             yield
         finally:
             stopped.set()
+            await merchant_mailbox_task
             await email_task
             await reaper_task
             await worker_task
@@ -267,6 +270,7 @@ app.include_router(test_checkout_router)
 app.include_router(owner_dashboard_router)
 app.include_router(onboarding_router)
 app.include_router(merchant_auth_router)
+app.include_router(merchant_mailbox_router)
 app.include_router(saas_intel_router)
 app.include_router(email_test_router)
 app.include_router(dacp_router)

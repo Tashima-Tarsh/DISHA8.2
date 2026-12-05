@@ -89,7 +89,7 @@ class CreditHTMLText(HTMLParser):
             self.parts.append(data)
 
 
-def parse_verified_message(raw, mailbox, sender, vpa, last4, diagnostics=None):
+def parse_verified_message(raw, mailbox, sender, vpa, last4, diagnostics=None, *, require_vpa=False):
     """Require aligned DKIM, explicit credit, exact RRN, account and signed date."""
     def reject(reason):
         if diagnostics is not None:
@@ -147,12 +147,21 @@ def parse_verified_message(raw, mailbox, sender, vpa, last4, diagnostics=None):
             return reject("rrn_missing_or_ambiguous")
         recipient=re.search(r"(?:credited\s+to|credit\s+to|receiving\s+VPA|payee\s+VPA|recipient\s+VPA)\s*[:=]?\s*"+re.escape(vpa)+r"(?![A-Za-z0-9@._-])",text,re.I)
         masked=re.search(r"\b(?:a/c|account)(?:\s+(?:no\.?|number|ending(?:\s+in)?))?\s*[:=]?\s*[xX*]{2,}"+re.escape(last4)+r"\b",text,re.I) if re.fullmatch(r"[0-9]{4}",last4 or "") else None
-        if not recipient and not masked:
+        if not recipient and (require_vpa or not masked):
             return reject("receiving_account_mismatch")
         order_refs = {x.upper() for x in re.findall(r"\b(?:remarks?|transaction note|payment note|payment reference|merchant reference|order reference)\s*[:=]\s*(D8P[0-9a-f]{32})\b",body,re.I)}
         if len(order_refs)>1:
             return reject("ambiguous_order_reference")
         result = dict(reference=next(iter(refs)),order_reference=next(iter(order_refs),None),amount_minor=next(iter(amounts)),sent_at=int(date.timestamp()),message_digest=hashlib.sha256(raw).hexdigest())
+        if require_vpa:
+            pattern = re.escape(agentic_daace.DAACE_ID_PREFIX) + r"[0-9A-F]{" + str(agentic_daace.DAACE_ID_HEX_BYTES * 2) + "}"
+            daace_refs = {value.upper() for value in re.findall(
+                r"\b(?:remarks?|transaction note|payment note|merchant reference|order reference)\s*[:=]\s*(" +
+                pattern + r")(?![0-9A-Za-z-])", body, re.I,
+            )}
+            if len(daace_refs) > 1 or (daace_refs and order_refs):
+                return reject("ambiguous_order_reference")
+            result["daace_reference"] = next(iter(daace_refs), None)
         # Slice's signed body contains a payer field immediately preceding RRN.
         # Do not confuse the bank's RFC822 From header with the payer.
         names = {" ".join(x.split()) for x in re.findall(
@@ -381,16 +390,19 @@ def match_observation(conn,cfg,parsed,now):
     return True
 
 
-def finalize_daace(engine, account_id, now):
+def finalize_daace(engine, account_id, now, *, expected_daace=None, merchant_destination_only=False):
     """Retry durable matched observations, then atomically certify, enqueue and close."""
     with engine.begin() as conn:
         agentic_daace._lock_account(conn, account_id)
         owner = agentic_daace.active_owner(conn, account_id)
-        instance = agentic_daace.get_daace(conn, owner) if owner else None
+        if not owner or (expected_daace is not None and owner != expected_daace):
+            return False
+        instance = agentic_daace.get_daace(conn, owner)
         if not instance or instance["state"] != "CREDIT_MATCHED":
             return False
         destination = conn.scalar(select(merchants.c.callback_url).where(merchants.c.id == instance["merchant_id"]))
-        destination = destination or os.getenv("AGENTIC_TEST_CALLBACK_URL", "").strip()
+        if not destination and not merchant_destination_only:
+            destination = os.getenv("AGENTIC_TEST_CALLBACK_URL", "").strip()
         try:
             callback_endpoint(destination)
         except ValueError:
@@ -401,9 +413,15 @@ def finalize_daace(engine, account_id, now):
         except agentic_daace.DaaceError:
             log.error("DAACE KMS signing unavailable; matched credit retained for retry")
             return False
+        verification = agentic_daace.get_payment_verification_result(conn, owner)
+        if not verification["financially_verified"] or verification["payment_status"] != "PAID":
+            raise agentic_daace.DaaceError("Certified callback requires a verified payment")
         enqueue_callback(conn, None, instance["merchant_id"], destination,
-            "DAACE_CERTIFIED", {**cert, "amount_minor": cert["amount_paise"],
-                "status": "OBSERVED", "financially_verified": False}, now, daace_id=owner)
+            "DAACE_CERTIFIED", {
+                **cert, "domain": "DISHA8.2:DAACE:BANK_CREDIT_OBSERVATION",
+                "merchant_id": verification["merchant_id"], "account_id": verification["account_id"],
+                "amount_minor": cert["amount_paise"], "status": verification["payment_status"],
+            }, now, daace_id=owner)
         agentic_daace.close_daace(conn, daace_id=owner, terminal_state="CLOSED")
         return True
 

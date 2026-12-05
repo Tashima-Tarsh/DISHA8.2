@@ -239,11 +239,11 @@ export const Checkout: React.FC = () => {
     let active = true
     setQr('')
     if (daace?.receiving_vpa && daace.observation_window_ends_at) {
-      const uri = 'upi://pay?' + new URLSearchParams({ pa: daace.receiving_vpa, am: (daace.amount_paise / 100).toFixed(2), cu: 'INR' }).toString()
+      const uri = 'upi://pay?' + new URLSearchParams({ pa: daace.receiving_vpa, am: (daace.amount_paise / 100).toFixed(2), cu: 'INR', tn: daace.public_identity }).toString()
       QRCode.toDataURL(uri, { width: 220, margin: 2 }).then(value => { if (active) setQr(value) }).catch(() => {})
     }
     return () => { active = false }
-  }, [daace?.receiving_vpa, daace?.amount_paise, daace?.observation_window_ends_at])
+  }, [daace?.receiving_vpa, daace?.amount_paise, daace?.public_identity, daace?.observation_window_ends_at])
 
   const remainingSeconds = (() => {
     if (!daace?.observation_window_ends_at) return null
@@ -419,7 +419,7 @@ export const Checkout: React.FC = () => {
               </button>
 
               <div className="text-xs text-[#525B58]">
-                DAACE: <span className="font-mono font-semibold text-[#1C2120]">{daace.public_identity}</span>
+                Payment note: <span className="font-mono font-semibold text-[#1C2120]">{daace.public_identity}</span>
               </div>
               <div className="text-xs text-[#525B58]">Receiving resource exclusively allocated to this session.</div>
               <p className="text-xs text-[#525B58]">Awaiting authenticated bank credit.</p>
@@ -508,7 +508,7 @@ export const Checkout: React.FC = () => {
               </div>
 
               <div className="text-xs text-[#525B58]">
-                DAACE: <span className="font-mono font-semibold text-[#1C2120]">{daace.public_identity}</span>
+                Payment note: <span className="font-mono font-semibold text-[#1C2120]">{daace.public_identity}</span>
               </div>
               <div className="text-xs text-[#525B58]">Waiting for genuine bank credit on the allocated receiving account.</div>
             </motion.div>

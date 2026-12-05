@@ -184,7 +184,7 @@ jobs:
         with:
           python-version: '3.12'
       - run: pip install -r requirements-dev.txt
-      - run: python -m pytest -q tests/test_agentic_registration_privacy.py tests/test_agentic_myupi.py tests/test_agentic_public_routes.py tests/test_agentic_receipt_observation.py tests/test_agentic_settle.py tests/test_agentic_live_ledger.py tests/test_agentic_live_vision_api.py tests/test_agentic_vision.py tests/test_agentic_device_enrollment.py tests/test_email_test_pilot.py tests/test_production_entrypoint.py tests/test_dacp_adapter_control_plane.py checkout/tests/test_daace_collection.py tests/test_dacp_remediation.py
+      - run: python -m pytest -q tests/test_agentic_registration_privacy.py tests/test_agentic_myupi.py tests/test_agentic_public_routes.py tests/test_agentic_receipt_observation.py tests/test_agentic_settle.py tests/test_agentic_live_ledger.py tests/test_agentic_live_vision_api.py tests/test_agentic_vision.py tests/test_agentic_device_enrollment.py tests/test_email_test_pilot.py tests/test_production_entrypoint.py tests/test_dacp_adapter_control_plane.py checkout/tests/test_daace_collection.py tests/test_dacp_remediation.py checkout/tests/test_merchant_mailbox_and_monitoring.py checkout/tests/test_callback_worker.py checkout/tests/test_financial_verification.py
       - name: Prove legacy connection rejected before any Agentic Pay DDL
         run: |
           python - <<'PY'
@@ -416,6 +416,10 @@ jobs:
       PROD_AGENTIC_HEALTH_URL: 'https://superadmin.disha8-2.thenitishkr.in/healthz'
       PROD_WEBSITE_URL: https://disha8-2.thenitishkr.in
       PROD_CALLBACK_ALLOWED_URLS: ${{ vars.PROD_CALLBACK_ALLOWED_URLS }}
+      PROD_MONITORING_ROLE_ARN: ${{ vars.PROD_MONITORING_ROLE_ARN }}
+      PROD_MERCHANT_GOOGLE_CLIENT_ID: ${{ vars.PROD_MERCHANT_GOOGLE_CLIENT_ID }}
+      PROD_MERCHANT_GOOGLE_SECRET_ARN: ${{ vars.PROD_MERCHANT_GOOGLE_SECRET_ARN }}
+      PROD_MERCHANT_GOOGLE_BANK_SENDERS: ${{ vars.PROD_MERCHANT_GOOGLE_BANK_SENDERS }}
     steps:
       - uses: actions/checkout@v4
         with:

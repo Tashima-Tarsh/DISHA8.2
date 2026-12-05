@@ -1,3 +1,4 @@
+import hashlib
 import time
 from email.message import EmailMessage
 from email.utils import formatdate
@@ -443,7 +444,17 @@ def test_selected_daace_amounts_and_callback_without_order_reference(tmp_path, m
         with e.connect() as c:
             row=c.execute(select(callback_outbox).where(callback_outbox.c.daace_id==did)).mappings().one()
             payload=json.loads(row["payload_json"])
-            assert payload["rrn"]==p["reference"] and payload["financially_verified"] is False
+            assert payload["rrn"]==p["reference"] and payload["financially_verified"] is True
+            assert payload["status"] == observed["payment_status"] == "PAID"
+            signed_fields = (
+                "domain", "schema_version", "certificate_id", "daace_id", "merchant_id",
+                "account_id", "amount_paise", "currency", "rrn", "bank_credit_timestamp",
+                "collection_duration_seconds", "certified_at", "evidence_digest", "financially_verified",
+            )
+            canonical = json.dumps(
+                {field: payload[field] for field in signed_fields}, sort_keys=True, separators=(",", ":"),
+            ).encode()
+            assert hashlib.sha256(canonical).hexdigest() == payload["canonical_payload"]
             cert=c.execute(select(daace_certificates).where(daace_certificates.c.daace_id==did)).mappings().one()
             assert payload["certificate_id"]==observed["certificate_id"]==cert["certificate_id"]
             assert payload["evidence_digest"]==p["message_digest"]

@@ -20,6 +20,7 @@ from typing import Any, Optional
 from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
 from sqlalchemy import func, select
 
+from checkout import aws_monitoring
 from checkout.android_bridge import android_bridge
 from checkout.api_activity import api_category
 from checkout.agentic_api import (
@@ -30,6 +31,7 @@ from checkout.agentic_api import (
 )
 from checkout.agentic_storage import (
     accounts,
+    merchant_mailboxes,
     agent_sessions,
     callback_outbox,
     credit_events,
@@ -350,128 +352,24 @@ def trigger_n8n_workflow(workflow_id: str) -> dict[str, Any]:
 # AWS resources - real infrastructure queries (no hardcoded ARNs)
 # ------------------------------------------------------------------
 
+@router.get("/superadmin/aws/inventory", response_model=dict, dependencies=[Depends(require_owner)])
+def superadmin_aws_resources() -> dict[str, Any]:
+    return aws_monitoring.inventory()
+
+
 @router.get("/superadmin/aws/resources", response_model=list[dict], dependencies=[Depends(require_owner)])
-def superadmin_aws_resources() -> list[dict[str, Any]]:
-    """AWS infrastructure resource inventory - queried from real AWS APIs."""
-    resources: list[dict[str, Any]] = []
-    region = os.getenv("AWS_REGION", "ap-southeast-2")
+def superadmin_aws_resources_legacy() -> list[dict[str, Any]]:
+    inventory = aws_monitoring.inventory()
+    if inventory["status"] == "UNAVAILABLE":
+        return [{"resource_id": "unavailable", "name": "AWS inventory unavailable",
+                 "type": "None", "status": "UNAVAILABLE", "region": aws_monitoring.REGION,
+                 "reason": inventory.get("reason", "AWS_REQUEST_FAILED")}]
+    return inventory["resources"]
 
-    # ECS clusters and services
-    try:
-        import boto3
-        ecs = boto3.client("ecs", region_name=region)
-        clusters = ecs.list_clusters().get("clusterArns", [])
-        for cluster_arn in clusters:
-            cluster_name = cluster_arn.split("/")[-1]
-            resources.append({
-                "resource_id": cluster_name,
-                "name": f"ECS Cluster: {cluster_name}",
-                "type": "AWS::ECS::Cluster",
-                "region": region,
-                "status": "ONLINE",
-                "arn": cluster_arn,
-            })
-            services = ecs.list_services(cluster=cluster_arn).get("serviceArns", [])
-            if services:
-                svc_desc = ecs.describe_services(cluster=cluster_arn, services=services)
-                for svc in svc_desc.get("services", []):
-                    resources.append({
-                        "resource_id": svc["serviceName"],
-                        "name": f"ECS Service: {svc['serviceName']}",
-                        "type": "AWS::ECS::Service",
-                        "region": region,
-                        "status": svc.get("status", "UNKNOWN"),
-                        "arn": svc["serviceArn"],
-                    })
-    except Exception:
-        pass
-
-    # RDS instances
-    try:
-        import boto3
-        rds = boto3.client("rds", region_name=region)
-        instances = rds.describe_db_instances().get("DBInstances", [])
-        for inst in instances:
-            resources.append({
-                "resource_id": inst["DBInstanceIdentifier"],
-                "name": f"RDS: {inst['DBInstanceIdentifier']}",
-                "type": "AWS::RDS::DBInstance",
-                "region": region,
-                "status": inst.get("DBInstanceStatus", "UNKNOWN"),
-                "arn": inst["DBInstanceArn"],
-            })
-    except Exception:
-        pass
-
-    # Secrets Manager secrets
-    try:
-        import boto3
-        sm = boto3.client("secretsmanager", region_name=region)
-        secrets_list = sm.list_secrets().get("SecretList", [])
-        for sec in secrets_list:
-            resources.append({
-                "resource_id": sec["Name"],
-                "name": f"Secrets Manager: {sec['Name']}",
-                "type": "AWS::SecretsManager::Secret",
-                "region": region,
-                "status": "ONLINE",
-                "arn": sec["ARN"],
-            })
-    except Exception:
-        pass
-
-    if not resources:
-        return [{
-            "resource_id": "none",
-            "name": "No AWS resources discoverable",
-            "type": "None",
-            "region": region,
-            "status": "UNAVAILABLE",
-            "arn": "",
-            "reason": "AWS credentials not configured or no accessible resources",
-        }]
-    return resources
-
-
-# ------------------------------------------------------------------
-# AWS billing - real billing data (no hardcoded costs)
-# ------------------------------------------------------------------
 
 @router.get("/superadmin/aws/billing", response_model=dict, dependencies=[Depends(require_owner)])
 def superadmin_aws_billing() -> dict[str, Any]:
-    """AWS billing telemetry - queried from real AWS Cost Explorer."""
-    now_ts = _now_ts()
-    try:
-        import boto3
-        ce = boto3.client("ce", region_name="us-east-1")
-        end = datetime.now(timezone.utc).date()
-        start = __import__("datetime").date(end.year, end.month, 1)
-        result = ce.get_cost_and_usage(
-            TimePeriod={"Start": str(start), "End": str(end)},
-            Granularity="MONTHLY",
-            Metrics=["UnblendedCost"],
-        )
-        total = 0.0
-        for period in result.get("ResultsByTime", []):
-            total += float(period.get("Total", {}).get("UnblendedCost", {}).get("Amount", 0))
-        return {
-            "status": "QUERIED",
-            "monthly_cost_usd": round(total, 2),
-            "currency": "USD",
-            "region": "ap-southeast-2",
-            "period": f"{start} to {end}",
-            "last_updated": now_ts,
-            "source": "AWS Cost Explorer",
-        }
-    except Exception:
-        return {
-            "status": "NOT_CONFIGURED",
-            "monthly_cost_usd": None,
-            "currency": None,
-            "region": "ap-southeast-2",
-            "last_updated": now_ts,
-            "reason": "AWS Cost Explorer not accessible or credentials not configured",
-        }
+    return aws_monitoring.billing()
 
 
 # ------------------------------------------------------------------
@@ -596,6 +494,18 @@ def _build_upi_intel_payload(conn, merchant_filter: str | None) -> dict[str, Any
             observed_without_reference += int(credit["amount_paise"])
     observed_paise = observed_without_reference + sum(observed_by_reference.values())
 
+    mailbox_by_account = {}
+    if merchant_filter is not None and account_ids:
+        mailbox_rows = conn.execute(select(
+            merchant_mailboxes.c.account_id, merchant_mailboxes.c.email,
+            merchant_mailboxes.c.connected_at, merchant_mailboxes.c.last_checked_at,
+            merchant_mailboxes.c.last_poll_status,
+        ).where(
+            merchant_mailboxes.c.merchant_id == merchant_filter,
+            merchant_mailboxes.c.account_id.in_(account_ids),
+        )).mappings()
+        mailbox_by_account = {row["account_id"]: row for row in mailbox_rows}
+
     enriched_accounts = []
     for a in acc_rows:
         vpa = a["vpa"]
@@ -612,8 +522,15 @@ def _build_upi_intel_payload(conn, merchant_filter: str | None) -> dict[str, Any
         else:
             health_status = "HEALTHY"
 
+        mailbox = mailbox_by_account.get(a["id"])
         enriched_accounts.append({
             "id": a["id"],
+            **({
+                "associated_email": mailbox["email"] if mailbox else None,
+                "mailbox_connected": bool(mailbox and mailbox["connected_at"]),
+                "mailbox_last_checked_at": mailbox["last_checked_at"] if mailbox else None,
+                "mailbox_observation_status": mailbox["last_poll_status"] if mailbox else None,
+            } if merchant_filter is not None else {}),
             "merchant_id": a["merchant_id"],
             "vpa": vpa,
             "holder": a["holder"],

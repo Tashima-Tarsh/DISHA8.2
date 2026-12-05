@@ -2973,20 +2973,13 @@ def _legacy_superadmin_aws_billing(request: Request, authorization: Token = None
     }
 
 
-@router.get("/superadmin/aws/credits", response_model=dict, dependencies=[Depends(require_unreviewed_feature_disabled)])
+@router.get("/superadmin/aws/credits", response_model=dict)
 def superadmin_aws_credits(request: Request, authorization: Token = None):
-    """AWS credit intelligence (read-only). Requires AWS credentials configured."""
+    """Owner-only read-only account plan telemetry; never fabricate balances."""
     require_owner_token(request)
-    return {
-        "original_credits_paise": 0,
-        "applied_credits_paise": 0,
-        "remaining_credits_paise": 0,
-        "remaining_credits_rupees": 0.0,
-        "credit_expiry": None,
-        "eligible_services": [],
-        "estimated_runway_days": None,
-        "note": "AWS credit data requires Billing and Cost Management access configured in the environment.",
-    }
+    from checkout.aws_monitoring import credits
+
+    return credits()
 
 
 # ============================================================================
