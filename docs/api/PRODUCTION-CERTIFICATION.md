@@ -14,8 +14,10 @@ DISHA 8.2 Merchant API production certification report.
 | Certification date | 2026-12-05 |
 | AWS Region | ap-southeast-2 |
 | AWS Account | 602322433189 |
-| Code revision | 33c8770 (GitHub main) |
-| Deployed image tag | 33c87707500d910625f7a3fbc1400cef42615c5d |
+| Code revision | 6499f3e (GitHub main) |
+| Deployed image tag | 33c87707500d910625f7a3fbc1400cef42615c5d (ECS task :69) |
+| Pull Request | https://github.com/Tashima-Tarsh/DISHA8.2/pull/84 |
+| CI Run | https://github.com/Tashima-Tarsh/DISHA8.2/actions/runs/47523580889 |
 
 ## Endpoint Certification Results
 
@@ -182,27 +184,29 @@ will vary based on network and database performance.
 | RDS Database | PASS | disha8-2-production-backend-database (available, postgres) |
 | ACM Certificate | PASS | disha8-2.thenitishkr.in (ISSUED) |
 | ALB API Routing | PASS | api.disha8-2.thenitishkr.in routed to Agentic |
+| Production Deployment | PASS | Workflow run 47523580889 completed; ECS task :69 deployed; API health verified |
 
 ## Current Production Deployment Revisions
 
 | Component | Revision |
 |-----------|----------|
-| Git commit | 33c87707500d910625f7a3fbc1400cef42615c5d |
-| ECS task definition | DISHA8-2-Production-Backend-AgenticTask-N99DLgbagCiu:68 |
+| Git commit | 6499f3e7500d910625f7a3fbc1400cef42615c5d |
+| ECS task definition | DISHA8-2-Production-Backend-AgenticTask-N99DLgbagCiu:69 |
 | ECR image digest | sha256:72e961e2965aa0c6ca22a2955613d8ae09708bd167c8aad4f19c57b088801bf8 |
 | ECR image tag | 33c87707500d910625f7a3fbc1400cef42615c5d |
+| Production deployment | Completed (workflow run 47523580889) |
 
 ## GitHub Commit SHA
 
-`33c87707500d910625f7a3fbc1400cef42615c5d`
+`6499f3e7500d910625f7a3fbc1400cef42615c5d`
 
 ## Pull Request URL
 
-To be created after code review.
+https://github.com/Tashima-Tarsh/DISHA8.2/pull/84
 
 ## CI Run URL
 
-To be created after CI pipeline execution.
+https://github.com/Tashima-Tarsh/DISHA8.2/actions/runs/47523580889
 
 ## Documentation File Links
 
