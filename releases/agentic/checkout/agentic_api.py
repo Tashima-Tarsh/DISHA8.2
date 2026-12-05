@@ -18,7 +18,7 @@ from urllib.parse import urlsplit
 
 from cryptography.fernet import Fernet
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
-from pydantic import BaseModel, Field, StringConstraints, ValidationError, field_validator
+from pydantic import AfterValidator, BaseModel, Field, StringConstraints, ValidationError, field_validator
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
@@ -226,8 +226,12 @@ class AccountInput(BaseModel):
         return value or None
 
 
-BankNotificationEmail = Annotated[str, StringConstraints(
-    strip_whitespace=True, min_length=3, max_length=254,
+def _normalize_email(value: str) -> str:
+    return value.strip().lower()
+
+
+BankNotificationEmail = Annotated[str, AfterValidator(_normalize_email), StringConstraints(
+    min_length=3, max_length=254,
     pattern=r"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$",
 )]
 
