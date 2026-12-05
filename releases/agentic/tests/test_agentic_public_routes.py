@@ -20,6 +20,15 @@ def test_public_entry_points_redirect_to_react_only():
         assert client.get(path).status_code==404
     assert client.get("/api/android/workspace/status").status_code==401
 
+
+def test_merchant_signup_redirects_to_the_react_account_form():
+    client = TestClient(app, follow_redirects=False)
+    response = client.get("https://merchant.disha8-2.thenitishkr.in/sign-up")
+    assert response.status_code == 307
+    assert response.headers["location"] == SITE + "/merchant-login?signup=1"
+    assert client.get("https://superadmin.disha8-2.thenitishkr.in/sign-up").status_code == 404
+
+
 def test_public_test_checkout_is_opt_in_read_only_and_exact_amount(monkeypatch, tmp_path):
     from sqlalchemy import create_engine, select, func
     from checkout.agentic_api import now

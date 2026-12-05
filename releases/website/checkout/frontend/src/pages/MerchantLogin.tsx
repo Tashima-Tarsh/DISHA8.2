@@ -1,6 +1,6 @@
-import React, { useState, useEffect } from 'react'
+import React, { useEffect } from 'react'
 import { SignIn, SignUp, useUser } from '@clerk/react'
-import { useNavigate } from 'react-router-dom'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import { ShieldCheck, Lock, ExternalLink } from 'lucide-react'
 
 import himalayaBg from '../assets/disha-himalaya-login.jpg'
@@ -8,7 +8,8 @@ import himalayaBg from '../assets/disha-himalaya-login.jpg'
 export const MerchantLogin: React.FC = () => {
   const { isLoaded, isSignedIn } = useUser()
   const navigate = useNavigate()
-  const [activeTab, setActiveTab] = useState<'login' | 'request'>('login')
+  const [searchParams, setSearchParams] = useSearchParams()
+  const activeTab = searchParams.get('signup') === '1' ? 'request' : 'login'
 
   useEffect(() => {
     if (isLoaded && isSignedIn) {
@@ -49,7 +50,7 @@ export const MerchantLogin: React.FC = () => {
         <div className="flex items-center gap-6 border-b border-white/20 pb-3 mb-6">
           <button
             type="button"
-            onClick={() => setActiveTab('login')}
+            onClick={() => setSearchParams({}, { replace: true })}
             className={`text-sm font-bold transition-all relative py-1 ${
               activeTab === 'login' ? 'text-white' : 'text-white/50 hover:text-white'
             }`}
@@ -61,7 +62,7 @@ export const MerchantLogin: React.FC = () => {
           </button>
           <button
             type="button"
-            onClick={() => setActiveTab('request')}
+            onClick={() => setSearchParams({ signup: '1' }, { replace: true })}
             className={`text-sm font-bold transition-all relative py-1 ${
               activeTab === 'request' ? 'text-white' : 'text-white/50 hover:text-white'
             }`}
@@ -84,6 +85,7 @@ export const MerchantLogin: React.FC = () => {
               <div>
                 <SignIn
                   routing="hash"
+                  signUpUrl="/merchant-login?signup=1"
                   fallbackRedirectUrl="/merchant-portal"
                   forceRedirectUrl="/merchant-portal"
                   appearance={{

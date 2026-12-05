@@ -41,6 +41,25 @@ def account(vpa="first@example"):
     }
 
 
+@pytest.fixture
+def ready_mailbox(api, monkeypatch):
+    from checkout import merchant_mailbox
+
+    _, engine, key = api
+    monkeypatch.setattr(merchant_mailbox, "_observer_configured", lambda: True)
+
+    def connect(account_id):
+        with engine.begin() as conn:
+            merchant_id = conn.scalar(select(accounts.c.merchant_id).where(accounts.c.id == account_id))
+            conn.execute(merchant_mailboxes.insert().values(
+                account_id=account_id, merchant_id=merchant_id, email="credits@example.com",
+                connected_at=1, refresh_cipher=Fernet(key).encrypt(b"fixture-refresh").decode(),
+                last_poll_status="NO_AUTHENTICATED_BANK_ALERT",
+            ))
+
+    return connect
+
+
 def test_database_guard_ignores_legacy_database_url(monkeypatch):
     monkeypatch.delenv("AGENTIC_DATABASE_URL", raising=False)
     monkeypatch.setenv("DATABASE_URL", "postgresql://legacy:legacy@localhost/checkout")
@@ -164,11 +183,12 @@ def test_email_session_is_revocable_and_scoped(api, monkeypatch):
     agentic_app.app.state.password_login = PasswordLogin(password + "-rotated", "a" * 43, merchant_id)
     assert browser.get("/api/agents").status_code == 401
 
-def test_no_input_and_unique_discount_reservations(api, monkeypatch):
+def test_no_input_and_unique_discount_reservations(api, ready_mailbox):
     client, engine, _ = api
     headers = merchant(client, "Reservation merchant")
     assert client.post("/api/accounts", headers=headers, json=[account()]).status_code == 201
     aid = client.get("/api/accounts", headers=headers).json()[0]["id"]
+    ready_mailbox(aid)
     payload = dict(account_id=aid, amount_minor=4900, max_discount_minor=1)
     first = client.post("/api/orders", headers=headers, json=payload).json()
     second = client.post("/api/orders", headers=headers, json=payload).json()
@@ -189,7 +209,7 @@ def test_no_input_and_unique_discount_reservations(api, monkeypatch):
         assert result.json()["payment_reference"].startswith("D8P")
 
 
-def test_repeated_exact_amount_requires_distinct_authenticated_order_reference(api):
+def test_repeated_exact_amount_requires_distinct_authenticated_order_reference(api, ready_mailbox):
     from checkout.agentic_api import now
     from checkout.agentic_settle import settle_bank_reference_checkout
 
@@ -197,6 +217,7 @@ def test_repeated_exact_amount_requires_distinct_authenticated_order_reference(a
     headers = merchant(client, "Reference checkout merchant")
     assert client.post("/api/accounts", headers=headers, json=[account()]).status_code == 201
     account_id = client.get("/api/accounts", headers=headers).json()[0]["id"]
+    ready_mailbox(account_id)
     payload = {"account_id": account_id, "amount_minor": 101}
     assert client.post("/api/orders", headers=headers, json=payload).status_code == 201
     first_response = client.post("/api/orders", headers=headers, json=payload)
