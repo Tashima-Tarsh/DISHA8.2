@@ -673,6 +673,7 @@ def verify(request: Request, order_id: str):
             conn.execute(jobs.insert().values(order_id=order_id, created=now()))
             conn.execute(orders.update().where(orders.c.id == order_id).values(status="PENDING"))
             event(conn, order["merchant_id"], "VERIFICATION_REQUESTED")
+            order = dict(order, status="PENDING")
         # Derive financial verification from the canonical DAACE engine, never
         # hardcode it. A single unambiguous qualified match establishes it.
         verified = _daace_verification_for_order(conn, order)
