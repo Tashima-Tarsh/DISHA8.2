@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
+from checkout import agentic_daace
 from checkout.agentic_api import Merchant
 from checkout.agentic_storage import accounts, email_unassigned_credits, merchant_mailboxes as mailboxes
 
@@ -280,11 +281,48 @@ def disconnect(request: Request, identity: Merchant, account_id: str):
         ))
 
 
+def _verified_daace(conn, row, parsed, received_at):
+    """Only an exact bank-signed checkout reference may enter canonical verification."""
+    reference = parsed.get("daace_reference")
+    if not reference:
+        return None
+    owner = agentic_daace.active_owner(conn, row["account_id"])
+    if not owner:
+        return None
+    instance = agentic_daace.get_daace(conn, owner)
+    if (
+        not instance or instance["terminal"] or instance["merchant_id"] != row["merchant_id"]
+        or instance["public_identity"] != reference or instance["amount_paise"] != parsed["amount_minor"]
+    ):
+        return None
+    if instance["state"] == "CREDIT_MATCHED" and instance["financially_verified"]:
+        return owner if instance["bank_rrn"] == parsed["reference"] else None
+    if (
+        instance["state"] not in {"COPIED", "OBSERVING", "DISPATCHED"}
+        or not instance["first_copy_at"] or not instance["observation_window_ends_at"]
+        or not instance["first_copy_at"] <= parsed["sent_at"] <= instance["observation_window_ends_at"]
+        or parsed["sent_at"] > received_at
+    ):
+        return None
+    evidence = agentic_daace.ingest_bank_evidence(
+        conn, event_id=parsed["message_digest"], account_id=row["account_id"],
+        amount_paise=parsed["amount_minor"], currency="INR", rrn=parsed["reference"],
+        bank_credit_timestamp=parsed["sent_at"], observer_ingestion_timestamp=received_at,
+        evidence_digest=parsed["message_digest"],
+    )
+    if evidence["state"] == "duplicate":
+        return None
+    matched = agentic_daace.attempt_deterministic_match(conn, evidence["evidence_id"])
+    if matched and matched["daace_id"] == owner and matched.get("financially_verified") is True:
+        return owner
+    return None
+
+
 _POLL_SECONDS = 120
 
 
 def poll_merchant_mailbox(app):
-    """Claim one due mailbox, then store only deduplicated observational evidence."""
+    """Claim one due mailbox and route only an exact checkout match to DAACE."""
     engine = app.state.engine
     now = int(time.time())
     with engine.begin() as conn:
@@ -299,7 +337,7 @@ def poll_merchant_mailbox(app):
         if row is None:
             return
         conn.execute(mailboxes.update().where(*_key(row["merchant_id"], row["account_id"])).values(
-            next_poll_at=now + _POLL_SECONDS,
+            next_poll_at=now + (8 if agentic_daace.active_owner(conn, row["account_id"]) else _POLL_SECONDS),
         ))
     parsed = None
     try:
@@ -312,7 +350,11 @@ def poll_merchant_mailbox(app):
     except (URLError, OSError, ValueError, KeyError, InvalidToken, HTTPException, dkim.DKIMException):
         status = "MAILBOX_CHECK_UNAVAILABLE"
 
+    verified = None
+    received_at = int(time.time())
     with engine.begin() as conn:
+        if parsed and parsed.get("daace_reference"):
+            agentic_daace._lock_account(conn, row["account_id"])
         current = conn.execute(select(mailboxes.c.email, mailboxes.c.refresh_cipher, accounts.c.vpa).join(
             accounts, (accounts.c.id == mailboxes.c.account_id) &
             (accounts.c.merchant_id == mailboxes.c.merchant_id),
@@ -331,9 +373,14 @@ def poll_merchant_mailbox(app):
                 config_version=_digest(row["refresh_cipher"]), amount_minor=parsed["amount_minor"],
                 message_digest=parsed["message_digest"], sent_at=parsed["sent_at"], observed_at=now,
             ).on_conflict_do_nothing())
+            verified = _verified_daace(conn, row, parsed, received_at)
         conn.execute(mailboxes.update().where(*_key(row["merchant_id"], row["account_id"])).values(
             last_poll_status=status,
         ))
+    if verified:
+        from checkout.email_test_pilot import finalize_daace
+        finalize_daace(engine, row["account_id"], received_at,
+                       expected_daace=verified, merchant_destination_only=True)
 
 
 async def merchant_mailbox_loop(app, stopped):
@@ -345,8 +392,8 @@ async def merchant_mailbox_loop(app, stopped):
     while not stopped.is_set():
         try:
             await asyncio.to_thread(poll_merchant_mailbox, app)
-        except SQLAlchemyError:
-            log.warning("Merchant mailbox observation storage unavailable")
+        except (SQLAlchemyError, agentic_daace.DaaceError):
+            log.warning("Merchant mailbox observation processing unavailable")
         try:
             await asyncio.wait_for(stopped.wait(), timeout=2)
         except TimeoutError:

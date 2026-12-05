@@ -362,6 +362,13 @@ def record_signal(
                             first_copy_at=now_ts,
                             observation_window_ends_at=now_ts + DAACE_OBSERVATION_WINDOW_SECONDS)
 
+            from checkout.agentic_storage import merchant_mailboxes
+            conn.execute(merchant_mailboxes.update().where(
+                merchant_mailboxes.c.account_id == instance["account_id"],
+                merchant_mailboxes.c.merchant_id == instance["merchant_id"],
+                merchant_mailboxes.c.refresh_cipher.is_not(None),
+            ).values(next_poll_at=0))
+
     return {"signal_id": signal_id, "daace_id": daace_id, "event": event, "server_ts": now_ts}
 
 

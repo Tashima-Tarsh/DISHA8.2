@@ -36,9 +36,12 @@ requires the existing bank DKIM, recipient, and credit parsing controls plus SPF
 results protected by Google's validated ARC seal. Messages without that evidence fail the
 recent-alert check. This check does not settle a payment or send a callback. With the approved sender list
 and both OAuth settings present, the merchant observer polls connected mailboxes and
-stores deduplicated, non-financial observations only when the bank-signed body names the
-exact registered VPA. Live client acceptance still requires mailbox consent and real bank
-notifications.
+stores deduplicated observations only when the bank-signed body names the exact registered
+VPA. One bank email can enter financial verification when the signed body also names the
+exact active checkout reference, the amount and time window match, and the RRN remains
+unused. If the bank omits the payment note, the email remains an observation. The merchant
+must have an approved callback destination. Live acceptance requires mailbox consent and
+real bank notifications.
 
 The existing DAACE certified callback carries the authoritative verification result with
 the KMS signature and fields needed to reconstruct the signed certificate. Receivers should

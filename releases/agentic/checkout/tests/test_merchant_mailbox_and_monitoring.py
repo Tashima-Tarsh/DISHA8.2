@@ -1,4 +1,6 @@
 import hashlib
+from email.message import EmailMessage
+from email.utils import formatdate
 from types import SimpleNamespace
 
 from cryptography.fernet import Fernet
@@ -6,7 +8,7 @@ from fastapi import HTTPException, Response
 import pytest
 from sqlalchemy import create_engine, select
 
-from checkout import aws_monitoring, merchant_mailbox
+from checkout import agentic_daace, aws_monitoring, email_test_pilot, merchant_mailbox
 from checkout.agentic_storage import accounts, daace_bank_evidence, email_unassigned_credits, merchants, metadata, merchant_mailboxes
 
 
@@ -105,3 +107,53 @@ def test_merchant_worker_records_one_non_financial_observation(request_context, 
         observation = conn.execute(select(email_unassigned_credits)).mappings().one()
         assert observation["account_id"] == "first-account"
         assert conn.execute(select(daace_bank_evidence)).first() is None
+
+
+def test_one_bank_email_requires_exact_checkout_reference_before_verified_callback(request_context, monkeypatch):
+    m = merchant_mailbox
+    engine = request_context.app.state.engine
+    m.associate_email(request_context, "first", "first-account", m.EmailAssociation(email="first@example.com"))
+    with engine.begin() as conn:
+        collection = agentic_daace.create_daace(conn, merchant_id="first", account_id="first-account", amount_paise=101)
+        agentic_daace.record_signal(conn, daace_id=collection["id"], event="copy_successful")
+        conn.execute(merchant_mailboxes.update().values(refresh_cipher=m._cipher(request_context, "synthetic-refresh")))
+
+    monkeypatch.setattr(m, "_token", lambda **kwargs: {"access_token": "synthetic-access"})
+    monkeypatch.setattr(m, "_check_email", lambda *args: True)
+    parsed = {
+        "reference": "987654321012", "amount_minor": 101,
+        "message_digest": "b" * 64, "sent_at": agentic_daace.now(),
+        "daace_reference": "DISHA-000000000000",
+    }
+    monkeypatch.setattr(m, "_check_bank_alert", lambda *args: ("AUTHENTICATED_BANK_ALERT", parsed))
+    callbacks = []
+    monkeypatch.setattr(email_test_pilot, "finalize_daace", lambda *args, **kwargs: callbacks.append(kwargs))
+
+    m.poll_merchant_mailbox(request_context.app)
+    with engine.begin() as conn:
+        assert not agentic_daace.get_payment_verification_result(conn, collection["id"])["financially_verified"]
+        conn.execute(merchant_mailboxes.update().values(next_poll_at=0))
+    assert callbacks == []
+
+    parsed["daace_reference"] = collection["public_identity"]
+    m.poll_merchant_mailbox(request_context.app)
+    with engine.connect() as conn:
+        verification = agentic_daace.get_payment_verification_result(conn, collection["id"])
+        assert verification["financially_verified"] is True
+        assert verification["payment_status"] == "PAID"
+        assert verification["bank_rrn"] == parsed["reference"]
+    assert callbacks == [{"expected_daace": collection["id"], "merchant_destination_only": True}]
+
+
+def test_bank_parser_requires_exact_vpa_and_signed_daace_note(monkeypatch):
+    monkeypatch.setattr(email_test_pilot.dkim.DKIM, "verify", lambda *args, **kwargs: True)
+    msg = EmailMessage()
+    msg["From"], msg["To"] = "credit@bank.example", "first@example.com"
+    msg["Date"], msg["Subject"] = formatdate(usegmt=True), "UPI credit"
+    msg["DKIM-Signature"] = "d=bank.example; h=from:to:date:subject; b=fixture"
+    msg.set_content("UPI credited with INR 1.01. receiving VPA: first@bank; RRN: 987654321012.\nRemarks: DISHA-001122334455")
+    args = (msg.as_bytes(), "first@example.com", "credit@bank.example")
+    assert email_test_pilot.parse_verified_message(*args, "first@bank", "1234", require_vpa=True)[
+        "daace_reference"
+    ] == "DISHA-001122334455"
+    assert email_test_pilot.parse_verified_message(*args, "second@bank", "1234", require_vpa=True) is None
