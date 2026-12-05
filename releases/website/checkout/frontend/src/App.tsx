@@ -9,6 +9,7 @@ import { About } from './pages/About'
 import { HowItWorks } from './pages/HowItWorks'
 import { PaymentSafety } from './pages/PaymentSafety'
 import { Checkout } from './pages/Checkout'
+import { ReferenceCheckout } from './pages/ReferenceCheckout'
 import { Receipt } from './pages/Receipt'
 import { MerchantPortal } from './pages/MerchantPortal'
 import { AgentPortal } from './pages/AgentPortal'
@@ -63,6 +64,7 @@ function App() {
               <Route path="/admin/login" element={<SuperAdminLogin />} />
               <Route path="/agenticcheckouttest" element={<Checkout />} />
               <Route path="/checkout" element={<Checkout />} />
+              <Route path="/checkout/order/:orderId" element={<ReferenceCheckout />} />
               <Route path="/checkout/:orderId" element={<Checkout />} />
 
               {/* SaaS workspace routes (have their own sidebar & header) */}

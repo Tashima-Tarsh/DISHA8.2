@@ -94,10 +94,10 @@ def test_merchant_worker_records_one_non_financial_observation(request_context, 
     monkeypatch.setattr(m, "_check_email", lambda *args: True)
     def alert(access, email, vpa, last4):
         assert (email, vpa) == ("first@example.com", "first@bank")
-        return "AUTHENTICATED_BANK_ALERT", {
+        return "AUTHENTICATED_BANK_ALERT", [{
             "reference": "123456789012", "amount_minor": 101,
             "message_digest": "a" * 64, "sent_at": 20,
-        }
+        }]
     monkeypatch.setattr(m, "_check_bank_alert", alert)
     for _ in range(2):
         m.poll_merchant_mailbox(request_context.app)
@@ -125,7 +125,7 @@ def test_one_bank_email_requires_exact_checkout_reference_before_verified_callba
         "message_digest": "b" * 64, "sent_at": agentic_daace.now(),
         "daace_reference": "DISHA-000000000000",
     }
-    monkeypatch.setattr(m, "_check_bank_alert", lambda *args: ("AUTHENTICATED_BANK_ALERT", parsed))
+    monkeypatch.setattr(m, "_check_bank_alert", lambda *args: ("AUTHENTICATED_BANK_ALERT", [parsed]))
     callbacks = []
     monkeypatch.setattr(email_test_pilot, "finalize_daace", lambda *args, **kwargs: callbacks.append(kwargs))
 
