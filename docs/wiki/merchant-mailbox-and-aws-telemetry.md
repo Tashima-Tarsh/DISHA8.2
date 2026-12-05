@@ -25,12 +25,20 @@ The OAuth client must be configured for the Gmail API and this exact callback UR
 - `MERCHANT_GOOGLE_OAUTH_CLIENT_SECRET` must be injected as a production runtime secret.
 - `MERCHANT_GOOGLE_BANK_SENDERS` lists approved exact bank notification addresses.
 
+The production workflow uses repository variables `PROD_MERCHANT_GOOGLE_CLIENT_ID`,
+`PROD_MERCHANT_GOOGLE_BANK_SENDERS`, and `PROD_MERCHANT_GOOGLE_SECRET_ARN`
+as a complete configuration set. The last value is the AWS Secrets Manager ARN, never
+the secret value. The existing ECS execution role needs read access to this exact secret.
+
 The merchant saves the associated email and authorizes Gmail read access through Google.
 A mailbox check confirms the signed-in Gmail account. The optional recent-alert check
 requires the existing bank DKIM, recipient, and credit parsing controls plus SPF and DMARC
 results protected by Google's validated ARC seal. Messages without that evidence fail the
-recent-alert check. This check does not post financial evidence, settle a payment, or send a
-callback. Continuous merchant-scoped ingestion and live client acceptance remain required.
+recent-alert check. This check does not settle a payment or send a callback. With the approved sender list
+and both OAuth settings present, the merchant observer polls connected mailboxes and
+stores deduplicated, non-financial observations only when the bank-signed body names the
+exact registered VPA. Live client acceptance still requires mailbox consent and real bank
+notifications.
 
 The existing DAACE certified callback carries the authoritative verification result with
 the KMS signature and fields needed to reconstruct the signed certificate. Receivers should

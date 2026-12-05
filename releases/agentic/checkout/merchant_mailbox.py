@@ -1,7 +1,9 @@
 """Tenant-bound Gmail consent and read-only connectivity checks."""
+import asyncio
 import base64
 import hashlib
 import json
+import logging
 import os
 import re
 import secrets
@@ -16,11 +18,12 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from checkout.agentic_api import Merchant
-from checkout.agentic_storage import accounts, merchant_mailboxes as mailboxes
+from checkout.agentic_storage import accounts, email_unassigned_credits, merchant_mailboxes as mailboxes
 
+log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api", tags=["merchant-email-observer"])
 _SCOPE = "https://www.googleapis.com/auth/gmail.readonly"
 _CALLBACK = "https://merchant.disha8-2.thenitishkr.in/api/merchant/email-observer/google/callback"
@@ -120,7 +123,7 @@ def _check_bank_alert(access, email, vpa, last4):
         if re.fullmatch(r"[a-zA-Z0-9._+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}", sender.strip())
     })[:3]
     if not senders:
-        return "BANK_SENDERS_NOT_CONFIGURED"
+        return "BANK_SENDERS_NOT_CONFIGURED", None
     for sender in senders:
         params = urlencode({"q": f"from:{sender} newer_than:7d", "maxResults": 1})
         listed = _google("https://gmail.googleapis.com/gmail/v1/users/me/messages?" + params, access=access)
@@ -135,13 +138,13 @@ def _check_bank_alert(access, email, vpa, last4):
             if not encoded or len(encoded) > 60000:
                 continue
             raw = base64.b64decode(encoded + "=" * (-len(encoded) % 4), altchars=b"-_", validate=True)
-            parsed = parse_verified_message(raw, email, sender, vpa, last4)
+            parsed = parse_verified_message(raw, email, sender, vpa, last4, require_vpa=True)
             if parsed and _receiver_authentication(raw, sender.rsplit("@", 1)[1]):
                 now = int(time.time())
                 received = int(result["internalDate"]) // 1000
                 if now - 7 * 86400 <= received <= now + 60 and abs(received - parsed["sent_at"]) <= 300:
-                    return "AUTHENTICATED_BANK_ALERT"
-    return "NO_AUTHENTICATED_BANK_ALERT"
+                    return "AUTHENTICATED_BANK_ALERT", parsed
+    return "NO_AUTHENTICATED_BANK_ALERT", None
 
 
 @router.put("/merchant/upi-accounts/{account_id}/email")
@@ -158,6 +161,7 @@ def associate_email(request: Request, identity: Merchant, account_id: str, item:
             elif old != email:
                 conn.execute(mailboxes.update().where(*_key(identity, account_id)).values(
                     email=email, refresh_cipher=None, connected_at=None, last_checked_at=None,
+                    next_poll_at=0, last_poll_status=None,
                     state_digest=None, state_expires=None, verifier_cipher=None,
                 ))
     except IntegrityError:
@@ -231,7 +235,7 @@ def google_callback(request: Request, state: str = "", code: str = ""):
             *_key(row["merchant_id"], row["account_id"]),
             mailboxes.c.email == row["email"], mailboxes.c.verifier_cipher == row["verifier_cipher"],
         ).values(refresh_cipher=_cipher(request, token["refresh_token"]), verifier_cipher=None,
-                 connected_at=now, last_checked_at=now)).rowcount
+                 connected_at=now, last_checked_at=now, next_poll_at=0, last_poll_status=None)).rowcount
     return result("connected" if changed else "authorization-failed")
 
 
@@ -252,7 +256,7 @@ def check_mailbox(request: Request, identity: Merchant, account_id: str):
     except (URLError, OSError, ValueError, KeyError, InvalidToken):
         raise HTTPException(502, "Mailbox check failed. Reconnect Gmail and retry.") from None
     try:
-        bank_alert = _check_bank_alert(token["access_token"], row["email"], row["vpa"], row["last4"])
+        bank_alert, _ = _check_bank_alert(token["access_token"], row["email"], row["vpa"], row["last4"])
     except (URLError, OSError, ValueError, KeyError, dkim.DKIMException):
         bank_alert = "BANK_ALERT_CHECK_UNAVAILABLE"
     checked_at = int(time.time())
@@ -271,5 +275,79 @@ def disconnect(request: Request, identity: Merchant, account_id: str):
         _owned(conn, identity, account_id)
         conn.execute(mailboxes.update().where(*_key(identity, account_id)).values(
             refresh_cipher=None, connected_at=None, last_checked_at=None,
+            next_poll_at=0, last_poll_status=None,
             state_digest=None, state_expires=None, verifier_cipher=None,
         ))
+
+
+_POLL_SECONDS = 120
+
+
+def poll_merchant_mailbox(app):
+    """Claim one due mailbox, then store only deduplicated observational evidence."""
+    engine = app.state.engine
+    now = int(time.time())
+    with engine.begin() as conn:
+        row = conn.execute(select(mailboxes, accounts.c.vpa, accounts.c.last4).join(
+            accounts, (accounts.c.id == mailboxes.c.account_id) &
+            (accounts.c.merchant_id == mailboxes.c.merchant_id),
+        ).where(
+            mailboxes.c.refresh_cipher.is_not(None), mailboxes.c.next_poll_at <= now,
+        ).order_by(mailboxes.c.next_poll_at, mailboxes.c.account_id).limit(1).with_for_update(
+            of=mailboxes, skip_locked=True,
+        )).mappings().first()
+        if row is None:
+            return
+        conn.execute(mailboxes.update().where(*_key(row["merchant_id"], row["account_id"])).values(
+            next_poll_at=now + _POLL_SECONDS,
+        ))
+    parsed = None
+    try:
+        refresh = app.state.account_cipher.decrypt(row["refresh_cipher"].encode()).decode()
+        token = _token(grant_type="refresh_token", refresh_token=refresh)
+        if not _check_email(token["access_token"], row["email"]):
+            status = "MAILBOX_IDENTITY_MISMATCH"
+        else:
+            status, parsed = _check_bank_alert(token["access_token"], row["email"], row["vpa"], row["last4"])
+    except (URLError, OSError, ValueError, KeyError, InvalidToken, HTTPException, dkim.DKIMException):
+        status = "MAILBOX_CHECK_UNAVAILABLE"
+
+    with engine.begin() as conn:
+        current = conn.execute(select(mailboxes.c.email, mailboxes.c.refresh_cipher, accounts.c.vpa).join(
+            accounts, (accounts.c.id == mailboxes.c.account_id) &
+            (accounts.c.merchant_id == mailboxes.c.merchant_id),
+        ).where(*_key(row["merchant_id"], row["account_id"])).with_for_update(of=mailboxes)).first()
+        if current is None or tuple(current) != (row["email"], row["refresh_cipher"], row["vpa"]):
+            return
+        if parsed:
+            if conn.dialect.name == "postgresql":
+                from sqlalchemy.dialects.postgresql import insert
+            elif conn.dialect.name == "sqlite":
+                from sqlalchemy.dialects.sqlite import insert
+            else:
+                raise RuntimeError("Unsupported observation database")
+            conn.execute(insert(email_unassigned_credits).values(
+                account_id=row["account_id"], reference=parsed["reference"],
+                config_version=_digest(row["refresh_cipher"]), amount_minor=parsed["amount_minor"],
+                message_digest=parsed["message_digest"], sent_at=parsed["sent_at"], observed_at=now,
+            ).on_conflict_do_nothing())
+        conn.execute(mailboxes.update().where(*_key(row["merchant_id"], row["account_id"])).values(
+            last_poll_status=status,
+        ))
+
+
+async def merchant_mailbox_loop(app, stopped):
+    # Without the approved sender configuration, leave background polling disabled.
+    if not all(os.getenv(key, "").strip() for key in (
+        "MERCHANT_GOOGLE_OAUTH_CLIENT_ID", "MERCHANT_GOOGLE_OAUTH_CLIENT_SECRET", "MERCHANT_GOOGLE_BANK_SENDERS",
+    )):
+        return
+    while not stopped.is_set():
+        try:
+            await asyncio.to_thread(poll_merchant_mailbox, app)
+        except SQLAlchemyError:
+            log.warning("Merchant mailbox observation storage unavailable")
+        try:
+            await asyncio.wait_for(stopped.wait(), timeout=2)
+        except TimeoutError:
+            pass

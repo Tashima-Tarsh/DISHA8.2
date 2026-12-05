@@ -61,6 +61,8 @@ merchant_mailboxes = Table(
     Column("refresh_cipher", Text),
     Column("connected_at", BigInteger),
     Column("last_checked_at", BigInteger),
+    Column("next_poll_at", BigInteger, nullable=False, server_default="0"),
+    Column("last_poll_status", String(48)),
     Column("state_digest", String(64), unique=True),
     Column("state_expires", BigInteger),
     Column("verifier_cipher", Text),
@@ -812,6 +814,7 @@ def ensure_schema(engine):
             "ap_callback_outbox": {"payload_json": "TEXT", "daace_id": "VARCHAR(48)"},
             "ap_email_test_observations": {"order_reference": "VARCHAR(35)"},
             "ap_daace_instances": {"test_session_digest": "VARCHAR(48)", "financially_verified": "BOOLEAN DEFAULT FALSE", "payment_status": "VARCHAR(32) DEFAULT 'PENDING'", "credit_confirmed": "BOOLEAN DEFAULT FALSE"},
+            "ap_merchant_mailboxes": {"next_poll_at": "BIGINT NOT NULL DEFAULT 0", "last_poll_status": "VARCHAR(48)"},
             "ap_dacp_adapter_registry": {"secret_arn": "VARCHAR(512)"},
         }.items():
             columns = {c["name"] for c in inspector.get_columns(table)}

@@ -89,7 +89,7 @@ class CreditHTMLText(HTMLParser):
             self.parts.append(data)
 
 
-def parse_verified_message(raw, mailbox, sender, vpa, last4, diagnostics=None):
+def parse_verified_message(raw, mailbox, sender, vpa, last4, diagnostics=None, *, require_vpa=False):
     """Require aligned DKIM, explicit credit, exact RRN, account and signed date."""
     def reject(reason):
         if diagnostics is not None:
@@ -147,7 +147,7 @@ def parse_verified_message(raw, mailbox, sender, vpa, last4, diagnostics=None):
             return reject("rrn_missing_or_ambiguous")
         recipient=re.search(r"(?:credited\s+to|credit\s+to|receiving\s+VPA|payee\s+VPA|recipient\s+VPA)\s*[:=]?\s*"+re.escape(vpa)+r"(?![A-Za-z0-9@._-])",text,re.I)
         masked=re.search(r"\b(?:a/c|account)(?:\s+(?:no\.?|number|ending(?:\s+in)?))?\s*[:=]?\s*[xX*]{2,}"+re.escape(last4)+r"\b",text,re.I) if re.fullmatch(r"[0-9]{4}",last4 or "") else None
-        if not recipient and not masked:
+        if not recipient and (require_vpa or not masked):
             return reject("receiving_account_mismatch")
         order_refs = {x.upper() for x in re.findall(r"\b(?:remarks?|transaction note|payment note|payment reference|merchant reference|order reference)\s*[:=]\s*(D8P[0-9a-f]{32})\b",body,re.I)}
         if len(order_refs)>1:

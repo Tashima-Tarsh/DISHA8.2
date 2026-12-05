@@ -7,7 +7,7 @@ import pytest
 from sqlalchemy import create_engine, select
 
 from checkout import aws_monitoring, merchant_mailbox
-from checkout.agentic_storage import accounts, merchants, metadata, merchant_mailboxes
+from checkout.agentic_storage import accounts, daace_bank_evidence, email_unassigned_credits, merchants, metadata, merchant_mailboxes
 
 
 @pytest.fixture
@@ -79,3 +79,29 @@ def test_spf_and_dmarc_must_be_covered_by_trusted_receiver_seal(monkeypatch):
     assert not merchant_mailbox._receiver_authentication(b"synthetic-message", "another.example")
     receiver["as-domain"] = b"attacker.example"
     assert not merchant_mailbox._receiver_authentication(b"synthetic-message", "bank.example")
+
+
+def test_merchant_worker_records_one_non_financial_observation(request_context, monkeypatch):
+    m = merchant_mailbox
+    m.associate_email(request_context, "first", "first-account", m.EmailAssociation(email="first@example.com"))
+    with request_context.app.state.engine.begin() as conn:
+        conn.execute(merchant_mailboxes.update().values(
+            refresh_cipher=m._cipher(request_context, "synthetic-refresh"),
+        ))
+    monkeypatch.setattr(m, "_token", lambda **kwargs: {"access_token": "synthetic-access"})
+    monkeypatch.setattr(m, "_check_email", lambda *args: True)
+    def alert(access, email, vpa, last4):
+        assert (email, vpa) == ("first@example.com", "first@bank")
+        return "AUTHENTICATED_BANK_ALERT", {
+            "reference": "123456789012", "amount_minor": 101,
+            "message_digest": "a" * 64, "sent_at": 20,
+        }
+    monkeypatch.setattr(m, "_check_bank_alert", alert)
+    for _ in range(2):
+        m.poll_merchant_mailbox(request_context.app)
+        with request_context.app.state.engine.begin() as conn:
+            conn.execute(merchant_mailboxes.update().values(next_poll_at=0))
+    with request_context.app.state.engine.connect() as conn:
+        observation = conn.execute(select(email_unassigned_credits)).mappings().one()
+        assert observation["account_id"] == "first-account"
+        assert conn.execute(select(daace_bank_evidence)).first() is None

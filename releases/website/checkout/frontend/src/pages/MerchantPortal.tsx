@@ -90,6 +90,7 @@ interface MailboxSetupAccount {
   associated_email?: string | null
   mailbox_connected?: boolean
   mailbox_last_checked_at?: number | null
+  mailbox_observation_status?: string | null
 }
 
 function MerchantMailboxSetup({ account, getToken, refresh }: {
@@ -155,6 +156,11 @@ function MerchantMailboxSetup({ account, getToken, refresh }: {
           </>}
         </div>
         {account.mailbox_last_checked_at && <p>Last mailbox check {new Date(account.mailbox_last_checked_at * 1000).toLocaleString()}</p>}
+        {account.mailbox_observation_status && <p>Last observer result: {
+          account.mailbox_observation_status === 'AUTHENTICATED_BANK_ALERT' ? 'Authenticated bank notification'
+            : account.mailbox_observation_status === 'NO_AUTHENTICATED_BANK_ALERT' ? 'No authenticated notification found'
+            : 'Mailbox check needs attention'
+        }</p>}
         {message && <p role="status">{message}</p>}
       </form>
     </details>

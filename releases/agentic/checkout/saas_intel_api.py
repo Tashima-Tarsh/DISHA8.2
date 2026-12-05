@@ -499,6 +499,7 @@ def _build_upi_intel_payload(conn, merchant_filter: str | None) -> dict[str, Any
         mailbox_rows = conn.execute(select(
             merchant_mailboxes.c.account_id, merchant_mailboxes.c.email,
             merchant_mailboxes.c.connected_at, merchant_mailboxes.c.last_checked_at,
+            merchant_mailboxes.c.last_poll_status,
         ).where(
             merchant_mailboxes.c.merchant_id == merchant_filter,
             merchant_mailboxes.c.account_id.in_(account_ids),
@@ -528,6 +529,7 @@ def _build_upi_intel_payload(conn, merchant_filter: str | None) -> dict[str, Any
                 "associated_email": mailbox["email"] if mailbox else None,
                 "mailbox_connected": bool(mailbox and mailbox["connected_at"]),
                 "mailbox_last_checked_at": mailbox["last_checked_at"] if mailbox else None,
+                "mailbox_observation_status": mailbox["last_poll_status"] if mailbox else None,
             } if merchant_filter is not None else {}),
             "merchant_id": a["merchant_id"],
             "vpa": vpa,
