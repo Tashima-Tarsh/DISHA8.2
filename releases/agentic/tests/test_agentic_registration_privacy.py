@@ -182,13 +182,45 @@ def test_no_input_and_unique_discount_reservations(api, monkeypatch):
         "financially_verified": False,
     }
     assert client.post(path+"/verify").status_code == 202
-    assert client.post("/api/orders", headers=headers, json=payload).status_code == 409
-    # Overlapping original prices cannot allocate the same payable amount.
-    assert client.post("/api/orders", headers=headers, json=dict(payload,amount_minor=4899,max_discount_minor=0)).status_code == 409
-    from checkout.agentic_storage import orders
+    for requested, expected in [(payload, 4900), (dict(payload, amount_minor=4899, max_discount_minor=0), 4899)]:
+        result = client.post("/api/orders", headers=headers, json=requested)
+        assert result.status_code == 201
+        assert result.json()["payable_minor"] == expected
+        assert result.json()["payment_reference"].startswith("D8P")
+
+
+def test_repeated_exact_amount_requires_distinct_authenticated_order_reference(api):
+    from checkout.agentic_api import now
+    from checkout.agentic_settle import settle_bank_reference_checkout
+
+    client, engine, _ = api
+    headers = merchant(client, "Reference checkout merchant")
+    assert client.post("/api/accounts", headers=headers, json=[account()]).status_code == 201
+    account_id = client.get("/api/accounts", headers=headers).json()[0]["id"]
+    payload = {"account_id": account_id, "amount_minor": 101}
+    assert client.post("/api/orders", headers=headers, json=payload).status_code == 201
+    first_response = client.post("/api/orders", headers=headers, json=payload)
+    second_response = client.post("/api/orders", headers=headers, json=dict(payload, reference_checkout=True))
+    assert first_response.status_code == second_response.status_code == 201
+    first, second = first_response.json(), second_response.json()
+    assert first["payable_minor"] == second["payable_minor"] == 101
+    assert first["payment_reference"] != second["payment_reference"]
+    assert first["checkout_path"].endswith("/checkout/order/" + first["id"])
+    timestamp = now()
+    alert = {"reference": "123456789012", "amount_minor": 101,
+             "order_reference": first["payment_reference"], "sent_at": timestamp}
     with engine.begin() as conn:
-        conn.execute(orders.update().values(expires=1))
-    assert client.post("/api/orders", headers=headers, json=payload).status_code == 409
+        merchant_id = conn.scalar(select(accounts.c.merchant_id).where(accounts.c.id == account_id))
+        context = dict(merchant_id=merchant_id, account_id=account_id, upi_id=first["upi_id"], now=timestamp)
+        assert not settle_bank_reference_checkout(conn, alert=dict(alert, amount_minor=102), **context)
+        assert not settle_bank_reference_checkout(conn, alert=dict(alert, order_reference="wrong"), **context)
+        assert not settle_bank_reference_checkout(conn, alert=alert, **dict(context, upi_id="other@example"))
+        assert settle_bank_reference_checkout(conn, alert=alert, **context)
+        assert not settle_bank_reference_checkout(conn, alert=dict(alert, order_reference=second["payment_reference"]), **context)
+    first_status = client.get("/api/checkout/order/" + first["id"]).json()
+    second_status = client.get("/api/checkout/order/" + second["id"]).json()
+    assert (first_status["status"], first_status["rrn"]) == ("PAID", alert["reference"])
+    assert (second_status["status"], second_status["rrn"]) == ("PENDING", None)
 
 
 def test_checkout_expiry_and_terminal_state_close_public_access(api):

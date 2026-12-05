@@ -576,6 +576,14 @@ def attempt_deterministic_match(conn: Connection, evidence_id: str) -> Optional[
     account_id = evidence["account_id"]
     amount_paise = evidence["amount_paise"]
     rrn = evidence["rrn"]
+    from checkout.agentic_replay import lock_reference
+    from checkout.agentic_storage import evidence_consumption
+    digest = lock_reference(conn, rrn)
+    if conn.scalar(select(evidence_consumption.c.order_id).where(
+        evidence_consumption.c.reference_namespace == "UPI",
+        evidence_consumption.c.reference_digest == digest,
+    )) is not None:
+        return None
     bank_ts = evidence["bank_credit_timestamp"]
 
     # Find DAACE instances that held exclusive ownership of this account and

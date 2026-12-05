@@ -108,6 +108,13 @@ amount_reservations = Table(
     Column("payable_minor", Integer, nullable=False),
     UniqueConstraint("account_id", "payable_minor"),
 )
+# Reference-only checkouts can share an amount without sharing payment identity.
+reference_checkout_orders = Table(
+    "ap_reference_checkout_orders", metadata,
+    Column("order_id", ForeignKey("ap_orders.id"), primary_key=True),
+    Column("payment_reference", String(35), nullable=False, unique=True),
+    Column("bank_rrn", String(12)),
+)
 # Explicitly marked repeat-amount UAT orders are observational only.
 shared_test_orders = Table(
     "ap_shared_test_orders", metadata,

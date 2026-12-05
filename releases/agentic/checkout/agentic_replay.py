@@ -2,11 +2,19 @@
 import hashlib
 import re
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
-from checkout.agentic_storage import evidence_consumption, orders, shared_test_orders
+from checkout.agentic_storage import daace_bank_evidence, evidence_consumption, orders, shared_test_orders
+
+
+def lock_reference(conn, reference):
+    digest = hashlib.sha256(reference.encode("ascii")).digest()
+    if conn.dialect.name == "postgresql":
+        conn.execute(text("SELECT pg_advisory_xact_lock(:key)"),
+                     {"key": int.from_bytes(digest[:8], "big", signed=True)})
+    return digest.hex()
 
 
 def reserve_reference(conn, *, order_id, merchant_id, account_id, reference, now):
@@ -35,7 +43,11 @@ def reserve_reference(conn, *, order_id, merchant_id, account_id, reference, now
         insert = sqlite_insert
     else:
         raise RuntimeError("Unsupported ledger database")
-    digest = hashlib.sha256(reference.encode("ascii")).hexdigest()
+    digest = lock_reference(conn, reference)
+    if conn.scalar(select(daace_bank_evidence.c.id).where(
+        daace_bank_evidence.c.rrn == reference, daace_bank_evidence.c.consumed.is_(True),
+    ).limit(1)) is not None:
+        return "REPLAY_OR_ORDER_CONFLICT"
     stmt = insert(evidence_consumption).values(
         reference_namespace="UPI", reference_digest=digest, order_id=order_id, created=now,
     ).on_conflict_do_nothing().returning(evidence_consumption.c.order_id)

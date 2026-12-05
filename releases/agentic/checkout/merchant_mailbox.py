@@ -22,7 +22,8 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from checkout import agentic_daace
 from checkout.agentic_api import BankNotificationEmail, Merchant
-from checkout.agentic_storage import accounts, email_unassigned_credits, merchant_mailboxes as mailboxes
+from checkout.agentic_settle import settle_bank_reference_checkout
+from checkout.agentic_storage import accounts, email_unassigned_credits, merchant_mailboxes as mailboxes, orders, reference_checkout_orders
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api", tags=["merchant-email-observer"])
@@ -116,7 +117,7 @@ def _receiver_authentication(raw, bank_domain):
 
 
 def _check_bank_alert(access, email, vpa, last4):
-    """Inspect at most one recent notification per configured sender."""
+    """Inspect a bounded set of recent notifications per configured sender."""
     from checkout.email_test_pilot import parse_verified_message
 
     senders = sorted({
@@ -124,11 +125,12 @@ def _check_bank_alert(access, email, vpa, last4):
         if re.fullmatch(r"[a-zA-Z0-9._+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}", sender.strip())
     })[:3]
     if not senders:
-        return "BANK_SENDERS_NOT_CONFIGURED", None
+        return "BANK_SENDERS_NOT_CONFIGURED", []
+    alerts = []
     for sender in senders:
-        params = urlencode({"q": f"from:{sender} newer_than:7d", "maxResults": 1})
+        params = urlencode({"q": f"from:{sender} newer_than:7d", "maxResults": 5})
         listed = _google("https://gmail.googleapis.com/gmail/v1/users/me/messages?" + params, access=access)
-        for message in listed.get("messages", [])[:1]:
+        for message in listed.get("messages", [])[:5]:
             ident = message.get("id", "")
             if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", ident):
                 continue
@@ -144,8 +146,8 @@ def _check_bank_alert(access, email, vpa, last4):
                 now = int(time.time())
                 received = int(result["internalDate"]) // 1000
                 if now - 7 * 86400 <= received <= now + 60 and abs(received - parsed["sent_at"]) <= 300:
-                    return "AUTHENTICATED_BANK_ALERT", parsed
-    return "NO_AUTHENTICATED_BANK_ALERT", None
+                    alerts.append(parsed)
+    return ("AUTHENTICATED_BANK_ALERT" if alerts else "NO_AUTHENTICATED_BANK_ALERT"), alerts
 
 
 @router.put("/merchant/upi-accounts/{account_id}/email")
@@ -336,24 +338,29 @@ def poll_merchant_mailbox(app):
         )).mappings().first()
         if row is None:
             return
+        active_reference_checkout = conn.scalar(select(orders.c.id).join(
+            reference_checkout_orders, reference_checkout_orders.c.order_id == orders.c.id,
+        ).where(orders.c.account_id == row["account_id"], orders.c.merchant_id == row["merchant_id"],
+                orders.c.expires > now, orders.c.status.in_(("AWAITING_PAYMENT", "PENDING"))).limit(1))
+        active_checkout = active_reference_checkout or agentic_daace.active_owner(conn, row["account_id"])
         conn.execute(mailboxes.update().where(*_key(row["merchant_id"], row["account_id"])).values(
-            next_poll_at=now + (8 if agentic_daace.active_owner(conn, row["account_id"]) else _POLL_SECONDS),
+            next_poll_at=now + (8 if active_checkout else _POLL_SECONDS),
         ))
-    parsed = None
+    alerts = []
     try:
         refresh = app.state.account_cipher.decrypt(row["refresh_cipher"].encode()).decode()
         token = _token(grant_type="refresh_token", refresh_token=refresh)
         if not _check_email(token["access_token"], row["email"]):
             status = "MAILBOX_IDENTITY_MISMATCH"
         else:
-            status, parsed = _check_bank_alert(token["access_token"], row["email"], row["vpa"], row["last4"])
+            status, alerts = _check_bank_alert(token["access_token"], row["email"], row["vpa"], row["last4"])
     except (URLError, OSError, ValueError, KeyError, InvalidToken, HTTPException, dkim.DKIMException):
         status = "MAILBOX_CHECK_UNAVAILABLE"
 
     verified = None
     received_at = int(time.time())
     with engine.begin() as conn:
-        if parsed and parsed.get("daace_reference"):
+        if any(alert.get("daace_reference") or alert.get("order_reference") for alert in alerts):
             agentic_daace._lock_account(conn, row["account_id"])
         current = conn.execute(select(mailboxes.c.email, mailboxes.c.refresh_cipher, accounts.c.vpa).join(
             accounts, (accounts.c.id == mailboxes.c.account_id) &
@@ -361,7 +368,7 @@ def poll_merchant_mailbox(app):
         ).where(*_key(row["merchant_id"], row["account_id"])).with_for_update(of=mailboxes)).first()
         if current is None or tuple(current) != (row["email"], row["refresh_cipher"], row["vpa"]):
             return
-        if parsed:
+        for parsed in alerts:
             if conn.dialect.name == "postgresql":
                 from sqlalchemy.dialects.postgresql import insert
             elif conn.dialect.name == "sqlite":
@@ -373,7 +380,11 @@ def poll_merchant_mailbox(app):
                 config_version=_digest(row["refresh_cipher"]), amount_minor=parsed["amount_minor"],
                 message_digest=parsed["message_digest"], sent_at=parsed["sent_at"], observed_at=now,
             ).on_conflict_do_nothing())
-            verified = _verified_daace(conn, row, parsed, received_at)
+            if parsed.get("order_reference"):
+                settle_bank_reference_checkout(conn, merchant_id=row["merchant_id"],
+                    account_id=row["account_id"], upi_id=row["vpa"], alert=parsed, now=received_at)
+            else:
+                verified = _verified_daace(conn, row, parsed, received_at) or verified
         conn.execute(mailboxes.update().where(*_key(row["merchant_id"], row["account_id"])).values(
             last_poll_status=status,
         ))

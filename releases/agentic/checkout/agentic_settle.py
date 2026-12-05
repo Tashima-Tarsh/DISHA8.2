@@ -14,6 +14,7 @@ from checkout.agentic_storage import (
     audit,
     evidence_consumption,
     orders,
+    reference_checkout_orders,
     settlement_states,
 )
 
@@ -85,6 +86,15 @@ def _save_state(conn, order_id, state, observed_minor, now):
     ))
 
 
+def reference_checkout_overlaps(conn, *, account_id, amount_minor, start, end):
+    return conn.scalar(select(orders.c.id).join(
+        reference_checkout_orders, reference_checkout_orders.c.order_id == orders.c.id,
+    ).where(
+        orders.c.account_id == account_id, orders.c.amount_minor == amount_minor,
+        orders.c.created <= end, orders.c.expires > start,
+    ).limit(1)) is not None
+
+
 def attempt_settle(conn, order, observation, *, baseline=frozenset(), now):
     """Consume one server-observed live result, or leave the order unverified.
 
@@ -106,6 +116,11 @@ def attempt_settle(conn, order, observation, *, baseline=frozenset(), now):
         amount = observation.get("amount_minor") if isinstance(observation, Mapping) else None
         _save_state(conn, current["id"], state, amount if type(amount) is int else None, now)
         return state
+
+    if reference_checkout_overlaps(conn, account_id=current["account_id"],
+                                   amount_minor=current["payable_minor"],
+                                   start=current["created"], end=now):
+        return "REPLAY_OR_ORDER_CONFLICT"
 
     reserved = reserve_reference(
         conn,
@@ -129,6 +144,36 @@ def attempt_settle(conn, order, observation, *, baseline=frozenset(), now):
         merchant_id=current["merchant_id"], event="PAYMENT_SETTLED", created=now,
     ))
     return "SETTLED"
+
+
+def settle_bank_reference_checkout(conn, *, merchant_id, account_id, upi_id, alert, now):
+    """Apply a bank alert already authenticated by the merchant mailbox observer."""
+    reference = alert.get("order_reference")
+    if not reference or not REFERENCE.fullmatch(alert["reference"]):
+        return False
+    order = conn.execute(select(orders).join(
+        reference_checkout_orders, reference_checkout_orders.c.order_id == orders.c.id,
+    ).where(
+        reference_checkout_orders.c.payment_reference == reference,
+        orders.c.merchant_id == merchant_id, orders.c.account_id == account_id, orders.c.upi_id == upi_id,
+        orders.c.status.in_(OPEN), orders.c.amount_minor == alert["amount_minor"],
+        orders.c.created <= alert["sent_at"], orders.c.expires > now,
+    ).with_for_update(of=orders)).mappings().first()
+    if order is None or alert["sent_at"] > now:
+        return False
+    reserved = reserve_reference(conn, order_id=order["id"], merchant_id=merchant_id,
+                                account_id=account_id, reference=alert["reference"], now=now)
+    if reserved not in RESERVED:
+        return False
+    conn.execute(orders.update().where(orders.c.id == order["id"]).values(status="PAID"))
+    conn.execute(reference_checkout_orders.update().where(
+        reference_checkout_orders.c.order_id == order["id"],
+    ).values(bank_rrn=alert["reference"]))
+    _save_state(conn, order["id"], "SETTLED", None, now)
+    conn.execute(audit.insert().values(
+        merchant_id=merchant_id, order_id=order["id"], event="PAYMENT_SETTLED", created=now,
+    ))
+    return True
 
 
 def money(amount_minor):

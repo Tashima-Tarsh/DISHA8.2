@@ -397,7 +397,7 @@ export const MerchantPortal: React.FC = () => {
           amount_minor: minor,
           account_id: selectedAccountId,
           mode,
-          shared_amount: false,
+          reference_checkout: true,
         }),
       })
       const url = row.checkout_path.startsWith('http')

@@ -24,11 +24,11 @@ from sqlalchemy.exc import IntegrityError
 
 from checkout.agentic_login import require_session
 from checkout.agentic_onboarding import enforce_entitlement
-from checkout.agentic_settle import get_settlement, public_settlement, _save_state
+from checkout.agentic_settle import get_settlement, public_settlement, _save_state, reference_checkout_overlaps
 from checkout.agentic_storage import (
     accounts, agent_sessions, audit, callback_outbox, jobs, merchants, orders,
     amount_reservations, evidence_consumption, receipt_observations, settlement_states,
-    shared_test_orders, devices, pairing_codes, device_credentials, device_observations,
+    reference_checkout_orders, merchant_mailboxes, shared_test_orders, devices, pairing_codes, device_credentials, device_observations,
     device_heartbeats, credit_events, daily_issuance, subscriptions, upi_health,
     upi_ledger, upi_rotation_log, workers, device_upi_apps, automation_config,
     auto_checkout, daace_resource_ownership, daace_instances, daace_bank_evidence,
@@ -241,6 +241,7 @@ class OrderInput(BaseModel):
     amount_minor: int = Field(strict=True, ge=100, le=10000000)
     max_discount_minor: int = Field(default=0, strict=True, ge=0, le=99)
     shared_amount: bool = False
+    reference_checkout: bool = False
     mode: Literal["P2P", "P2M"] = "P2P"
     upi_id: str | None = None  # optional: explicit UPI ID; auto-routed for P2P if omitted
 
@@ -452,6 +453,7 @@ def unused_payable(conn, account, lower, upper, *, ascending=False):
     used.update(conn.scalars(select(orders.c.amount_minor).where(
         orders.c.account_id == account,
         orders.c.amount_minor.between(lower, upper),
+        ~select(reference_checkout_orders.c.order_id).where(reference_checkout_orders.c.order_id == orders.c.id).exists(),
         ~select(amount_reservations.c.order_id).where(
             amount_reservations.c.order_id == orders.c.id).exists())))
     candidates = range(lower, upper + 1) if ascending else range(upper, lower - 1, -1)
@@ -460,6 +462,8 @@ def unused_payable(conn, account, lower, upper, *, ascending=False):
 
 @router.post("/orders", status_code=201)
 def create_order(request: Request, identity: Merchant, item: OrderInput):
+    if item.reference_checkout and (item.shared_amount or item.max_discount_minor):
+        raise HTTPException(422, "Reference checkout requires the exact amount")
     if item.shared_amount and (item.amount_minor % 100 or item.max_discount_minor):
         raise HTTPException(422, 'Shared amount requires whole rupees and no discount')
     order_id = secrets.token_hex(24)
@@ -475,9 +479,13 @@ def create_order(request: Request, identity: Merchant, item: OrderInput):
             raise HTTPException(404, "Account not found")
         account = account_row.id
         lower = max(100, item.amount_minor - item.max_discount_minor)
-        payable = item.amount_minor if item.shared_amount else unused_payable(conn, account, lower, item.amount_minor)
+        reference_checkout = item.reference_checkout
+        payable = item.amount_minor if item.shared_amount or reference_checkout else unused_payable(
+            conn, account, lower, item.amount_minor,
+        )
         if payable is None:
-            raise HTTPException(409, "Payment amount pool exhausted; no safe unused amount")
+            reference_checkout = True
+            payable = item.amount_minor
         if os.environ.get("DISHA_ENV") == "prod":
             enforce_entitlement(conn, identity, created)
             reserve_daily_issuance(conn, request, account_row.mobile_cipher, payable, created, mode=item.mode)
@@ -498,11 +506,22 @@ def create_order(request: Request, identity: Merchant, item: OrderInput):
         if item.shared_amount:
             # Repeated amounts lack independent order-to-payment binding. Keep observational only.
             conn.execute(shared_test_orders.insert().values(order_id=order_id))
+        elif reference_checkout:
+            from checkout.email_test_pilot import payment_reference
+            reference = payment_reference(order_id)
+            conn.execute(reference_checkout_orders.insert().values(order_id=order_id, payment_reference=reference))
+            conn.execute(merchant_mailboxes.update().where(
+                merchant_mailboxes.c.account_id == account, merchant_mailboxes.c.merchant_id == identity,
+                merchant_mailboxes.c.refresh_cipher.is_not(None),
+            ).values(next_poll_at=0))
         else:
             conn.execute(amount_reservations.insert().values(order_id=order_id, account_id=account, payable_minor=payable))
         event(conn, identity, "ORDER_CREATED")
     result = {"id": order_id, "checkout_path": f"/checkout/{order_id}", "payable_minor": payable, "discount_minor": item.amount_minor-payable,
               "upi_id": selected_upi_id, "mode": item.mode}
+    if reference_checkout:
+        result.update(checkout_path=f"https://disha8-2.thenitishkr.in/checkout/order/{order_id}", payment_reference=reference,
+                      expires=created + CHECKOUT_TTL_SECONDS)
     if item.shared_amount:
         result.update(session_reference=order_id, expires=created+CHECKOUT_TTL_SECONDS)
     return result
@@ -582,6 +601,27 @@ def require_open_checkout(order):
         raise HTTPException(410, "Checkout expired")
     if order["status"] not in {"AWAITING_PAYMENT", "PENDING"}:
         raise HTTPException(410, "Checkout closed")
+
+
+@router.get("/checkout/order/{order_id}")
+def reference_checkout_info(request: Request, order_id: str):
+    if not ORDER_ID.fullmatch(order_id):
+        raise HTTPException(404, "Order not found")
+    with request.app.state.engine.connect() as conn:
+        row = conn.execute(select(
+            orders.c.amount_minor, orders.c.expires, orders.c.status, orders.c.upi_id,
+            reference_checkout_orders.c.payment_reference, reference_checkout_orders.c.bank_rrn,
+        ).join(reference_checkout_orders, reference_checkout_orders.c.order_id == orders.c.id
+        ).where(orders.c.id == order_id)).mappings().first()
+    if not row:
+        raise HTTPException(404, "Order not found")
+    paid = row["status"] == "PAID" and bool(row["bank_rrn"])
+    return {
+        "amount_minor": row["amount_minor"], "upi_id": row["upi_id"],
+        "expires": row["expires"], "payment_reference": row["payment_reference"],
+        "status": "PAID" if paid else "EXPIRED" if row["expires"] <= now() else "PENDING",
+        "rrn": row["bank_rrn"] if paid else None,
+    }
 
 
 @router.get("/checkout/{order_id}")
@@ -710,6 +750,15 @@ def _daace_verification_for_order(conn, order) -> dict:
     and amount. Multiple candidate DAACEs for the same account+amount are
     treated as ambiguous and do not confer verification (C14).
     """
+    reference_order = conn.execute(select(reference_checkout_orders.c.bank_rrn).where(
+        reference_checkout_orders.c.order_id == order["id"],
+    )).first()
+    if reference_order is not None:
+        verified = bool(order["status"] == "PAID" and reference_order.bank_rrn)
+        return {"financially_verified": verified, "payment_status": "PAID" if verified else "PENDING"}
+    if reference_checkout_overlaps(conn, account_id=order["account_id"], amount_minor=order["amount_minor"],
+                                   start=order["created"], end=order["expires"]):
+        return {"financially_verified": False, "payment_status": "PENDING"}
     candidates = conn.execute(
         select(daace_instances.c.id).where(
             daace_instances.c.account_id == order["account_id"],
@@ -1246,6 +1295,9 @@ def credit_event(request: Request, item: CreditEventInput, authorization: Token 
                 orders.c.account_id == item.receiving_account_id,
                 orders.c.merchant_id == merchant_id,
                 orders.c.amount_minor == item.amount_paise,
+                ~select(reference_checkout_orders.c.order_id).where(
+                    reference_checkout_orders.c.order_id == orders.c.id,
+                ).exists(),
                 orders.c.status.in_(("AWAITING_PAYMENT", "PENDING")),
                 orders.c.expires > ts,
             )
@@ -1262,7 +1314,10 @@ def credit_event(request: Request, item: CreditEventInput, authorization: Token 
                 reason="No eligible checkout found for this credit.",
                 matched_order_id=None)
 
-        if len(eligible) > 1:
+        if len(eligible) > 1 or reference_checkout_overlaps(
+            conn, account_id=item.receiving_account_id, amount_minor=item.amount_paise,
+            start=eligible[0]["created"], end=ts,
+        ):
             _credit_insert(conn, item.event_id, device_id, merchant_id, item,
                            OBS_STATE_AMBIGUOUS, None, ts, "AMBIGUOUS",
                            "Multiple eligible checkouts; no arbitrary selection.")
