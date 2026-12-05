@@ -1,0 +1,1199 @@
+openapi: 3.0.3
+info:
+  title: DISHA 8.2 Merchant API
+  description: |
+    DISHA 8.2 (Agentic Pay) merchant API for UPI payment collection.
+    Enables merchants to manage receiving accounts, authorize email
+    observation, create checkouts, and verify payment status
+    programmatically without surrendering custody of funds.
+  version: 1.0.0
+  contact:
+    name: DishaNitish Technologies Pvt Ltd
+    email: nitish@thenitishkr.in
+  license:
+    name: Proprietary
+servers:
+  - url: https://api.disha8-2.thenitishkr.in
+    description: Production API
+tags:
+  - name: authentication
+    description: Merchant onboarding and authentication
+  - name: accounts
+    description: Receiving account management
+  - name: email
+    description: Email authorization and observer readiness
+  - name: checkout
+    description: Checkout creation and order management
+  - name: daace
+    description: DAACE collection engine
+  - name: utility
+    description: Utility and health endpoints
+paths:
+  /api:
+    get:
+      summary: API root
+      tags: [utility]
+      responses:
+        '200':
+          description: API service info
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  service:
+                    type: string
+                  verification:
+                    type: string
+  /api/canonical-urls:
+    get:
+      summary: Canonical URL registry
+      tags: [utility]
+      responses:
+        '200':
+          description: Canonical URL mappings
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  environment:
+                    type: string
+                  base_domain:
+                    type: string
+                  services:
+                    type: object
+                  contact_email:
+                    type: string
+                  contact_whatsapp:
+                    type: string
+                  generated_at:
+                    type: integer
+  /api/callback/health:
+    get:
+      summary: Callback worker health
+      tags: [utility]
+      responses:
+        '200':
+          description: Callback health status
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  pending:
+                    type: integer
+                  delivered:
+                    type: integer
+                  dead_lettered:
+                    type: integer
+  /api/merchant/signup:
+    post:
+      summary: Merchant signup
+      tags: [authentication]
+      security:
+        - ClerkAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MerchantSignupIn'
+      responses:
+        '201':
+          description: Merchant created with API key
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MerchantSignupOut'
+        '400':
+          description: Clerk token missing user_id
+        '401':
+          description: Invalid Clerk session
+        '503':
+          description: Merchant sign-in unavailable
+  /api/merchant/clerk-callback:
+    post:
+      summary: Clerk OAuth callback
+      tags: [authentication]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ClerkTokenIn'
+      responses:
+        '200':
+          description: Merchant session
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  session_token:
+                    type: string
+                  merchant_id:
+                    type: string
+                  business_name:
+                    type: string
+                  tier:
+                    type: string
+                  subscription_status:
+                    type: string
+                  daily_limit_paise:
+                    type: integer
+                  can_collect:
+                    type: boolean
+                  api_key_prefix:
+                    type: string
+        '400':
+          description: Clerk token missing user_id
+        '401':
+          description: Invalid Clerk session
+        '404':
+          description: Merchant profile not found
+  /api/merchant/profile:
+    get:
+      summary: Merchant profile
+      tags: [authentication]
+      security:
+        - ApiKeyAuth: []
+      responses:
+        '200':
+          description: Merchant profile
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  merchant_id:
+                    type: string
+                  clerk_user_id:
+                    type: string
+                  email:
+                    type: string
+                  business_name:
+                    type: string
+                  gst_number:
+                    type: string
+                  tier:
+                    type: string
+                  subscription_status:
+                    type: string
+                  trial_ends_at:
+                    type: integer
+                  api_key_prefix:
+                    type: string
+                  daily_limit_paise:
+                    type: integer
+        '401':
+          description: Bearer token required
+        '404':
+          description: Merchant profile not found
+  /api/accounts:
+    post:
+      summary: Register receiving accounts
+      tags: [accounts]
+      security:
+        - ApiKeyAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: array
+              items:
+                $ref: '#/components/schemas/AccountInput'
+              minItems: 1
+              maxItems: 1000
+      responses:
+        '201':
+          description: Accounts registered
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - type: object
+                    properties:
+                      registered:
+                        type: integer
+                      id:
+                        type: string
+                      vpa:
+                        type: string
+                      associated_email:
+                        type: string
+        '409':
+          description: Account limit exceeded or duplicate UPI
+        '422':
+          description: Invalid account input
+  get:
+    summary: List receiving accounts
+    tags: [accounts]
+    security:
+      - ApiKeyAuth: []
+    responses:
+      '200':
+        description: List of accounts
+        content:
+          application/json:
+            schema:
+              type: array
+              items:
+                $ref: '#/components/schemas/AccountOut'
+  /api/accounts/with-email:
+    post:
+      summary: Register account with email
+      tags: [accounts]
+      security:
+        - ApiKeyAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AccountWithEmailInput'
+      responses:
+        '201':
+          description: Account registered with email
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id:
+                    type: string
+                  vpa:
+                    type: string
+                  associated_email:
+                    type: string
+  /api/accounts/import:
+    post:
+      summary: Import accounts via CSV
+      tags: [accounts]
+      security:
+        - ApiKeyAuth: []
+      requestBody:
+        required: true
+        content:
+          text/csv:
+            schema:
+              type: string
+      responses:
+        '201':
+          description: Accounts imported
+        '413':
+          description: CSV too large (max 512 KB)
+        '422':
+          description: Invalid account CSV
+  /api/upi-accounts/{account_id}/email:
+    put:
+      summary: Associate email with account
+      tags: [email]
+      security:
+        - ApiKeyAuth: []
+      parameters:
+        - in: path
+          name: account_id
+          required: true
+          schema:
+            type: string
+            pattern: '^[0-9a-f]{32}$'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EmailAssociation'
+      responses:
+        '200':
+          description: Email associated
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  associated_email:
+                    type: string
+        '404':
+          description: Account not found
+        '409':
+          description: Email already associated
+    delete:
+      summary: Disconnect email
+      tags: [email]
+      security:
+        - ApiKeyAuth: []
+      parameters:
+        - in: path
+          name: account_id
+          required: true
+          schema:
+            type: string
+            pattern: '^[0-9a-f]{32}$'
+      responses:
+        '204':
+          description: Email disconnected
+  /api/upi-accounts/{account_id}/email/google:
+    post:
+      summary: Initiate Gmail authorization
+      tags: [email]
+      security:
+        - ApiKeyAuth: []
+      parameters:
+        - in: path
+          name: account_id
+          required: true
+          schema:
+            type: string
+            pattern: '^[0-9a-f]{32}$'
+      responses:
+        '200':
+          description: Authorization URL
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  authorization_url:
+                    type: string
+        '400':
+          description: Gmail authorization failed
+        '409':
+          description: Associate email first or wait for active test
+        '503':
+          description: Gmail authorization not configured
+  /api/upi-accounts/{account_id}/email/check:
+    post:
+      summary: Check mailbox connectivity
+      tags: [email]
+      security:
+        - ApiKeyAuth: []
+      parameters:
+        - in: path
+          name: account_id
+          required: true
+          schema:
+            type: string
+            pattern: '^[0-9a-f]{32}$'
+      responses:
+        '200':
+          description: Mailbox connectivity status
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  connected:
+                    type: boolean
+                  last_checked_at:
+                    type: integer
+                  bank_alert:
+                    type: string
+        '409':
+          description: Authorize Gmail first
+        '502':
+          description: Mailbox check failed
+  /api/merchant/email-observer/google/callback:
+    get:
+      summary: Google OAuth callback
+      tags: [email]
+      parameters:
+        - in: query
+          name: state
+          required: true
+          schema:
+            type: string
+        - in: query
+          name: code
+          required: true
+          schema:
+            type: string
+      responses:
+        '303':
+          description: Redirect to merchant portal
+  /api/orders:
+    post:
+      summary: Create checkout order
+      tags: [checkout]
+      security:
+        - ApiKeyAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OrderInput'
+      responses:
+        '201':
+          description: Order created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id:
+                    type: string
+                  checkout_path:
+                    type: string
+                  payable_minor:
+                    type: integer
+                  discount_minor:
+                    type: integer
+                  upi_id:
+                    type: string
+                  mode:
+                    type: string
+                  payment_reference:
+                    type: string
+                  expires:
+                    type: integer
+                  session_reference:
+                    type: string
+        '404':
+          description: Account not found
+        '409':
+          description: Daily limit exceeded
+        '422':
+          description: Invalid input or UPI mismatch
+  get:
+    summary: List orders
+    tags: [checkout]
+    security:
+      - ApiKeyAuth: []
+    responses:
+      '200':
+        description: List of orders
+        content:
+          application/json:
+            schema:
+              type: array
+              items:
+                $ref: '#/components/schemas/OrderOut'
+  /api/checkout/{order_id}:
+    get:
+      summary: Checkout information
+      tags: [checkout]
+      parameters:
+        - in: path
+          name: order_id
+          required: true
+          schema:
+            type: string
+            pattern: '^[0-9a-f]{48}$'
+      responses:
+        '200':
+          description: Checkout info
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CheckoutOut'
+        '404':
+          description: Order not found
+        '410':
+          description: Checkout expired or closed
+  /api/checkout/order/{order_id}:
+    get:
+      summary: Reference checkout info
+      tags: [checkout]
+      parameters:
+        - in: path
+          name: order_id
+          required: true
+          schema:
+            type: string
+            pattern: '^[0-9a-f]{48}$'
+      responses:
+        '200':
+          description: Reference checkout info
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  amount_minor:
+                    type: integer
+                  upi_id:
+                    type: string
+                  expires:
+                    type: integer
+                  payment_reference:
+                    type: string
+                  status:
+                    type: string
+                  rrn:
+                    type: string
+        '404':
+          description: Order not found
+  /api/checkout/{order_id}/verify:
+    post:
+      summary: Verify checkout payment
+      tags: [checkout]
+      security:
+        - ApiKeyAuth: []
+      parameters:
+        - in: path
+          name: order_id
+          required: true
+          schema:
+            type: string
+            pattern: '^[0-9a-f]{48}$'
+      responses:
+        '202':
+          description: Verification result
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                  financially_verified:
+                    type: boolean
+                  payment_status:
+                    type: string
+  /api/checkout/{order_id}/email-observation:
+    get:
+      summary: Email observation status
+      tags: [checkout]
+      parameters:
+        - in: path
+          name: order_id
+          required: true
+          schema:
+            type: string
+            pattern: '^[0-9a-f]{48}$'
+      responses:
+        '200':
+          description: Email observation status
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  order_id:
+                    type: string
+                  payment_reference:
+                    type: string
+                  event:
+                    type: string
+                  observed:
+                    type: boolean
+                  financially_verified:
+                    type: boolean
+                  expired:
+                    type: boolean
+                  rrn:
+                    type: string
+                  reference:
+                    type: string
+                  amount_minor:
+                    type: integer
+                  observed_at:
+                    type: integer
+        '404':
+          description: Order not found
+  /api/checkout/{order_id}/webauthn-challenge:
+    post:
+      summary: WebAuthn challenge
+      tags: [checkout]
+      parameters:
+        - in: path
+          name: order_id
+          required: true
+          schema:
+            type: string
+            pattern: '^[0-9a-f]{48}$'
+      responses:
+        '200':
+          description: WebAuthn challenge
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  order_id:
+                    type: string
+                  challenge:
+                    type: string
+                  rp_id:
+                    type: string
+                  timeout_ms:
+                    type: integer
+  /api/checkout/{order_id}/device-integrity:
+    post:
+      summary: Device integrity check
+      tags: [checkout]
+      parameters:
+        - in: path
+          name: order_id
+          required: true
+          schema:
+            type: string
+            pattern: '^[0-9a-f]{48}$'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DeviceIntegrityIn'
+      responses:
+        '200':
+          description: Device verified
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  verified:
+                    type: boolean
+                  order_id:
+                    type: string
+        '403':
+          description: Device integrity check failed
+        '410':
+          description: Checkout expired or closed
+  /api/checkout/{order_id}/device-evidence:
+    post:
+      summary: Submit device evidence
+      tags: [checkout]
+      parameters:
+        - in: path
+          name: order_id
+          required: true
+          schema:
+            type: string
+            pattern: '^[0-9a-f]{48}$'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DeviceEvidence'
+      responses:
+        '202':
+          description: Evidence received
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                  financially_verified:
+                    type: boolean
+                  observation_state:
+                    type: string
+  /api/checkout/{order_id}/txn-event:
+    post:
+      summary: Record transaction event
+      tags: [checkout]
+      parameters:
+        - in: path
+          name: order_id
+          required: true
+          schema:
+            type: string
+            pattern: '^[0-9a-f]{48}$'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TxnEvent'
+      responses:
+        '202':
+          description: Event recorded
+  /api/daace/collection:
+    post:
+      summary: Create DAACE collection
+      tags: [daace]
+      security:
+        - ApiKeyAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DaaceCollectionInput'
+      responses:
+        '201':
+          description: DAACE created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DaaceCollectionOut'
+        '404':
+          description: Account not found
+        '409':
+          description: Capacity exceeded or resource busy
+        '422':
+          description: Invalid amount
+  /api/daace/{daace_id}:
+    get:
+      summary: Get DAACE state
+      tags: [daace]
+      parameters:
+        - in: path
+          name: daace_id
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: DAACE state
+        '404':
+          description: DAACE not found
+  /api/daace/{daace_id}/signal:
+    post:
+      summary: Record DAACE signal
+      tags: [daace]
+      security:
+        - ApiKeyAuth: []
+      parameters:
+        - in: path
+          name: daace_id
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DaaceSignalInput'
+      responses:
+        '202':
+          description: Signal recorded
+        '404':
+          description: DAACE not found
+        '409':
+          description: Invalid transition
+        '422':
+          description: DAACE error
+  /api/daace/{daace_id}/observe:
+    post:
+      summary: Start observation
+      tags: [daace]
+      security:
+        - ApiKeyAuth: []
+      parameters:
+        - in: path
+          name: daace_id
+          required: true
+          schema:
+            type: string
+      responses:
+        '202':
+          description: Observation started
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  daace_id:
+                    type: string
+                  state:
+                    type: string
+                  observation_window_ends_at:
+                    type: integer
+        '404':
+          description: DAACE not found
+        '409':
+          description: Invalid transition
+  /api/daace/{daace_id}/close:
+    post:
+      summary: Close DAACE
+      tags: [daace]
+      security:
+        - ApiKeyAuth: []
+      parameters:
+        - in: path
+          name: daace_id
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DaaceCloseInput'
+      responses:
+        '200':
+          description: DAACE closed
+        '404':
+          description: DAACE not found
+        '422':
+          description: DAACE error
+  /api/daace/capacity/{account_id}:
+    get:
+      summary: Get account capacity
+      tags: [daace]
+      security:
+        - ApiKeyAuth: []
+      parameters:
+        - in: path
+          name: account_id
+          required: true
+          schema:
+            type: string
+            pattern: '^[0-9a-f]{32}$'
+      responses:
+        '200':
+          description: Account capacity
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  account_id:
+                    type: string
+                  rolling_window_seconds:
+                    type: integer
+                  collected_paise:
+                    type: integer
+                  reserved_paise:
+                    type: integer
+                  available_capacity_paise:
+                    type: integer
+                  max_collection_paise:
+                    type: integer
+                  accepted_count:
+                    type: integer
+                  outstanding_reservations:
+                    type: integer
+                  max_successful_payments:
+                    type: integer
+                  can_accept:
+                    type: boolean
+                  exclusive_owner:
+                    type: string
+                  checked_at:
+                    type: integer
+        '403':
+          description: Account not owned by merchant
+components:
+  securitySchemes:
+    ApiKeyAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: "API key (dm_live_...)"
+      description: DISHA merchant API key issued during signup
+    ClerkAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: "Clerk session JWT"
+      description: Clerk session token for merchant onboarding
+  schemas:
+    MerchantSignupIn:
+      type: object
+      required:
+        - email
+        - business_name
+      properties:
+        email:
+          type: string
+          pattern: '^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$'
+        business_name:
+          type: string
+          minLength: 2
+          maxLength: 150
+        gst_number:
+          type: string
+          minLength: 2
+          maxLength: 15
+        tier:
+          type: string
+          default: starter
+        monthly_volume_estimate_paise:
+          type: integer
+    MerchantSignupOut:
+      type: object
+      properties:
+        merchant_id:
+          type: string
+        device_id:
+          type: string
+        api_key:
+          type: string
+        api_key_prefix:
+          type: string
+        tier:
+          type: string
+        subscription_status:
+          type: string
+        trial_ends_at:
+          type: integer
+        daily_limit_paise:
+          type: integer
+        next_steps:
+          type: array
+          items:
+            type: string
+    ClerkTokenIn:
+      type: object
+      required:
+        - token
+      properties:
+        token:
+          type: string
+    AccountInput:
+      type: object
+      required:
+        - upi_id
+        - account_holder
+        - bank_name
+        - receiving_account_number
+        - registered_mobile
+        - account_type
+      properties:
+        upi_id:
+          type: string
+          pattern: '^[a-zA-Z0-9_.-]{2,256}@[a-zA-Z0-9_.-]{2,64}$'
+        account_holder:
+          type: string
+          minLength: 2
+          maxLength: 100
+        bank_name:
+          type: string
+          minLength: 1
+          maxLength: 100
+        receiving_account_number:
+          type: string
+          pattern: '^[0-9]{6,34}$'
+        registered_mobile:
+          type: string
+          pattern: '^[0-9]{10}$'
+        account_type:
+          type: string
+          enum: [PERSONAL, MERCHANT]
+        mcc:
+          type: string
+          pattern: '^[0-9]{4}$'
+    AccountWithEmailInput:
+      type: object
+      required:
+        - upi_id
+        - account_holder
+        - bank_name
+        - receiving_account_number
+        - registered_mobile
+        - account_type
+        - associated_email
+      allOf:
+        - $ref: '#/components/schemas/AccountInput'
+        - type: object
+          properties:
+            associated_email:
+              type: string
+              format: email
+    AccountOut:
+      type: object
+      properties:
+        id:
+          type: string
+        vpa:
+          type: string
+        holder:
+          type: string
+        bank:
+          type: string
+        last4:
+          type: string
+        account_type:
+          type: string
+    EmailAssociation:
+      type: object
+      required:
+        - email
+      properties:
+        email:
+          type: string
+          format: email
+    OrderInput:
+      type: object
+      required:
+        - account_id
+        - amount_minor
+      properties:
+        account_id:
+          type: string
+          pattern: '^[0-9a-f]{32}$'
+        amount_minor:
+          type: integer
+          minimum: 100
+          maximum: 10000000
+        max_discount_minor:
+          type: integer
+          minimum: 0
+          maximum: 99
+          default: 0
+        shared_amount:
+          type: boolean
+          default: false
+        reference_checkout:
+          type: boolean
+          default: false
+        mode:
+          type: string
+          enum: [P2P, P2M]
+          default: P2P
+        upi_id:
+          type: string
+    OrderOut:
+      type: object
+      properties:
+        id:
+          type: string
+        amount_minor:
+          type: integer
+        created:
+          type: integer
+        expires:
+          type: integer
+        status:
+          type: string
+        mode:
+          type: string
+        settlement:
+          type: object
+    CheckoutOut:
+      type: object
+      properties:
+        id:
+          type: string
+        amount_minor:
+          type: integer
+        original_minor:
+          type: integer
+        discount_minor:
+          type: integer
+        expires:
+          type: integer
+        upi_id:
+          type: string
+        status:
+          type: string
+        account_type:
+          type: string
+        mcc:
+          type: string
+        financially_verified:
+          type: boolean
+        payment_status:
+          type: string
+        settlement:
+          type: object
+        utr:
+          type: string
+        live_verification:
+          type: object
+    DeviceIntegrityIn:
+      type: object
+      properties:
+        rooted:
+          type: boolean
+          default: false
+        compromised:
+          type: boolean
+          default: false
+        webauthn_verified:
+          type: boolean
+          default: false
+        platform:
+          type: string
+          maxLength: 64
+    DeviceEvidence:
+      type: object
+      required:
+        - utr
+        - amount_paise
+        - payee_vpa
+        - claimed_paid_at
+        - source
+      properties:
+        utr:
+          type: string
+          pattern: '^[0-9]{12}$'
+        amount_paise:
+          type: integer
+          minimum: 100
+          maximum: 100000000
+        payee_vpa:
+          type: string
+          pattern: '^[A-Za-z0-9_.-]{2,256}@[A-Za-z0-9_.-]{2,64}$'
+        claimed_paid_at:
+          type: integer
+          minimum: 0
+        source:
+          type: string
+          enum: [camera_ocr, barcode, sound, color_pattern, upi_intent_return]
+    TxnEvent:
+      type: object
+      required:
+        - event
+      properties:
+        event:
+          type: string
+          enum: [copy_ok, copy_failed, browser_departed, browser_returned, verification_requested, evidence_submitted, evidence_rejected, verdict]
+        detail:
+          type: string
+    DaaceCollectionInput:
+      type: object
+      required:
+        - account_id
+        - amount_minor
+      properties:
+        account_id:
+          type: string
+          pattern: '^[0-9a-f]{32}$'
+        amount_minor:
+          type: integer
+          minimum: 100
+          maximum: 100000000
+        currency:
+          type: string
+          pattern: '^[A-Z]{3}$'
+          default: INR
+    DaaceCollectionOut:
+      type: object
+      properties:
+        id:
+          type: string
+        public_identity:
+          type: string
+        merchant_id:
+          type: string
+        account_id:
+          type: string
+        amount_paise:
+          type: integer
+        currency:
+          type: string
+        state:
+          type: string
+        receiving_vpa:
+          type: string
+        fencing_token:
+          type: integer
+        created_at:
+          type: integer
+    DaaceSignalInput:
+      type: object
+      required:
+        - event
+      properties:
+        event:
+          type: string
+          enum: [checkout_opened, daace_created, upi_dispatched, copy_attempted, copy_successful, copy_failed, browser_hidden, browser_visible, observation_started, observation_completed]
+        client_ts:
+          type: integer
+          minimum: 0
+    DaaceCloseInput:
+      type: object
+      properties:
+        terminal_state:
+          type: string
+          enum: [CLOSED, TIMEOUT, RECONCILIATION_REQUIRED]
+          default: CLOSED

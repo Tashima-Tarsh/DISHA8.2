@@ -1,0 +1,465 @@
+{
+  "info": {
+    "name": "DISHA 8.2 Merchant API",
+    "_postman_id": "disha8-2-merchant-api-collection",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
+    "description": "DISHA 8.2 (Agentic Pay) merchant API collection. Uses {{base_url}} and {{api_key}} variables. Replace placeholder values before use."
+  },
+  "variable": [
+    {
+      "key": "base_url",
+      "value": "https://api.disha8-2.thenitishkr.in",
+      "description": "Production API base URL"
+    },
+    {
+      "key": "api_key",
+      "value": "REPLACE_WITH_YOUR_API_KEY",
+      "description": "DISHA merchant API key obtained from signup"
+    },
+    {
+      "key": "merchant_id",
+      "value": "REPLACE_WITH_MERCHANT_ID",
+      "description": "Merchant ID"
+    },
+    {
+      "key": "account_id",
+      "value": "REPLACE_WITH_ACCOUNT_ID",
+      "description": "Receiving account ID"
+    },
+    {
+      "key": "order_id",
+      "value": "REPLACE_WITH_ORDER_ID",
+      "description": "Order ID"
+    },
+    {
+      "key": "daace_id",
+      "value": "REPLACE_WITH_DAACE_ID",
+      "description": "DAACE collection ID"
+    }
+  ],
+  "auth": {
+    "type": "bearer",
+    "bearer": [
+      {
+        "key": "token",
+        "value": "{{api_key}}",
+        "type": "string"
+      }
+    ]
+  },
+  "item": [
+    {
+      "name": "API Root",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{base_url}}/api",
+          "host": ["{{base_url}}"],
+          "path": ["api"]
+        },
+        "description": "Check API service status"
+      }
+    },
+    {
+      "name": "Canonical URLs",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{base_url}}/api/canonical-urls",
+          "host": ["{{base_url}}"],
+          "path": ["api", "canonical-urls"]
+        },
+        "description": "Get all canonical URL mappings"
+      }
+    },
+    {
+      "name": "Callback Health",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{base_url}}/api/callback/health",
+          "host": ["{{base_url}}"],
+          "path": ["api", "callback", "health"]
+        },
+        "description": "Check callback worker health"
+      }
+    },
+    {
+      "name": "Merchant Signup",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Authorization",
+            "value": "Bearer {{clerk_token}}",
+            "type": "text"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"email\": \"merchant@example.com\",\n  \"business_name\": \"My Business\",\n  \"tier\": \"starter\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": {
+          "raw": "{{base_url}}/api/merchant/signup",
+          "host": ["{{base_url}}"],
+          "path": ["api", "merchant", "signup"]
+        },
+        "description": "Register new merchant (requires Clerk session token)"
+      },
+      "auth": {
+        "type": "bearer",
+        "bearer": [
+          {
+            "key": "token",
+            "value": "{{clerk_token}}",
+            "type": "string"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Merchant Profile",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{base_url}}/api/merchant/profile",
+          "host": ["{{base_url}}"],
+          "path": ["api", "merchant", "profile"]
+        },
+        "description": "Get merchant profile using API key"
+      }
+    },
+    {
+      "name": "Register Receiving Account",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "[\n  {\n    \"upi_id\": \"merchant@okbank\",\n    \"account_holder\": \"Merchant Name\",\n    \"bank_name\": \"HDFC Bank\",\n    \"receiving_account_number\": \"1234567890\",\n    \"registered_mobile\": \"9191421971\",\n    \"account_type\": \"MERCHANT\"\n  }\n]",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": {
+          "raw": "{{base_url}}/api/accounts",
+          "host": ["{{base_url}}"],
+          "path": ["api", "accounts"]
+        },
+        "description": "Register one or more UPI receiving accounts"
+      }
+    },
+    {
+      "name": "Register Account with Email",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"upi_id\": \"merchant@okbank\",\n  \"account_holder\": \"Merchant Name\",\n  \"bank_name\": \"HDFC Bank\",\n  \"receiving_account_number\": \"1234567890\",\n  \"registered_mobile\": \"9191421971\",\n  \"account_type\": \"MERCHANT\",\n  \"associated_email\": \"merchant@example.com\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": {
+          "raw": "{{base_url}}/api/accounts/with-email",
+          "host": ["{{base_url}}"],
+          "path": ["api", "accounts", "with-email"]
+        },
+        "description": "Register UPI account with associated email"
+      }
+    },
+    {
+      "name": "List Receiving Accounts",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{base_url}}/api/accounts",
+          "host": ["{{base_url}}"],
+          "path": ["api", "accounts"]
+        },
+        "description": "List all receiving accounts for merchant"
+      }
+    },
+    {
+      "name": "Associate Email",
+      "request": {
+        "method": "PUT",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"email\": \"merchant@example.com\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": {
+          "raw": "{{base_url}}/api/upi-accounts/{{account_id}}/email",
+          "host": ["{{base_url}}"],
+          "path": ["api", "upi-accounts", "{{account_id}}", "email"]
+        },
+        "description": "Associate bank notification email with account"
+      }
+    },
+    {
+      "name": "Initiate Gmail Authorization",
+      "request": {
+        "method": "POST",
+        "header": [],
+        "url": {
+          "raw": "{{base_url}}/api/upi-accounts/{{account_id}}/email/google",
+          "host": ["{{base_url}}"],
+          "path": ["api", "upi-accounts", "{{account_id}}", "email", "google"]
+        },
+        "description": "Get Google OAuth authorization URL"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "pm.test('Authorization URL is present', function () {",
+              "  var json = pm.response.json();",
+              "  pm.expect(json.authorization_url).to.be.a('string');",
+              "  pm.expect(json.authorization_url).to.include('accounts.google.com');",
+              "});"
+            ],
+            "type": "text/javascript"
+          }
+        }
+      }
+    },
+    {
+      "name": "Check Mailbox Connectivity",
+      "request": {
+        "method": "POST",
+        "header": [],
+        "url": {
+          "raw": "{{base_url}}/api/upi-accounts/{{account_id}}/email/check",
+          "host": ["{{base_url}}"],
+          "path": ["api", "upi-accounts", "{{account_id}}", "email", "check"]
+        },
+        "description": "Check Gmail mailbox connectivity"
+      }
+    },
+    {
+      "name": "Disconnect Email",
+      "request": {
+        "method": "DELETE",
+        "header": [],
+        "url": {
+          "raw": "{{base_url}}/api/upi-accounts/{{account_id}}/email",
+          "host": ["{{base_url}}"],
+          "path": ["api", "upi-accounts", "{{account_id}}", "email"]
+        },
+        "description": "Revoke email authorization"
+      }
+    },
+    {
+      "name": "Create Checkout Order",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"account_id\": \"{{account_id}}\",\n  \"amount_minor\": 250000,\n  \"mode\": \"P2M\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": {
+          "raw": "{{base_url}}/api/orders",
+          "host": ["{{base_url}}"],
+          "path": ["api", "orders"]
+        },
+        "description": "Create checkout order",
+        "event": [
+          {
+            "listen": "test",
+            "script": {
+              "exec": [
+                "pm.test('Order created successfully', function () {",
+                "  pm.response.to.have.status(201);",
+                "});",
+                "pm.test('Order ID is set', function () {",
+                "  var json = pm.response.json();",
+                "  pm.expect(json.id).to.be.a('string');",
+                "  pm.collectionVariables.set('order_id', json.id);",
+                "});",
+                "pm.test('Amount preserved', function () {",
+                "  var json = pm.response.json();",
+                "  pm.expect(json.payable_minor).to.eql(250000);",
+                "});"
+              ],
+              "type": "text/javascript"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "List Orders",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{base_url}}/api/orders",
+          "host": ["{{base_url}}"],
+          "path": ["api", "orders"]
+        },
+        "description": "List all orders for merchant"
+      }
+    },
+    {
+      "name": "Get Checkout Info",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{base_url}}/api/checkout/{{order_id}}",
+          "host": ["{{base_url}}"],
+          "path": ["api", "checkout", "{{order_id}}"]
+        },
+        "description": "Get checkout information for order",
+        "event": [
+          {
+            "listen": "test",
+            "script": {
+              "exec": [
+                "pm.test('Checkout info returned', function () {",
+                "  pm.response.to.have.status(200);",
+                "});",
+                "pm.test('Order ID matches', function () {",
+                "  var json = pm.response.json();",
+                "  pm.expect(json.id).to.eql(pm.collectionVariables.get('order_id'));",
+                "});"
+              ],
+              "type": "text/javascript"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "Get Reference Checkout Info",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{base_url}}/api/checkout/order/{{order_id}}",
+          "host": ["{{base_url}}"],
+          "path": ["api", "checkout", "order", "{{order_id}}"]
+        },
+        "description": "Get reference checkout info"
+      }
+    },
+    {
+      "name": "Verify Checkout Payment",
+      "request": {
+        "method": "POST",
+        "header": [],
+        "url": {
+          "raw": "{{base_url}}/api/checkout/{{order_id}}/verify",
+          "host": ["{{base_url}}"],
+          "path": ["api", "checkout", "{{order_id}}", "verify"]
+        },
+        "description": "Request payment verification"
+      }
+    },
+    {
+      "name": "Get Email Observation",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{base_url}}/api/checkout/{{order_id}}/email-observation",
+          "host": ["{{base_url}}"],
+          "path": ["api", "checkout", "{{order_id}}", "email-observation"]
+        },
+        "description": "Get email observation status for order"
+      }
+    },
+    {
+      "name": "Get Account Capacity",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{base_url}}/api/daace/capacity/{{account_id}}",
+          "host": ["{{base_url}}"],
+          "path": ["api", "daace", "capacity", "{{account_id}}"]
+        },
+        "description": "Get collection capacity for account"
+      }
+    },
+    {
+      "name": "Create DAACE Collection",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"account_id\": \"{{account_id}}\",\n  \"amount_minor\": 250000,\n  \"currency\": \"INR\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": {
+          "raw": "{{base_url}}/api/daace/collection",
+          "host": ["{{base_url}}"],
+          "path": ["api", "daace", "collection"]
+        },
+        "description": "Create DAACE collection instance"
+      }
+    }
+  ]
+}
