@@ -401,9 +401,15 @@ def finalize_daace(engine, account_id, now):
         except agentic_daace.DaaceError:
             log.error("DAACE KMS signing unavailable; matched credit retained for retry")
             return False
+        verification = agentic_daace.get_payment_verification_result(conn, owner)
+        if not verification["financially_verified"] or verification["payment_status"] != "PAID":
+            raise agentic_daace.DaaceError("Certified callback requires a verified payment")
         enqueue_callback(conn, None, instance["merchant_id"], destination,
-            "DAACE_CERTIFIED", {**cert, "amount_minor": cert["amount_paise"],
-                "status": "OBSERVED", "financially_verified": False}, now, daace_id=owner)
+            "DAACE_CERTIFIED", {
+                **cert, "domain": "DISHA8.2:DAACE:BANK_CREDIT_OBSERVATION",
+                "merchant_id": verification["merchant_id"], "account_id": verification["account_id"],
+                "amount_minor": cert["amount_paise"], "status": verification["payment_status"],
+            }, now, daace_id=owner)
         agentic_daace.close_daace(conn, daace_id=owner, terminal_state="CLOSED")
         return True
 

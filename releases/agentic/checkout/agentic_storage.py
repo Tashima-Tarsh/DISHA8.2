@@ -53,6 +53,23 @@ accounts = Table(
     Column("mcc", String(4)),
     UniqueConstraint("merchant_id", "id"),
 )
+merchant_mailboxes = Table(
+    "ap_merchant_mailboxes", metadata,
+    Column("account_id", String(32), primary_key=True),
+    Column("merchant_id", String(32), nullable=False),
+    Column("email", String(254), nullable=False),
+    Column("refresh_cipher", Text),
+    Column("connected_at", BigInteger),
+    Column("last_checked_at", BigInteger),
+    Column("state_digest", String(64), unique=True),
+    Column("state_expires", BigInteger),
+    Column("verifier_cipher", Text),
+    ForeignKeyConstraint(
+        ["merchant_id", "account_id"], ["ap_accounts.merchant_id", "ap_accounts.id"],
+        ondelete="CASCADE",
+    ),
+    UniqueConstraint("merchant_id", "email"),
+)
 agent_sessions = Table(
     "ap_agent_sessions", metadata,
     Column("account_id", ForeignKey("ap_accounts.id"), primary_key=True),

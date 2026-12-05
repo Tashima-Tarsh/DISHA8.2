@@ -1,0 +1,81 @@
+import hashlib
+from types import SimpleNamespace
+
+from cryptography.fernet import Fernet
+from fastapi import HTTPException, Response
+import pytest
+from sqlalchemy import create_engine, select
+
+from checkout import aws_monitoring, merchant_mailbox
+from checkout.agentic_storage import accounts, merchants, metadata, merchant_mailboxes
+
+
+@pytest.fixture
+def request_context():
+    engine = create_engine("sqlite://")
+    metadata.create_all(engine)
+    with engine.begin() as conn:
+        for ident in ("first", "second"):
+            conn.execute(merchants.insert().values(id=ident, name=ident, token_hash=ident))
+            conn.execute(accounts.insert().values(
+                id=ident + "-account", merchant_id=ident, vpa=ident + "@bank",
+                bank="Bank", holder=ident, account_cipher="encrypted",
+                mobile_cipher="encrypted", last4="1234", account_type="P2P",
+            ))
+    yield SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(
+        engine=engine, account_cipher=Fernet(Fernet.generate_key()),
+    )))
+    engine.dispose()
+
+
+def test_mailbox_consent_is_tenant_bound_and_single_use(request_context, monkeypatch):
+    m = merchant_mailbox
+    data = m.EmailAssociation(email="first@example.com")
+    with pytest.raises(HTTPException) as forbidden:
+        m.associate_email(request_context, "second", "first-account", data)
+    assert forbidden.value.status_code == 404
+    m.associate_email(request_context, "first", "first-account", data)
+    monkeypatch.setenv("MERCHANT_GOOGLE_OAUTH_CLIENT_ID", "synthetic-client")
+    monkeypatch.setenv("MERCHANT_GOOGLE_OAUTH_CLIENT_SECRET", "synthetic-secret")
+    monkeypatch.setattr(m, "_token", lambda **kwargs: {
+        "scope": m._SCOPE, "refresh_token": "synthetic-refresh", "access_token": "synthetic-access",
+    })
+    monkeypatch.setattr(m, "_check_email", lambda access, email: email == "first@example.com")
+    response = Response()
+    m.authorize(request_context, response, "first", "first-account")
+    state = response.headers["set-cookie"].split("=", 1)[1].split(";", 1)[0]
+    request_context.cookies = {m._COOKIE: "unrelated-browser"}
+    assert "authorization-failed" in m.google_callback(request_context, state, "code").headers["location"]
+    request_context.cookies = {m._COOKIE: state}
+    assert "mailbox=connected" in m.google_callback(request_context, state, "code").headers["location"]
+    assert "authorization-failed" in m.google_callback(request_context, state, "code").headers["location"]
+    with request_context.app.state.engine.connect() as conn:
+        mailbox = conn.execute(select(merchant_mailboxes)).mappings().one()
+    assert "synthetic-refresh" not in mailbox["refresh_cipher"]
+    assert mailbox["merchant_id"] == "first"
+    assert mailbox["verifier_cipher"] is None
+    assert hashlib.sha256(state.encode()).hexdigest() != mailbox["state_digest"]
+
+
+def test_telemetry_uses_reported_currency_and_fails_closed(monkeypatch):
+    def amount(value, currency):
+        return {"Total": {"UnblendedCost": {"Amount": value, "Unit": currency}}}
+    assert aws_monitoring._amount([amount("10.25", "AUD"), amount("-2", "AUD")]) == (8.25, "AUD")
+    with pytest.raises(ValueError):
+        aws_monitoring._amount([amount("10.25", "AUD"), amount("-2", "USD")])
+    with pytest.raises(ValueError):
+        aws_monitoring._amount([])
+    monkeypatch.delenv("DISHA_AWS_MONITORING_ROLE_ARN", raising=False)
+    with pytest.raises(ValueError, match="Monitoring role"):
+        aws_monitoring._session()
+
+def test_spf_and_dmarc_must_be_covered_by_trusted_receiver_seal(monkeypatch):
+    receiver = {
+        "instance": 1, "as-domain": b"google.com", "ams-domain": b"google.com",
+        "aar-value": b"i=1; mx.google.com; spf=pass smtp.mailfrom=bounce.bank.example; dmarc=pass header.from=bank.example",
+    }
+    monkeypatch.setattr(merchant_mailbox.dkim, "arc_verify", lambda *a, **k: (b"pass", [receiver], "ok"))
+    assert merchant_mailbox._receiver_authentication(b"synthetic-message", "bank.example")
+    assert not merchant_mailbox._receiver_authentication(b"synthetic-message", "another.example")
+    receiver["as-domain"] = b"attacker.example"
+    assert not merchant_mailbox._receiver_authentication(b"synthetic-message", "bank.example")

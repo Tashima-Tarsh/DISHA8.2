@@ -77,6 +77,19 @@ interface ApiEndpointRow {
   avg_latency_ms?: number
 }
 
+interface AwsInventory {
+  status: 'QUERIED' | 'PARTIAL' | 'UNAVAILABLE'
+  resources?: Record<string, any>[]
+  errors?: Record<string, string>
+  last_updated?: number
+}
+
+function awsMoney(amount?: number, currency?: string) {
+  return typeof amount === 'number' && currency && /^[A-Z]{3}$/.test(currency)
+    ? new Intl.NumberFormat(undefined, { style: 'currency', currency }).format(amount)
+    : 'Unavailable'
+}
+
 export const OwnerDashboard: React.FC = () => {
   const { isLoaded, isSignedIn, user } = useUser()
   const { getToken } = useAuth()
@@ -147,7 +160,7 @@ export const OwnerDashboard: React.FC = () => {
 
   const awsResourcesQ = useQuery({
     queryKey: ['sa-aws-resources'],
-    queryFn: () => apiRequest<any[]>('/superadmin/aws/resources', getToken),
+    queryFn: () => apiRequest<AwsInventory>('/superadmin/aws/inventory', getToken),
     enabled: isAuthorized,
   })
 
@@ -692,7 +705,7 @@ export const OwnerDashboard: React.FC = () => {
                 {id:'daace',label:'DAACE',status:'Open recorded lifecycle',tone:'unknown'},
                 {id:'n8n',label:'n8n',status:n8nQ.data?.available ? n8nQ.data.workflows.length+' workflows reported' : 'Inventory unavailable',tone:n8nQ.data?.available?'recorded':'attention'},
                 {id:'api',label:'API',status:apiTelemetryQ.data?apiTelemetryQ.data.endpoint_count+' registered routes':'Inventory unavailable',tone:apiTelemetryQ.data?'recorded':'unknown'},
-                {id:'aws',label:'AWS',status:Array.isArray(awsResourcesQ.data)&&!awsResourcesQ.data.some(r=>r.status==='UNAVAILABLE')?awsResourcesQ.data.length+' resources reported':'Inventory unavailable',tone:Array.isArray(awsResourcesQ.data)&&!awsResourcesQ.data.some(r=>r.status==='UNAVAILABLE')?'recorded':'unknown'},
+                {id:'aws',label:'AWS',status:awsResourcesQ.data?.status === 'QUERIED'?(awsResourcesQ.data?.resources?.length ?? 0)+' resources reported':'Inventory unavailable',tone:awsResourcesQ.data?.status === 'QUERIED'?'recorded':'unknown'},
                 {id:'agents',label:'Agents',status:'Open runtime registry',tone:'unknown'},
                 {id:'security',label:'Security',status:'Open audit records',tone:'unknown'},
               ]}/>
@@ -1213,7 +1226,7 @@ export const OwnerDashboard: React.FC = () => {
           {/* 6. AWS CLOUD PRODUCTION INFRASTRUCTURE */}
           {tab === 'aws' && (
             <div className="space-y-6">
-              <OperationsInventory title="AWS resource inventory" nodes={awsResourcesQ.isError||!Array.isArray(awsResourcesQ.data)?[]:awsResourcesQ.data.filter(r=>r.status!=='UNAVAILABLE').map((r:any)=>({id:String(r.arn||r.resource_id),label:String(r.type||'Resource').replace('AWS::','').slice(0,28),status:String(r.name||r.resource_id)+' · '+String(r.status),tone:'recorded'}))} emptyMessage="AWS resource inventory unavailable or empty."/>
+              <OperationsInventory title="AWS resource inventory" nodes={(awsResourcesQ.data?.resources ?? []).map((r:any)=>({id:String(r.arn||r.resource_id),label:String(r.type||'Resource').replace('AWS::','').slice(0,28),status:String(r.name||r.resource_id)+' · '+String(r.status),tone:'recorded'}))} emptyMessage="AWS resource inventory unavailable or empty."/>
               <div className="disha-card p-6 space-y-4">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-3 border-b border-[#E5E0D5]">
                   <div>
@@ -1243,30 +1256,30 @@ export const OwnerDashboard: React.FC = () => {
                     <div className="text-[10px] uppercase font-bold text-[#525B58]">Discovered Resources</div>
                     <div className="text-xl font-bold mt-1 text-[#065F46] flex items-center gap-1.5">
                       <Cloud className="w-4 h-4" />
-                      {Array.isArray(awsResourcesQ.data) && !awsResourcesQ.data.some(r => r.status === 'UNAVAILABLE') ? `${awsResourcesQ.data.length} Resources` : 'Unavailable'}
+                      {awsResourcesQ.data && awsResourcesQ.data.status !== 'UNAVAILABLE' ? `${(awsResourcesQ.data?.resources?.length ?? 0)} Resources` : 'Unavailable'}
                     </div>
-                    <div className="text-[10px] text-[#065F46] mt-1">Resource inventory only</div>
+                    <div className="text-[10px] text-[#065F46] mt-1">{awsResourcesQ.data?.status === 'PARTIAL' ? 'Partial AWS inventory' : 'Resource inventory'}</div>
                   </div>
                   <div className="p-4 rounded-xl bg-[#FAF8F4] border border-[#E5E0D5]">
                     <div className="text-[10px] uppercase font-bold text-[#525B58]">Month-to-date AWS Cost</div>
                     <div className="disha-tabular text-xl font-bold mt-1 text-[#1C2120]">
-                      {awsBillingQ.data?.status === 'QUERIED' && typeof awsBillingQ.data?.monthly_cost_usd === 'number' ? new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(awsBillingQ.data.monthly_cost_usd) : 'Unavailable'}
+                      {awsMoney(awsBillingQ.data?.monthly_cost, awsBillingQ.data?.currency)}
                     </div>
                     <div className="text-[10px] text-[#065F46] mt-1 font-semibold">
-                      {awsBillingQ.data?.status === 'QUERIED' ? awsBillingQ.data.period : 'AWS billing not available'}
+                      {awsBillingQ.data?.status === 'QUERIED' ? awsBillingQ.data.period + ' · After credits: ' + awsMoney(awsBillingQ.data.credit_adjusted_cost, awsBillingQ.data.currency) : 'AWS billing not available'}
                     </div>
                   </div>
                   <div className="p-4 rounded-xl bg-[#FAF8F4] border border-[#E5E0D5]">
                     <div className="text-[10px] uppercase font-bold text-[#525B58]">AWS Cloud Credits</div>
                     <div className="disha-tabular text-xl font-bold mt-1 text-[#065F46]">
-                      {awsCreditsQ.data?.status === 'QUERIED' && typeof awsCreditsQ.data?.remaining_credits_usd === 'number' ? new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(awsCreditsQ.data.remaining_credits_usd) : 'Unavailable'}
+                      {awsMoney(awsCreditsQ.data?.remaining_credits, awsCreditsQ.data?.currency)}
                     </div>
-                    <div className="text-[10px] text-[#525B58] mt-1">{awsCreditsQ.data?.status === 'QUERIED' && awsCreditsQ.data?.credit_expiry ? `Plan expires ${new Date(awsCreditsQ.data.credit_expiry).toLocaleDateString('en-GB', { timeZone: 'UTC' })}` : 'Plan expiry unavailable'}</div>
+                    <div className="text-[10px] text-[#525B58] mt-1">{awsCreditsQ.data?.plan_status && awsCreditsQ.data.plan_status + ' · '}{awsCreditsQ.data?.status === 'QUERIED' && awsCreditsQ.data?.credit_expiry ? `Plan expires ${new Date(awsCreditsQ.data.credit_expiry).toLocaleDateString('en-GB', { timeZone: 'UTC' })}` : 'Plan expiry unavailable'}</div>
                   </div>
                   <div className="p-4 rounded-xl bg-[#FAF8F4] border border-[#E5E0D5]">
                     <div className="text-[10px] uppercase font-bold text-[#525B58]">Fleet Architecture</div>
                     <div className="text-xl font-bold mt-1 text-[#1C2120]">ECS + RDS + CDN</div>
-                    <div className="text-[10px] text-[#065F46] mt-1">Configured architecture</div>
+                    <div className="text-[10px] text-[#065F46] mt-1">{awsResourcesQ.data?.last_updated ? 'Inventory updated ' + new Date(awsResourcesQ.data.last_updated * 1000).toLocaleString() : 'Inventory sync unavailable'}</div>
                   </div>
                 </div>
 
@@ -1287,7 +1300,7 @@ export const OwnerDashboard: React.FC = () => {
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-[#E5E0D5] bg-white">
-                        {(Array.isArray(awsResourcesQ.data) ? awsResourcesQ.data : []).map((r: any) => (
+                        {(awsResourcesQ.data?.resources ?? []).map((r: any) => (
                           <tr key={r.arn || r.resource_id} className="hover:bg-[#FAF8F4]/60 transition-colors">
                             <td className="p-3">
                               <div className="font-bold text-[#1C2120]">{r.name}</div>

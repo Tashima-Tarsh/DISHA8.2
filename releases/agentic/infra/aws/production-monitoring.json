@@ -1,0 +1,89 @@
+{
+  "AWSTemplateFormatVersion": "2010-09-09",
+  "Description": "DISHA owner telemetry role. Grants only inventory and account billing reads.",
+  "Resources": {
+    "MonitoringRole": {
+      "Type": "AWS::IAM::Role",
+      "Properties": {
+        "RoleName": "DISHA8-2-Production-Monitoring",
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "AWS": {
+                  "Fn::Sub": "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/DISHA8-2-Production-DAACE-Signing"
+                }
+              },
+              "Action": "sts:AssumeRole",
+              "Condition": {
+                "StringEquals": {
+                  "sts:RoleSessionName": "disha-owner-telemetry"
+                }
+              }
+            }
+          ]
+        },
+        "Policies": [
+          {
+            "PolicyName": "OwnerTelemetryReadOnly",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Effect": "Allow",
+                  "Action": [
+                    "ecs:ListClusters",
+                    "ecs:ListServices",
+                    "cloudfront:ListDistributions",
+                    "freetier:GetAccountPlanState"
+                  ],
+                  "Resource": "*"
+                },
+                {
+                  "Effect": "Allow",
+                  "Action": "ecs:DescribeClusters",
+                  "Resource": {
+                    "Fn::Sub": "arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:cluster/*"
+                  }
+                },
+                {
+                  "Effect": "Allow",
+                  "Action": "ecs:DescribeServices",
+                  "Resource": {
+                    "Fn::Sub": "arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:service/*/*"
+                  }
+                },
+                {
+                  "Effect": "Allow",
+                  "Action": "rds:DescribeDBInstances",
+                  "Resource": {
+                    "Fn::Sub": "arn:${AWS::Partition}:rds:${AWS::Region}:${AWS::AccountId}:db:*"
+                  }
+                },
+                {
+                  "Effect": "Allow",
+                  "Action": "ce:GetCostAndUsage",
+                  "Resource": {
+                    "Fn::Sub": "arn:${AWS::Partition}:billing::${AWS::AccountId}:billingview/*"
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  },
+  "Outputs": {
+    "MonitoringRoleArn": {
+      "Value": {
+        "Fn::GetAtt": [
+          "MonitoringRole",
+          "Arn"
+        ]
+      }
+    }
+  }
+}

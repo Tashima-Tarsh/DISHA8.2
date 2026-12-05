@@ -416,6 +416,7 @@ jobs:
       PROD_AGENTIC_HEALTH_URL: 'https://superadmin.disha8-2.thenitishkr.in/healthz'
       PROD_WEBSITE_URL: https://disha8-2.thenitishkr.in
       PROD_CALLBACK_ALLOWED_URLS: ${{ vars.PROD_CALLBACK_ALLOWED_URLS }}
+      PROD_MONITORING_ROLE_ARN: ${{ vars.PROD_MONITORING_ROLE_ARN }}
     steps:
       - uses: actions/checkout@v4
         with:

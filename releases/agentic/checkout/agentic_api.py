@@ -2977,29 +2977,9 @@ def _legacy_superadmin_aws_billing(request: Request, authorization: Token = None
 def superadmin_aws_credits(request: Request, authorization: Token = None):
     """Owner-only read-only account plan telemetry; never fabricate balances."""
     require_owner_token(request)
-    try:
-        import boto3
-        from botocore.config import Config
-        client = boto3.client("freetier", region_name="us-east-1",
-                              config=Config(connect_timeout=3, read_timeout=5, retries={"max_attempts": 1}))
-        plan = client.get_account_plan_state()
-        if plan.get("accountId") != "602322433189":
-            return {"status": "UNAVAILABLE", "reason": "AWS_ACCOUNT_MISMATCH"}
-        balance = plan.get("accountPlanRemainingCredits") or {}
-        amount = balance.get("amount")
-        expiry = plan.get("accountPlanExpirationDate")
-        return {
-            "status": "QUERIED" if amount is not None and balance.get("unit") == "USD" else "UNAVAILABLE",
-            "remaining_credits_usd": float(amount) if amount is not None and balance.get("unit") == "USD" else None,
-            "credit_expiry": expiry.isoformat() if hasattr(expiry, "isoformat") else expiry,
-            "plan_status": plan.get("accountPlanStatus"),
-            "plan_type": plan.get("accountPlanType"),
-            "last_updated": _now_ts(),
-        }
-    except Exception as exc:
-        return {"status": "UNAVAILABLE", "remaining_credits_usd": None,
-                "credit_expiry": None, "reason": type(exc).__name__,
-                "last_updated": _now_ts()}
+    from checkout.aws_monitoring import credits
+
+    return credits()
 
 
 # ============================================================================
