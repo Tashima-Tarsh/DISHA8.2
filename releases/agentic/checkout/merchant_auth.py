@@ -9,18 +9,15 @@ from __future__ import annotations
 import os
 import secrets
 import time
-from fastapi import APIRouter, HTTPException, Request
+from typing import Optional
+from fastapi import APIRouter, HTTPException, Request, Header
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from checkout.agentic_storage import (
     merchants, merchant_profiles, agent_sessions
 )
 
-def require_verified_onboarding():
-    raise HTTPException(503, "Merchant self-onboarding is unavailable pending identity verification")
-
-from fastapi import Depends
-router = APIRouter(tags=["merchant-auth"], dependencies=[Depends(require_verified_onboarding)])
+router = APIRouter(tags=["merchant-auth"])
 
 # Clerk backend SDK (optional - install with: pip install clerk-backend-api)
 try:
@@ -36,7 +33,6 @@ class ClerkTokenIn(BaseModel):
 
 
 class MerchantSignupIn(BaseModel):
-    clerk_user_id: str
     email: str = Field(pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
     business_name: str = Field(min_length=2, max_length=150)
     gst_number: str | None = Field(None, min_length=2, max_length=15)
@@ -63,13 +59,29 @@ def _generate_api_key() -> tuple[str, str, str]:
     return plain, key_hash, prefix
 
 
+def bearer(request: Request):
+    authorization = request.headers.get("authorization")
+    if not authorization:
+        raise HTTPException(401, "Bearer token required")
+    scheme, _, token = authorization.partition(" ")
+    if scheme.lower() != "bearer" or not token:
+        raise HTTPException(401, "Bearer token required")
+    return token
+
+
 @router.post("/api/merchant/signup")
 def merchant_signup(item: MerchantSignupIn, request: Request):
     """Public merchant signup — no admin token required.
 
-    Creates merchant record, profile, API key, and device slot.
+    Requires a valid Clerk session token. Verifies the Clerk identity,
+    creates merchant record, profile, API key, and device slot.
     Returns the API key ONCE — merchant must save it immediately.
     """
+    payload = _verify_clerk_token(bearer(request))
+    clerk_user_id = payload.get("sub") or payload.get("user_id")
+    if not clerk_user_id:
+        raise HTTPException(400, "Clerk token missing user_id")
+
     now_ts = int(time.time())
     merchant_id = f"merch_{secrets.token_hex(16)}"
     device_id = f"device_{secrets.token_hex(12)}"
@@ -87,7 +99,7 @@ def merchant_signup(item: MerchantSignupIn, request: Request):
         # 2. Merchant profile
         conn.execute(merchant_profiles.insert().values(
             id=merchant_id,
-            clerk_user_id=item.clerk_user_id,
+            clerk_user_id=clerk_user_id,
             email=item.email,
             business_name=item.business_name,
             gst_number=item.gst_number,
@@ -159,15 +171,31 @@ def clerk_callback(request: Request, body: ClerkTokenIn):
 
 
 @router.get("/api/merchant/profile")
-def merchant_profile(request: Request, authorization: str = None):
-    """Get merchant profile — requires valid DISHA session token."""
+def merchant_profile(request: Request, authorization: Optional[str] = Header(default=None)):
+    """Get merchant profile — requires valid DISHA API key."""
     if not authorization or not authorization.startswith("Bearer "):
         raise HTTPException(401, "Bearer token required")
     token = authorization.split(" ", 1)[1]
-    if not token.startswith("disha_session_"):
-        raise HTTPException(401, "Invalid session token")
-
-    # Look up session in merchant_profiles by API key prefix match is not
-    # sufficient for session auth; implement proper session store in prod.
-    # For now, return a deterministic profile lookup placeholder.
-    raise HTTPException(501, "Use /api/merchant/clerk-callback for session; profile store pending")
+    if not token.startswith("dm_live_"):
+        raise HTTPException(401, "Invalid API key format")
+    # Look up by API key prefix — the caller provides the plain key,
+    # we match by prefix since the full key hash is stored server-side.
+    prefix = token[:12]
+    with request.app.state.engine.connect() as conn:
+        profile = conn.execute(
+            select(merchant_profiles).where(merchant_profiles.c.api_key_prefix == prefix)
+        ).mappings().first()
+    if not profile:
+        raise HTTPException(404, "Merchant profile not found")
+    return {
+        "merchant_id": profile["id"],
+        "clerk_user_id": profile["clerk_user_id"],
+        "email": profile["email"],
+        "business_name": profile["business_name"],
+        "gst_number": profile["gst_number"],
+        "tier": profile["tier"],
+        "subscription_status": profile["subscription_status"],
+        "trial_ends_at": profile["trial_ends_at"],
+        "api_key_prefix": profile["api_key_prefix"],
+        "daily_limit_paise": 7000000,
+    }

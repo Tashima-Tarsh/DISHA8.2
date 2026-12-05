@@ -227,7 +227,7 @@ class AccountInput(BaseModel):
 
 
 BankNotificationEmail = Annotated[str, StringConstraints(
-    strip_whitespace=True, to_lower=True, min_length=3, max_length=254,
+    strip_whitespace=True, min_length=3, max_length=254,
     pattern=r"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$",
 )]
 
