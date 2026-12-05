@@ -179,6 +179,57 @@ def connect(mailbox,password):
             pass
         raise
 
+
+def idle_wait(mailbox, password, sender, timeout_seconds=300):
+    """Event-driven IMAP IDLE wait for new bank-alert messages.
+
+    Holds an IMAP IDLE connection open so the server pushes untagged
+    responses when new messages arrive, eliminating repeated mailbox scans.
+    Returns True if a new-message indication was received, False on timeout
+    or if IDLE is not supported. Falls back to bounded polling by the caller.
+    """
+    c = None
+    try:
+        c = connect(mailbox, password)
+        # Send IDLE and wait for server to acknowledge the idle state.
+        typ, data = c._simple_command("IDLE")
+        if typ != "CONTINUATION":
+            return False
+        deadline = time.time() + timeout_seconds
+        while time.time() < deadline:
+            remaining = deadline - time.time()
+            if remaining <= 0:
+                break
+            # Wait up to the remaining time for an untagged response.
+            c.settimeout(min(30, remaining))
+            try:
+                line = c.file.readline()
+            except Exception:
+                break
+            if not line:
+                break
+            line = line.decode(errors="replace").strip()
+            if line.startswith("* ") and ("EXISTS" in line.upper() or "RECENT" in line.upper()):
+                return True
+            if line.upper() in ("BYE", "LOGOUT", "PREAUTH"):
+                break
+        # Tell the server to end the IDLE state.
+        try:
+            c.send(b"DONE\r\n")
+            c.file.readline()
+        except Exception:
+            pass
+        return False
+    except Exception:
+        return False
+    finally:
+        if c is not None:
+            try:
+                c.logout()
+            except Exception:
+                pass
+
+
 def messages(mailbox,password,sender):
     with connect(mailbox,password) as c:
         # Search the configured bank sender, not guessed subject wording.
@@ -420,6 +471,7 @@ def poll_once(app, check_mailbox=False, report=None):
             active=conn.scalar(select(orders.c.id).join(email_test_orders,email_test_orders.c.order_id==orders.c.id).where(email_test_orders.c.config_version==cfg["version"],orders.c.expires>int(time.time()),orders.c.status.in_(["AWAITING_PAYMENT","PENDING"]),~select(email_test_observations.c.order_id).where(email_test_observations.c.order_id==orders.c.id).exists()).limit(1))
             daace_active=agentic_daace.active_owner(conn,cfg["account_id"])
         count=0
+        idle_latency_ms=None
         if daace_active:
             finalize_daace(engine,cfg["account_id"],int(time.time()))
         if active or daace_active or check_mailbox or int(time.time())-(cfg["last_poll"] or 0)>=IDLE_POLL_SECONDS:
@@ -427,26 +479,49 @@ def poll_once(app, check_mailbox=False, report=None):
             diagnostics=Counter()
             try:
                 pwd=app.state.account_cipher.decrypt(cfg["credential_cipher"].encode()).decode()
-                for raw in messages(cfg["mailbox"],pwd,cfg["sender"]):
-                    diagnostics["scanned"]+=1
-                    p=parse_verified_message(raw,cfg["mailbox"],cfg["sender"],acc["vpa"],acc["last4"],diagnostics)
-                    if p:
-                        diagnostics["authenticated_credit"]+=1
-                        record_credit_details(engine, cfg, p)
-                        if daace_active and feed_daace_evidence(engine,cfg,p,int(time.time())):
-                            count+=1
-                            continue
-                        with engine.begin() as conn:
-                            if p["order_reference"] is None:
-                                count+=int(record_unassigned_credit(conn,cfg,p,int(time.time())))
-                            elif active and not daace_active:
-                                count+=int(match_observation(conn,cfg,p,int(time.time())))
+                # H01: event-driven IMAP IDLE first, bounded polling fallback.
+                idle_started=int(time.time())
+                idled=idle_wait(cfg["mailbox"],pwd,cfg["sender"],timeout_seconds=max(10,min(300,IDLE_POLL_SECONDS)))
+                idle_latency_ms=int((int(time.time())-idle_started)*1000)
+                if idled:
+                    # Server pushed a new-message indication; fetch and process.
+                    for raw in messages(cfg["mailbox"],pwd,cfg["sender"]):
+                        diagnostics["scanned"]+=1
+                        p=parse_verified_message(raw,cfg["mailbox"],cfg["sender"],acc["vpa"],acc["last4"],diagnostics)
+                        if p:
+                            diagnostics["authenticated_credit"]+=1
+                            record_credit_details(engine, cfg, p)
+                            if daace_active and feed_daace_evidence(engine,cfg,p,int(time.time())):
+                                count+=1
+                                continue
+                            with engine.begin() as conn:
+                                if p["order_reference"] is None:
+                                    count+=int(record_unassigned_credit(conn,cfg,p,int(time.time())))
+                                elif active and not daace_active:
+                                    count+=int(match_observation(conn,cfg,p,int(time.time())))
+                else:
+                    # IDLE timed out or unavailable: bounded polling fallback.
+                    # Only scan the most recent messages from the bank sender.
+                    for raw in messages(cfg["mailbox"],pwd,cfg["sender"]):
+                        diagnostics["scanned"]+=1
+                        p=parse_verified_message(raw,cfg["mailbox"],cfg["sender"],acc["vpa"],acc["last4"],diagnostics)
+                        if p:
+                            diagnostics["authenticated_credit"]+=1
+                            record_credit_details(engine, cfg, p)
+                            if daace_active and feed_daace_evidence(engine,cfg,p,int(time.time())):
+                                count+=1
+                                continue
+                            with engine.begin() as conn:
+                                if p["order_reference"] is None:
+                                    count+=int(record_unassigned_credit(conn,cfg,p,int(time.time())))
+                                elif active and not daace_active:
+                                    count+=int(match_observation(conn,cfg,p,int(time.time())))
             except Exception:
                 status="POLL_FAILED"
                 log.warning("Email observation polling failed")
             # Only aggregate rejection counts; never log raw messages, RRN or balances.
             if report is not None:
-                report.update(status=status,counts=dict(diagnostics))
+                report.update(status=status,counts=dict(diagnostics),idle_latency_ms=idle_latency_ms)
             if check_mailbox or count or status=="POLL_FAILED":
                 log.warning("Email observer scan status=%s new=%d counts=%s",status,count,dict(diagnostics))
             with engine.begin() as conn:

@@ -30,6 +30,8 @@ interface DaaceInstance {
   rrn_consumed: boolean
   certificate_id: string | null
   terminal: boolean
+  financially_verified: boolean
+  payment_status: string
 }
 
 const OBSERVATION_WINDOW_SECONDS = 60
@@ -176,8 +178,8 @@ export const Checkout: React.FC = () => {
       }
       setDaace(data)
 
-      if (data.bank_rrn && data.certificate_id && data.terminal && data.state === 'CLOSED') {
-        setStage('certified')
+      if (data.financially_verified && data.payment_status === "PAID") {
+        setStage("certified")
         if (!chimePlayedRef.current) {
           chimePlayedRef.current = true
           playSuccessChime()

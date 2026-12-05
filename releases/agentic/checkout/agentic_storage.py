@@ -448,6 +448,29 @@ callback_outbox = Table(
     Column("dead_lettered_at", BigInteger, nullable=True),
 )
 
+# Refund/reversal state machine — preserves historical verification of the
+# original incoming credit. A refund is never "completed" without authenticated
+# reversal evidence. States: refund_requested, refund_pending, refund_confirmed,
+# bank_reversal, refund_rejected.
+refund_requests = Table(
+    "ap_refund_requests", metadata,
+    Column("id", String(48), primary_key=True),
+    Column("order_id", String(48), ForeignKey("ap_orders.id"), nullable=False, index=True),
+    Column("daace_id", String(48), ForeignKey("ap_daace_instances.id"), nullable=True, index=True),
+    Column("merchant_id", String(32), ForeignKey("ap_merchants.id"), nullable=False, index=True),
+    Column("device_id", String(48), nullable=False),
+    Column("reason", String(200), nullable=False),
+    Column("refund_state", String(32), nullable=False, server_default=text("'refund_requested'")),
+    Column("original_amount_paise", Integer, nullable=False),
+    Column("original_rrn", String(128), nullable=True),
+    Column("original_financially_verified", Boolean, nullable=False, server_default=text("FALSE")),
+    Column("reversal_evidence_digest", String(64), nullable=True),
+    Column("reversal_confirmed_at", BigInteger, nullable=True),
+    Column("created_at", BigInteger, nullable=False),
+    Column("updated_at", BigInteger, nullable=False),
+    Column("resolved_at", BigInteger, nullable=True),
+)
+
 # ============================================================================
 # DAACE — DISHA Adaptive Agent Collection Engine
 # Durable collection state. One DAACE identity per accepted payment request.
@@ -487,6 +510,9 @@ daace_instances = Table(
     Column("bank_rrn", String(128), nullable=True),
     Column("amount_matched", Boolean, nullable=False, server_default=text("FALSE")),
     Column("rrn_consumed", Boolean, nullable=False, server_default=text("FALSE")),
+    Column("financially_verified", Boolean, nullable=False, server_default=text("FALSE")),
+    Column("payment_status", String(32), nullable=False, server_default=text("'PENDING'")),
+    Column("credit_confirmed", Boolean, nullable=False, server_default=text("FALSE")),
     Column("certificate_id", String(48), nullable=True),
     Column("terminal", Boolean, nullable=False, server_default=text("FALSE")),
     ForeignKeyConstraint(["merchant_id", "account_id"], ["ap_accounts.merchant_id", "ap_accounts.id"]),
@@ -768,7 +794,7 @@ def ensure_schema(engine):
             "ap_orders": {"mode": "VARCHAR(4) DEFAULT 'P2P'", "upi_id": "VARCHAR(321)"},
             "ap_callback_outbox": {"payload_json": "TEXT", "daace_id": "VARCHAR(48)"},
             "ap_email_test_observations": {"order_reference": "VARCHAR(35)"},
-            "ap_daace_instances": {"test_session_digest": "VARCHAR(48)"},
+            "ap_daace_instances": {"test_session_digest": "VARCHAR(48)", "financially_verified": "BOOLEAN DEFAULT FALSE", "payment_status": "VARCHAR(32) DEFAULT 'PENDING'", "credit_confirmed": "BOOLEAN DEFAULT FALSE"},
             "ap_dacp_adapter_registry": {"secret_arn": "VARCHAR(512)"},
         }.items():
             columns = {c["name"] for c in inspector.get_columns(table)}

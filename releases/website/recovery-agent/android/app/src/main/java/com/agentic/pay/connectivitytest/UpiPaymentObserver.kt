@@ -162,15 +162,15 @@ class UpiPaymentObserver : NotificationListenerService() {
             return null
         }
 
-        // Extract amount.
+        // Extract amount. Parse decimal string to integer paise without
+        // floating-point to avoid rounding errors (H03).
         val amountMatch = AMOUNT_PATTERN.find(text)
         if (amountMatch == null) {
             Log.w(TAG, "No amount found in notification: $sourceAppId")
             return null
         }
         val amountStr = amountMatch.groupValues[1]
-        val amountDouble: Double = amountStr.toDoubleOrNull() ?: return null
-        val amountPaise = (amountDouble * 100.0).toInt()
+        val amountPaise = parseAmountToPaise(amountStr) ?: return null
         if (amountPaise < 100) {
             Log.w(TAG, "Amount below minimum (₹1.00): $amountPaise paise")
             return null
@@ -253,14 +253,13 @@ class UpiPaymentObserver : NotificationListenerService() {
 
     private fun queueRetry(event: CreditEvent) {
         val existing = prefs.getString(KEY_RETRY_QUEUE, "[]")
-        val queue: List<String> = try {
-            val parsed = gson.fromJson<Array<String>>(existing, Array::class.java)
+        val queue: List<RetryItem> = try {
+            val parsed = gson.fromJson<Array<RetryItem>>(existing, Array::class.java)
             if (parsed == null) emptyList() else parsed.asList()
         } catch (e: JsonSyntaxException) {
             emptyList()
         }
-        val eventJson = gson.toJson(event)
-        val updated = (queue + eventJson).takeLast(50) // Bounded queue: keep last 50.
+        val updated = (queue + RetryItem(event, 0)).takeLast(50) // Bounded queue: keep last 50.
         prefs.edit().putString(KEY_RETRY_QUEUE, gson.toJson(updated)).apply()
     }
 
@@ -268,22 +267,19 @@ class UpiPaymentObserver : NotificationListenerService() {
         val token = credentialStore.getCredential() ?: return
         val accountId = credentialStore.getAccountId() ?: return
         val existing = prefs.getString(KEY_RETRY_QUEUE, "[]")
-        val queue: List<String> = try {
-            val parsed = gson.fromJson<Array<String>>(existing, Array::class.java)
+        val queue: List<RetryItem> = try {
+            val parsed = gson.fromJson<Array<RetryItem>>(existing, Array::class.java)
             if (parsed == null) emptyList() else parsed.asList()
         } catch (e: JsonSyntaxException) {
             emptyList()
         }
         if (queue.isEmpty()) return
 
-        val remaining = mutableListOf<String>()
+        val remaining = mutableListOf<RetryItem>()
         for (item in queue) {
-            val event = try {
-                gson.fromJson(item, object : com.google.gson.reflect.TypeToken<CreditEvent>() {}.type) as? CreditEvent
-            } catch (e: JsonSyntaxException) {
-                continue
-            }
-            if (event == null) continue
+            // Drop events that have exhausted their retry budget.
+            if (item.attempts >= MAX_RETRY_ATTEMPTS) continue
+            val event = item.event
             val body = mutableMapOf<String, Any?>(
                 "event_id" to event.eventId,
                 "amount_paise" to event.amountPaise,
@@ -300,12 +296,9 @@ class UpiPaymentObserver : NotificationListenerService() {
                     Log.i(TAG, "Retried credit event submitted: ${event.eventId}")
                 }
                 is ApiClient.Result.Error -> {
-                    remaining.add(item)
+                    remaining.add(RetryItem(event, item.attempts + 1))
                 }
             }
-            // Bounded retry: do not retry more than MAX_RETRY_ATTEMPTS.
-            // The queue itself is bounded at 50; individual event retry count
-            // is implicitly bounded by queue churn.
         }
         prefs.edit().putString(KEY_RETRY_QUEUE, gson.toJson(remaining.takeLast(50))).apply()
     }
@@ -340,6 +333,32 @@ class UpiPaymentObserver : NotificationListenerService() {
         return md.digest(input.toByteArray(StandardCharsets.UTF_8)).joinToString("") { "%02x".format(it) }
     }
 
+    /**
+     * Parse a decimal amount string (e.g. "50.00", "50.5", "50") into integer
+     * paise without floating-point arithmetic.
+     */
+    private fun parseAmountToPaise(amountStr: String): Int? {
+        val trimmed = amountStr.trim()
+        val parts = trimmed.split(".")
+        val rupeesPart = parts[0].filter { it.isDigit() }
+        if (rupeesPart.isEmpty()) return null
+        var rupees: Long
+        try {
+            rupees = rupeesPart.toLong()
+        } catch (e: NumberFormatException) {
+            return null
+        }
+        var paise = rupees * 100
+        if (parts.size > 1) {
+            val fraction = parts[1].filter { it.isDigit() }
+            if (fraction.isNotEmpty()) {
+                val padded = (fraction + "00").substring(0, 2)
+                paise += padded.toInt()
+            }
+        }
+        return paise.toInt()
+    }
+
     data class CreditEvent(
         val eventId: String,
         val amountPaise: Int,
@@ -349,5 +368,11 @@ class UpiPaymentObserver : NotificationListenerService() {
         val transactionReference: String?,
         val observationTimestamp: Long,
         val sourceAppId: String?,
+    )
+
+    /** A retry-queue entry with per-event attempt tracking. */
+    data class RetryItem(
+        val event: CreditEvent,
+        val attempts: Int,
     )
 }

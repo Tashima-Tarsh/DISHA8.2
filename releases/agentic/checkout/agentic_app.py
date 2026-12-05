@@ -11,10 +11,10 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, RedirectResponse
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import SQLAlchemyError
 
-from checkout.agentic_api import ORDER_ID, digest, now, router, Token, DEVICE_STATE_ONLINE, HEARTBEAT_OFFLINE_TIMEOUT, require_owner
+from checkout.agentic_api import ORDER_ID, digest, now, router, Token, DEVICE_STATE_ONLINE, HEARTBEAT_OFFLINE_TIMEOUT, callback_outbox, dispatch_callback, require_owner
 from checkout.agentic_login import configure, require_session, router as login_router
 from checkout.agentic_live_vision_api import router as live_vision_router
 from checkout.agentic_storage import accounts, amount_reservations, initialize, make_engine, merchants, orders, expire_previous_uat_links, ensure_schema, devices, device_heartbeats, dacp_adapter_registry
@@ -59,6 +59,48 @@ async def reap_daace_timeouts(engine, stopped):
             log.error("DAACE timeout reaper storage unavailable")
         try:
             await asyncio.wait_for(stopped.wait(), timeout=5)
+        except TimeoutError:
+            pass
+
+
+def _dispatch_next_callback_sync(engine) -> bool:
+    """Claim and deliver the next due callback row atomically.
+
+    Uses PostgreSQL row-level locking with SKIP LOCKED for concurrent
+    worker coordination. Returns True if a callback was processed.
+    Financial verification remains independent of callback delivery.
+    """
+    timestamp = int(time.time())
+    with engine.begin() as conn:
+        row = conn.execute(
+            select(callback_outbox).where(
+                callback_outbox.c.delivered_at.is_(None),
+                callback_outbox.c.dead_lettered_at.is_(None),
+                callback_outbox.c.next_retry_at <= timestamp,
+            ).order_by(callback_outbox.c.next_retry_at, callback_outbox.c.id)
+            .limit(1).with_for_update(skip_locked=True)
+        ).mappings().first()
+        if row is None:
+            return False
+        dispatch_callback(conn, row, timestamp)
+        return True
+
+
+async def dispatch_callbacks_worker(engine, stopped):
+    """Background worker: autonomously delivers pending merchant callbacks.
+
+    Claims the next due callback row atomically, delivers it with bounded
+    retries and exponential backoff, and dead-letters permanently failed
+    deliveries. Runs continuously until stopped is set.
+    """
+    while not stopped.is_set():
+        try:
+            if await asyncio.to_thread(_dispatch_next_callback_sync, engine):
+                continue
+        except SQLAlchemyError:
+            log.error("Callback worker storage unavailable")
+        try:
+            await asyncio.wait_for(stopped.wait(), timeout=1)
         except TimeoutError:
             pass
 
@@ -184,6 +226,9 @@ async def lifespan(app):
         worker_task = asyncio.create_task(
             _execution_worker_loop(app.state.execution_worker, engine, stopped)
         )
+        callback_worker_task = asyncio.create_task(
+            dispatch_callbacks_worker(engine, stopped)
+        )
         try:
             yield
         finally:
@@ -191,6 +236,7 @@ async def lifespan(app):
             await email_task
             await reaper_task
             await worker_task
+            await callback_worker_task
             if task is not None:
                 await task
     finally:
@@ -276,6 +322,37 @@ def health(request: Request):
     with request.app.state.engine.connect() as conn:
         conn.execute(select(merchants.c.id).limit(1))
     return {"ok": True, "verification": "PENDING", "daace_kms_ready": bool(getattr(request.app.state, "daace_kms_ready", False))}
+
+
+@app.get("/api/callback/health")
+def callback_health(request: Request):
+    """Callback worker operational health status.
+
+    Reports pending and dead-lettered callback counts. Financial
+    verification is independent of callback delivery state.
+    """
+    with request.app.state.engine.connect() as conn:
+        pending = conn.scalar(
+            select(func.count()).select_from(callback_outbox).where(
+                callback_outbox.c.delivered_at.is_(None),
+                callback_outbox.c.dead_lettered_at.is_(None),
+            )
+        )
+        dead_lettered = conn.scalar(
+            select(func.count()).select_from(callback_outbox).where(
+                callback_outbox.c.dead_lettered_at.is_not(None),
+            )
+        )
+        delivered = conn.scalar(
+            select(func.count()).select_from(callback_outbox).where(
+                callback_outbox.c.delivered_at.is_not(None),
+            )
+        )
+    return {
+        "pending": int(pending or 0),
+        "delivered": int(delivered or 0),
+        "dead_lettered": int(dead_lettered or 0),
+    }
 
 
 # Only the original React website serves user-facing pages.

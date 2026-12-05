@@ -90,7 +90,11 @@ def test_customer_checkout_is_idempotent_and_only_pending(api):
     for _ in range(2):
         result = client.post("/api" + path + "/verify", )
         assert result.status_code == 202
-        assert result.json() == {"status": "PENDING", "financially_verified": False}
+        assert result.json() == {
+            "status": "PENDING",
+            "payment_status": "PENDING",
+            "financially_verified": False,
+        }
 
     class Provider:
         def dispatch(self, order_id, assigned_account_id):
@@ -172,7 +176,11 @@ def test_no_input_and_unique_discount_reservations(api, monkeypatch):
     assert second["discount_minor"] == 1
     path = "/api" + second["checkout_path"]
     assert client.get(path).json()["amount_minor"] == 4899
-    assert client.post(path+"/verify").json() == {"status":"PENDING","financially_verified":False}
+    assert client.post(path + "/verify").json() == {
+        "status": "PENDING",
+        "payment_status": "PENDING",
+        "financially_verified": False,
+    }
     assert client.post(path+"/verify").status_code == 202
     assert client.post("/api/orders", headers=headers, json=payload).status_code == 409
     # Overlapping original prices cannot allocate the same payable amount.

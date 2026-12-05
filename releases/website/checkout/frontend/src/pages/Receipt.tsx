@@ -15,19 +15,24 @@ export const Receipt: React.FC = () => {
       let cancelled = false
       setSession(null)
       const load = async () => {
+        // Canonical DAACE payment record is the single authoritative source.
         if (/^[0-9a-f]{48}$/.test(orderId)) {
-          const r = await fetch(`${API_ORIGIN}/api/checkout/${encodeURIComponent(orderId)}/email-observation`, { cache: 'no-store' })
+          const r = await fetch(`${API_ORIGIN}/api/daace/${encodeURIComponent(orderId)}`, { cache: 'no-store' })
           if (!r.ok) throw new Error('Receipt unavailable')
           const data = await r.json()
-          if (data.order_id !== orderId || data.event !== 'EMAIL_CREDIT_OBSERVED' ||
-              data.observed !== true || data.financially_verified !== false ||
-              !/^D8P[0-9A-F]{32}$/.test(data.payment_reference || '') ||
-              !/^[0-9]{12}$/.test(data.rrn || '') ||
-              data.amount_minor !== 100 || !Number.isSafeInteger(data.observed_at)) {
-            throw new Error('Payment confirmation pending')
+          // Derive receipt fields from the canonical verification result.
+          return {
+            id: data.daace_id,
+            payment_reference: data.public_identity || data.daace_id,
+            amount_paise: data.amount_paise,
+            created: data.bank_credit_timestamp || data.created_at,
+            rrn: data.bank_rrn,
+            utr: data.bank_rrn,
+            certificate_id: data.certificate_id,
+            financially_verified: data.financially_verified === true,
+            payment_status: data.payment_status,
+            state: data.state,
           }
-          return { id: data.payment_reference, payment_reference: data.payment_reference, amount_paise: data.amount_minor,
-            created: data.observed_at, rrn: data.rrn, utr: data.rrn, pilot: true, financially_verified: false }
         }
         const r = await fetch(`${API_ORIGIN}/api/sessions/${encodeURIComponent(orderId)}`, { cache: 'no-store' })
         if (!r.ok) throw new Error('Receipt unavailable')
@@ -38,7 +43,7 @@ export const Receipt: React.FC = () => {
     }
   }, [routeOrderId])
 
-  if (!session || (session.financially_verified !== true && session.pilot !== true)) {
+  if (!session || session.financially_verified !== true) {
     return (
       <section className="prism-glass-strong" style={{"padding":"4rem 1rem","maxWidth":"600px","margin":"2rem auto","textAlign":"center"}}>
         <div className="empty-state" style={{"textAlign":"center","padding":"3rem 1rem"}}>

@@ -160,10 +160,13 @@ def test_manual_mailbox_probe_without_order(tmp_path, monkeypatch):
         seen.append(mailbox)
         return iter(())
     monkeypatch.setattr("checkout.email_test_pilot.messages", connected)
+    monkeypatch.setattr("checkout.email_test_pilot.idle_wait", lambda *args, **kwargs: False)
     assert poll_once(service) == 0 and not seen
     report={}
     assert poll_once(service, check_mailbox=True, report=report) == 0 and seen == ["owner@gmail.com"]
-    assert report == {"status":"CONNECTED_MONITORING","counts":{}}
+    assert report["status"] == "CONNECTED_MONITORING"
+    assert report["counts"] == {}
+    assert isinstance(report["idle_latency_ms"], int)
     from checkout.email_test_pilot import POLL_LOCK
     with POLL_LOCK:
         busy={}

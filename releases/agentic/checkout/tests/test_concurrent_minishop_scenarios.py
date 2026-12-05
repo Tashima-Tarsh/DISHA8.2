@@ -48,6 +48,8 @@ def test_concurrent_same_amount_ambiguity_worker_safety_and_adapters(tmp_path, m
     monkeypatch.setattr(app.state, "engine", engine, raising=False)
     monkeypatch.setattr(app.state, "owner_token_hash", digest("owner-secret"), raising=False)
     monkeypatch.setattr(app.state, "password_login", None, raising=False)
+    # Android worker and adapter routes are unreviewed features, opt-in via env flag.
+    monkeypatch.setenv("AGENTIC_UNREVIEWED_FEATURES", "1")
 
     priv_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     pub_key = priv_key.public_key()
