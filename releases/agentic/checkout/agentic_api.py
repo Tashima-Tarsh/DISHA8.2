@@ -490,6 +490,10 @@ def create_order(request: Request, identity: Merchant, item: OrderInput):
         if payable is None:
             reference_checkout = True
             payable = item.amount_minor
+        if reference_checkout:
+            from checkout.merchant_mailbox import require_observer_ready
+
+            require_observer_ready(conn, identity, account)
         if os.environ.get("DISHA_ENV") == "prod":
             enforce_entitlement(conn, identity, created)
             reserve_daily_issuance(conn, request, account_row.mobile_cipher, payable, created, mode=item.mode)

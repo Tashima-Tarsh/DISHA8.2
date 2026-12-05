@@ -384,6 +384,12 @@ def legacy_admin():
 def legacy_merchant():
     return RedirectResponse(SITE + "/merchant-login")
 
+@app.get("/sign-up")
+def merchant_signup_entry(request: Request):
+    if request.url.hostname != "merchant.disha8-2.thenitishkr.in":
+        raise HTTPException(404, "Not Found")
+    return RedirectResponse(SITE + "/merchant-login?signup=1")
+
 @app.get("/agents")
 @app.get("/agent-portal")
 def legacy_agents():
