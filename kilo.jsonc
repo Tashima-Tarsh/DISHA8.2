@@ -1,0 +1,26 @@
+{
+  "$schema": "https://kilo.ai/config.json",
+  "default_agent": "aws-models",
+  "model": "ollama/deepseek-v4-pro-qwen3.5-9b:q8_0",
+  "small_model": "ollama/deepseek-v4-pro-qwen3.5-9b:q8_0",
+  "provider": {
+    "ollama": {
+      "models": {
+        "deepseek-v4-pro-qwen3.5-9b:q8_0": {
+          "limit": { "context": 131072, "output": 4096 }
+        },
+        "hf.co/empero-ai/Qwythos-9B-Claude-Mythos-5-1M-GGUF:Q4_K_M": {
+          "limit": { "context": 131072, "output": 4096 }
+        }
+      }
+    }
+  },
+  "agent": {
+    "code": {
+      "model": "ollama/deepseek-v4-pro-qwen3.5-9b:q8_0"
+    },
+    "ask": {
+      "model": "ollama/deepseek-v4-pro-qwen3.5-9b:q8_0"
+    }
+  }
+}
