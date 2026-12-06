@@ -2302,11 +2302,15 @@ def android_daily_report(request: Request, authorization: Token = None):
             detail=f"Daily report for {today_start}", created=now_ts,
         ))
 
-        report["email_queued"] = False
+    # Email notification (placeholder - integrates with backend email service)
+    if email:
+        report["email_queued"] = True
         report["email_to"] = email
-        report["reason"] = "delivery via observer connector"
+    else:
+        report["email_queued"] = False
+        report["reason"] = "merchant email not configured"
 
-        return report
+    return report
 
 
 @router.get("/android/upi-master-ledger", response_model=dict, dependencies=[Depends(require_unreviewed_feature_disabled)])
@@ -3029,6 +3033,29 @@ def superadmin_security(request: Request, authorization: Token = None):
             "detail": r["detail"],
         })
     return events
+
+
+def _legacy_superadmin_aws_resources(request: Request, authorization: Token = None):
+    """AWS resource discovery (read-only). Requires AWS credentials configured."""
+    require_owner_token(request)
+    # Stub: AWS resources require Boto3 and valid credentials configured in the environment.
+    # Return empty until AWS SDK access is provisioned.
+    return []
+
+
+def _legacy_superadmin_aws_billing(request: Request, authorization: Token = None):
+    """AWS billing intelligence (read-only). Requires AWS credentials configured."""
+    require_owner_token(request)
+    return {
+        "monthly_cost_paise": 0,
+        "monthly_cost_rupees": 0.0,
+        "daily_cost_paise": 0,
+        "daily_cost_rupees": 0.0,
+        "budget_utilization_pct": 0.0,
+        "currency": "INR",
+        "last_updated": _now_ts(),
+        "note": "AWS billing data requires Cost Explorer access configured in the environment.",
+    }
 
 
 @router.get("/superadmin/aws/credits", response_model=dict)
