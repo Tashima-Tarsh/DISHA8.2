@@ -1,20 +1,19 @@
 """DAACE integration for universal observer evidence.
 
 Both email and OCR observers feed one unified financial evidence interface
-connected to the DAACE engine. Provides:
+connected to the DAACE engine. Financial security is enforced before any
+evidence reaches DAACE matching:
 
-- Exact amount correlation
-- Receiving account correlation
-- RRN/UTR validation
-- Checkout reference correlation
-- Evidence authenticity verification
-- Timestamp validation
-- Atomic transaction matching
-- Duplicate payment prevention
-- Replay protection
-- Idempotent payment callbacks
-- Durable callback delivery
+- Verified evidence authenticity (sender_authentication.passed must be True;
+  OCR requires authenticity_verified == True)
+- Credit classification (credit_debit must be CREDIT; debits are rejected)
+- Receiving account identity (tenant-isolated to the connector's account)
+- Valid RRN/UTR (exactly 12 digits, validate_rrn)
+- Exact amount (amount_paise > 0, currency INR)
+- Transaction freshness (timestamp not in the future)
+- Unique checkout correlation via DAACE deterministic matching
 
+Untrusted observations cannot produce PAID status or success callbacks.
 Evidence that cannot be uniquely matched to a checkout is retained as
 unmatched evidence rather than declaring payment successful.
 """
@@ -28,7 +27,8 @@ from typing import Any, Optional
 
 from sqlalchemy import select
 
-from checkout.agentic_api import enqueue_callback, callback_endpoint, digest
+from checkout import agentic_daace
+from checkout.agentic_api import enqueue_callback, callback_endpoint
 from checkout.agentic_storage import (
     accounts,
     callback_outbox,
@@ -40,7 +40,6 @@ from checkout.agentic_storage import (
     orders,
     amount_reservations,
 )
-from checkout import agentic_daace
 
 log = logging.getLogger("daace_observer_integration")
 
@@ -58,6 +57,52 @@ def _evidence_digest(bank_code: str, amount_paise: int, rrn: Optional[str],
         bank_code, amount_paise, rrn, upi_id, ts, "daace_observer",
     ])
     return hashlib.sha256(parts.encode()).hexdigest()
+
+
+def _validate_financial_security(
+    *,
+    bank_code: str,
+    credit_debit: str,
+    amount_paise: int,
+    currency: str,
+    rrn: Optional[str],
+    upi_id: Optional[str],
+    transaction_timestamp: Optional[int],
+    sender_authentication: dict,
+    authenticity_verified: bool,
+    evidence_provenance: str,
+) -> Optional[str]:
+    """Reject untrusted observations before they reach DAACE.
+
+    Returns a rejection reason string, or None when the observation passes
+    all financial-security preconditions.
+    """
+    # Amount must be positive and denominated in INR.
+    if not amount_paise or amount_paise <= 0:
+        return "invalid_amount"
+    if currency != "INR":
+        return "invalid_currency"
+
+    # Credit classification: only authenticated incoming credits qualify.
+    if credit_debit != "CREDIT":
+        return "not_credit"
+
+    # Valid RRN/UTR (exactly 12 digits).
+    if not rrn or not agentic_daace.validate_rrn(rrn):
+        return "invalid_rrn"
+
+    # Transaction freshness: not in the future and present.
+    now_ts = _now()
+    if not transaction_timestamp or transaction_timestamp > now_ts:
+        return "invalid_timestamp"
+
+    # Evidence authenticity is mandatory.
+    if not sender_authentication or not sender_authentication.get("passed"):
+        return "auth_check_failed"
+    if evidence_provenance == "ocr" and not authenticity_verified:
+        return "ocr_not_authenticity_verified"
+
+    return None
 
 
 def ingest_observer_evidence(
@@ -83,18 +128,42 @@ def ingest_observer_evidence(
     confidence: float,
     parser_version: str,
     raw_reference: Optional[str] = None,
+    authenticity_verified: bool = False,
 ) -> dict[str, Any]:
     """Ingest one authenticated observer evidence record into DAACE.
 
-    Idempotent on evidence_digest. Attempts deterministic DAACE matching and,
-    on success, certifies and enqueues an idempotent merchant callback.
+    Financial-security preconditions are enforced first. Only authenticated,
+    credit-classified, fresh, uniquely-correlated observations can reach PAID.
     Unmatched authentic evidence is retained as unmatched (not declared paid).
     """
     now_ts = _now()
-    if amount_paise <= 0 or currency != "INR":
-        raise ValueError("Invalid authenticated bank observation")
-    if rrn and not agentic_daace.validate_rrn(rrn):
-        raise ValueError("Invalid RRN/UTR format")
+
+    # --- Financial security preconditions (fail closed) -------------------
+    reject = _validate_financial_security(
+        bank_code=bank_code,
+        credit_debit=credit_debit,
+        amount_paise=amount_paise,
+        currency=currency,
+        rrn=rrn,
+        upi_id=upi_id,
+        transaction_timestamp=transaction_timestamp,
+        sender_authentication=sender_authentication or {},
+        authenticity_verified=authenticity_verified,
+        evidence_provenance=evidence_provenance,
+    )
+    if reject:
+        log.warning(
+            "Observer evidence rejected (%s): bank=%s connector=%s account=%s",
+            reject, bank_code, connector_id, account_id,
+        )
+        return {
+            "evidence_id": None,
+            "state": "rejected",
+            "rejection_reason": reject,
+            "matched_daace_id": None,
+            "payment_status": "PENDING",
+            "certified": False,
+        }
 
     evidence_digest = _evidence_digest(
         bank_code, amount_paise, rrn, upi_id, transaction_timestamp
@@ -111,7 +180,7 @@ def ingest_observer_evidence(
         if not acct or acct["merchant_id"] != merchant_id:
             raise ValueError("Receiving account not found for merchant")
 
-        # Idempotency: reject duplicate evidence.
+        # Idempotency: reject duplicate evidence (same digest already seen).
         existing = conn.execute(
             select(connector_evidence).where(
                 connector_evidence.c.evidence_digest == evidence_digest,
@@ -124,6 +193,7 @@ def ingest_observer_evidence(
                 "state": "duplicate",
                 "matched_daace_id": existing["matched_daace_id"],
                 "payment_status": "PENDING",
+                "certified": False,
             }
 
         # Persist connector evidence (unmatched until DAACE confirms).
@@ -180,11 +250,14 @@ def ingest_observer_evidence(
                 "state": "duplicate",
                 "matched_daace_id": daace_ev["matched_daace_id"],
                 "payment_status": "PENDING",
+                "certified": False,
             }
 
         daace_evidence_id = daace_ev["evidence_id"]
 
-        # Attempt deterministic DAACE match.
+        # Attempt deterministic DAACE match. DAACE itself enforces:
+        # account match, amount match, time eligibility, RRN unused,
+        # ownership validity, evidence authenticity.
         match = agentic_daace.attempt_deterministic_match(conn, daace_evidence_id)
         matched_daace_id = match["daace_id"] if match else None
         financially_verified = bool(match.get("financially_verified")) if match else False
@@ -217,6 +290,7 @@ def _certify_and_callback(
     """Certify the matched DAACE and enqueue an idempotent merchant callback.
 
     Durable callback delivery with bounded retries and dead-letter handling.
+    Only authenticated, financially-verified matches reach this point.
     """
     daace_id = match["daace_id"]
     instance = agentic_daace.get_daace(conn, daace_id)
@@ -284,7 +358,6 @@ def _certify_and_callback(
             from urllib.request import Request as UrlRequest, urlopen
             import socket, ssl
             from ipaddress import ip_address
-            from urllib.parse import urlsplit
             endpoint_obj = callback_endpoint(callback_url)
             host = endpoint_obj.hostname
             addresses = [
@@ -336,14 +409,18 @@ def ingest_email_observation(
     auth: dict,
     received_at: int,
 ) -> dict[str, Any]:
-    """Convenience wrapper for email-observer parsed messages."""
+    """Convenience wrapper for email-observer parsed messages.
+
+    The worker already verified authenticity via parse_verified_message; this
+    wrapper maps the verified fields into the DAACE ingestion schema.
+    """
     return ingest_observer_evidence(
         engine,
         connector_id=connector_id,
         merchant_id=merchant_id,
         account_id=account_id,
         bank_code=parsed.get("bank_origin", "UNKNOWN"),
-        bank_name=parsed.get("bank_origin", "Unknown Bank"),
+        bank_name=parsed.get("bank_name", "Unknown Bank"),
         credit_debit="CREDIT",
         amount_paise=parsed["amount_minor"],
         currency=parsed.get("currency", "INR"),
@@ -359,6 +436,7 @@ def ingest_email_observation(
         confidence=parsed.get("confidence", 0.85),
         parser_version="1.0.0",
         raw_reference=parsed.get("utr_rrn"),
+        authenticity_verified=True,
     )
 
 
@@ -371,7 +449,11 @@ def ingest_ocr_extraction(
     extraction: dict,
     auth: dict,
 ) -> dict[str, Any]:
-    """Convenience wrapper for OCR observer extractions."""
+    """Convenience wrapper for OCR observer extractions.
+
+    OCR evidence requires authenticity_verified (set by the OCR observer
+    only when cryptographic/documentary checks pass).
+    """
     return ingest_observer_evidence(
         engine,
         connector_id=connector_id,
@@ -394,4 +476,5 @@ def ingest_ocr_extraction(
         confidence=extraction.get("confidence", 0.5),
         parser_version=extraction.get("parser_version", "1.0.0"),
         raw_reference=extraction.get("rrn"),
+        authenticity_verified=extraction.get("authenticity_verified", False),
     )

@@ -16,3 +16,9 @@ dkimpy==1.1.8
 authres==1.2.0
 dnspython==2.7.0
 boto3==1.40.45
+
+# Universal OCR observer (Apache-2.0 / MIT). Installed in the ECS container
+# for production OCR acquisition; the observer degrades gracefully to
+# SOURCE_UNSUPPORTED when these are absent.
+paddleocr==3.8.0
+doctr==1.9.0

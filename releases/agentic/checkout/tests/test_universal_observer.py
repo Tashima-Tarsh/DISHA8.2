@@ -34,8 +34,6 @@ from checkout.agentic_storage import (
 from checkout.universal_email_observer import (
     UniversalEmailObserver,
     discover_provider,
-    encrypt_credential,
-    decrypt_credential,
     PROVIDER_REGISTRY,
     email_observer_engine,
 )
@@ -48,7 +46,7 @@ from checkout.bank_email_parsers import (
     KotakParser, IndusIndParser, IdfcParser, EquitasParser, UnionBankParser, HsbcParser,
 )
 from checkout.ocr_observer import ocr_observer
-from checkout.daace_observer_integration import ingest_email_observation, ingest_ocr_extraction
+from checkout.daace_observer_integration import ingest_email_observation, ingest_ocr_extraction, ingest_observer_evidence
 
 
 # ---------------------------------------------------------------------------
@@ -127,12 +125,15 @@ def test_discover_invalid():
 # Credential encryption
 # ---------------------------------------------------------------------------
 
-def test_credential_encrypt_decrypt_roundtrip():
+def test_credential_fernet_roundtrip():
+    """Fernet (app.state.account_cipher) is the credential encryption mechanism."""
+    from cryptography.fernet import Fernet
+    key = Fernet.generate_key()
+    cipher = Fernet(key)
     secret = "test_app_password_12345"
-    key = b"k" * 32
-    enc = encrypt_credential(secret, key)
+    enc = cipher.encrypt(secret.encode()).decode()
     assert enc != secret
-    assert decrypt_credential(enc, key) == secret
+    assert cipher.decrypt(enc.encode()).decode() == secret
 
 
 # ---------------------------------------------------------------------------
@@ -419,9 +420,58 @@ def test_ingest_email_observation_unmatched(obs_setup):
             merchant_id=m_id, account_id=acc_id,
             parsed=parsed, auth=auth, received_at=now_ts,
         )
-    assert result["state"] == "unmatched"
-    assert result["financially_verified"] is False
+    assert result["state"] == "rejected"
+    assert result["rejection_reason"] == "auth_check_failed"
     assert result["matched_daace_id"] is None
+    assert result["certified"] is False
+
+
+def test_ingest_email_observation_rejects_debit(obs_setup):
+    """Debit observations are rejected before DAACE ingestion (P0 2)."""
+    engine, m_id, acc_id, now_ts = obs_setup
+    auth = AuthResult(passed=True, dkim=True, spf=True, dmarc=True).to_dict()
+    result = ingest_observer_evidence(
+        engine,
+        connector_id="ocn_" + secrets.token_hex(16),
+        merchant_id=m_id, account_id=acc_id,
+        bank_code="HDFC", bank_name="HDFC Bank",
+        credit_debit="DEBIT",
+        amount_paise=50000, currency="INR",
+        rrn="123456789012", upi_id="merchant@okbank",
+        account_identifier=None,
+        transaction_timestamp=now_ts,
+        remarks="UPI Debit",
+        checkout_reference=None,
+        sender_authentication=auth,
+        evidence_provenance="email",
+        is_real_time_notification=True,
+        confidence=0.85,
+        parser_version="1.0.0",
+        authenticity_verified=True,
+    )
+    assert result["state"] == "rejected"
+    assert result["rejection_reason"] == "not_credit"
+    assert result["matched_daace_id"] is None
+    assert result["certified"] is False
+
+
+def test_ingest_email_observation_rejects_invalid_rrn(obs_setup):
+    """Invalid RRN is rejected before DAACE ingestion (P0 2)."""
+    engine, m_id, acc_id, now_ts = obs_setup
+    parsed = dict(
+        bank_origin="HDFC", amount_minor=50000, currency="INR",
+        utr_rrn="short", recipient_vpa="merchant@okbank",
+        timestamp=now_ts, subject="UPI Credit",
+    )
+    auth = AuthResult(passed=True, dkim=True, spf=True, dmarc=True).to_dict()
+    result = ingest_email_observation(
+        engine,
+        connector_id="ocn_" + secrets.token_hex(16),
+        merchant_id=m_id, account_id=acc_id,
+        parsed=parsed, auth=auth, received_at=now_ts,
+    )
+    assert result["state"] == "rejected"
+    assert result["rejection_reason"] == "invalid_rrn"
 
 
 def test_ingest_ocr_extraction(obs_setup):

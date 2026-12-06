@@ -28,9 +28,8 @@ import time
 from typing import Annotated, Optional
 
 from fastapi import APIRouter, HTTPException, Query, Request
-from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from checkout.agentic_api import Merchant, now, digest
 from checkout.agentic_storage import (
@@ -61,6 +60,7 @@ log = logging.getLogger("observer_api")
 _email_observer = UniversalEmailObserver()
 _CB_BASE = os.getenv("DISHA_OBSERVER_CALLBACK_BASE", "https://merchant.disha8-2.thenitishkr.in")
 _EMAIL_CALLBACK = f"{_CB_BASE}/api/v1/connectors/email/callback"
+OAUTH_STATE_TTL_SECONDS = 600
 
 
 # ---------------------------------------------------------------------------
@@ -75,11 +75,6 @@ class EmailConnectInput(BaseModel):
     account_id: str = Field(min_length=1, max_length=32)
     email: str = Field(min_length=3, max_length=254)
     provider: Optional[str] = Field(default=None, max_length=32)
-
-
-class AuthorizeInput(BaseModel):
-    connector_id: str = Field(min_length=1, max_length=48)
-    email: str = Field(min_length=3, max_length=254)
 
 
 class OcrConnectInput(BaseModel):
@@ -139,11 +134,19 @@ class ObserversHealthOut(BaseModel):
 # ---------------------------------------------------------------------------
 
 def _encrypt(request: Request, value: str) -> str:
-    return request.app.state.account_cipher.encrypt(value.encode()).decode()
+    """Fernet-encrypt a secret using the app's account cipher. Fail closed."""
+    cipher = getattr(request.app.state, "account_cipher", None)
+    if cipher is None:
+        raise HTTPException(503, "Encryption unavailable")
+    return cipher.encrypt(value.encode()).decode()
 
 
 def _decrypt(request: Request, value: str) -> str:
-    return request.app.state.account_cipher.decrypt(value.encode()).decode()
+    """Fernet-decrypt a secret using the app's account cipher. Fail closed."""
+    cipher = getattr(request.app.state, "account_cipher", None)
+    if cipher is None:
+        raise HTTPException(503, "Encryption unavailable")
+    return cipher.decrypt(value.encode()).decode()
 
 
 def _now() -> int:
@@ -245,7 +248,9 @@ def discover(request: Request, identity: Merchant, item: DiscoverInput):
 def email_connect(request: Request, identity: Merchant, item: EmailConnectInput):
     """Create (or update) an email connector bound to a receiving account.
 
-    Generates the OAuth authorization URL for provider consent.
+    Generates the OAuth authorization URL (PKCE). The PKCE state and
+    verifier are persisted single-use with expiry before redirecting the
+    merchant to the provider.
     """
     discovery = discover_provider(item.email)
     provider = item.provider or discovery.get("provider")
@@ -313,6 +318,16 @@ def email_connect(request: Request, identity: Merchant, item: EmailConnectInput)
             connector_id = existing
         else:
             conn.execute(observer_connectors.insert().values(**values))
+        # Clear any prior OAuth state and credentials for fresh authorization.
+        conn.execute(
+            observer_connectors.update()
+            .where(observer_connectors.c.id == connector_id)
+            .values(
+                oauth_state_hash=None,
+                oauth_state_expires_at=None,
+                oauth_verifier_cipher=None,
+            )
+        )
         conn.execute(
             connector_credentials.delete().where(
                 connector_credentials.c.connector_id == connector_id
@@ -325,7 +340,6 @@ def email_connect(request: Request, identity: Merchant, item: EmailConnectInput)
         )
 
     auth_result = _email_observer.generate_authorization(
-        connector_id=connector_id,
         email_address=item.email,
         redirect_uri=_EMAIL_CALLBACK,
         provider=provider,
@@ -333,19 +347,38 @@ def email_connect(request: Request, identity: Merchant, item: EmailConnectInput)
     if not auth_result.get("ok"):
         raise HTTPException(422, auth_result.get("error", "Authorization URL generation failed"))
 
+    # Persist single-use PKCE state + verifier with expiry (fail closed on callback).
+    state = auth_result["state"]
+    verifier = auth_result["verifier"]
+    state_hash = hashlib.sha256(state.encode()).hexdigest()
+    expires_at = now_ts + OAUTH_STATE_TTL_SECONDS
+    with request.app.state.engine.begin() as conn:
+        conn.execute(
+            observer_connectors.update()
+            .where(observer_connectors.c.id == connector_id)
+            .values(
+                oauth_state_hash=state_hash,
+                oauth_state_expires_at=expires_at,
+                oauth_verifier_cipher=_encrypt(request, verifier),
+            )
+        )
+
     return {
         "connector_id": connector_id,
         "state": "AUTHORIZATION_REQUIRED",
         "provider": provider,
         "authorization_url": auth_result["authorization_url"],
-        "expires_in": auth_result.get("expires_in", 600),
+        "expires_in": auth_result.get("expires_in", OAUTH_STATE_TTL_SECONDS),
         "callback": _EMAIL_CALLBACK,
     }
 
 
 @router.get("/connectors/email/authorize")
 def email_authorize(request: Request, identity: Merchant, connector_id: str = Query(...)):
-    """Generate (or return) the PKCE authorization URL for an existing connector."""
+    """Generate (or return) the PKCE authorization URL for an existing connector.
+
+    Re-persists a fresh single-use state + verifier.
+    """
     email = request.query_params.get("email")
     if not email:
         raise HTTPException(422, "email query parameter required for authorization")
@@ -355,18 +388,32 @@ def email_authorize(request: Request, identity: Merchant, connector_id: str = Qu
             raise HTTPException(409, "Connector is not an email connector")
         provider = row["provider"]
     auth_result = _email_observer.generate_authorization(
-        connector_id=connector_id,
         email_address=email,
         redirect_uri=_EMAIL_CALLBACK,
         provider=provider,
     )
     if not auth_result.get("ok"):
         raise HTTPException(422, auth_result.get("error", "Authorization URL generation failed"))
+
+    state = auth_result["state"]
+    verifier = auth_result["verifier"]
+    state_hash = hashlib.sha256(state.encode()).hexdigest()
+    expires_at = _now() + OAUTH_STATE_TTL_SECONDS
+    with request.app.state.engine.begin() as conn:
+        conn.execute(
+            observer_connectors.update()
+            .where(observer_connectors.c.id == connector_id)
+            .values(
+                oauth_state_hash=state_hash,
+                oauth_state_expires_at=expires_at,
+                oauth_verifier_cipher=_encrypt(request, verifier),
+            )
+        )
     return {
         "connector_id": connector_id,
         "authorization_url": auth_result["authorization_url"],
-        "state": auth_result["state"],
-        "expires_in": auth_result.get("expires_in", 600),
+        "state": state,
+        "expires_in": auth_result.get("expires_in", OAUTH_STATE_TTL_SECONDS),
     }
 
 
@@ -381,12 +428,15 @@ def email_callback(
 ):
     """OAuth2 callback from the provider.
 
-    Exchanges the authorization code for tokens, validates mailbox ownership,
-    stores encrypted refresh/access tokens, and marks the connector CONNECTED.
+    Consumes the single-use persisted state, retrieves the PKCE verifier,
+    exchanges the code for tokens, validates mailbox ownership against the
+    stored merchant email, and marks the connector CONNECTED. Fails closed on
+    any mismatch or missing state.
     """
     if not code or not state or not provider or not connector_id:
         raise HTTPException(400, "Missing OAuth callback parameters")
 
+    now_ts = _now()
     with request.app.state.engine.begin() as conn:
         row = _connector_row(conn, connector_id)
         identity = row["merchant_id"]
@@ -395,25 +445,91 @@ def email_callback(
         if row["state"] != "AUTHORIZATION_REQUIRED":
             raise HTTPException(409, "Connector not in authorization state")
 
-        completion = _email_observer.complete_authorization(
-            code=code,
-            state=state,
-            verifier="",
-            redirect_uri=_EMAIL_CALLBACK,
-            expected_email=email or row["email_address"] or "",
-            provider=provider,
-        )
-        if not completion.get("ok"):
+        # Single-use state validation: hash, presence, expiry.
+        stored_hash = row["oauth_state_hash"]
+        state_expires = row["oauth_state_expires_at"]
+        if not stored_hash or not state_expires or now_ts > state_expires:
             conn.execute(
                 observer_connectors.update()
                 .where(observer_connectors.c.id == connector_id)
-                .values(state="ERROR",
-                        last_error=completion.get("error", "Authorization failed"),
-                        updated_at=_now())
+                .values(state="ERROR", last_error="OAuth state missing or expired",
+                        updated_at=now_ts)
+            )
+            raise HTTPException(401, "OAuth state missing or expired")
+        if hashlib.sha256(state.encode()).hexdigest() != stored_hash:
+            conn.execute(
+                observer_connectors.update()
+                .where(observer_connectors.c.id == connector_id)
+                .values(state="ERROR", last_error="OAuth state mismatch",
+                        updated_at=now_ts)
+            )
+            raise HTTPException(401, "OAuth state mismatch")
+
+        # Retrieve and consume the PKCE verifier (single-use).
+        verifier_cipher = row["oauth_verifier_cipher"]
+        if not verifier_cipher:
+            conn.execute(
+                observer_connectors.update()
+                .where(observer_connectors.c.id == connector_id)
+                .values(state="ERROR", last_error="PKCE verifier missing",
+                        updated_at=now_ts)
+            )
+            raise HTTPException(401, "PKCE verifier missing")
+        try:
+            verifier = _decrypt(request, verifier_cipher)
+        except Exception:
+            conn.execute(
+                observer_connectors.update()
+                .where(observer_connectors.c.id == connector_id)
+                .values(state="ERROR", last_error="PKCE verifier undecryptable",
+                        updated_at=now_ts)
+            )
+            raise HTTPException(401, "PKCE verifier undecryptable")
+
+        expected_email = email or row["email_address"] or ""
+        if not expected_email:
+            conn.execute(
+                observer_connectors.update()
+                .where(observer_connectors.c.id == connector_id)
+                .values(state="ERROR", last_error="No mailbox address on connector",
+                        updated_at=now_ts)
+            )
+            raise HTTPException(401, "No mailbox address on connector")
+
+        completion = _email_observer.complete_authorization(
+            code=code,
+            state=state,
+            verifier=verifier,
+            redirect_uri=_EMAIL_CALLBACK,
+            expected_email=expected_email,
+            provider=provider,
+        )
+        if not completion.get("ok"):
+            # Consume state: mark failed so it cannot be reused.
+            conn.execute(
+                observer_connectors.update()
+                .where(observer_connectors.c.id == connector_id)
+                .values(
+                    state="ERROR",
+                    last_error=completion.get("error", "Authorization failed"),
+                    oauth_state_hash=None,
+                    oauth_state_expires_at=None,
+                    oauth_verifier_cipher=None,
+                    updated_at=now_ts,
+                )
             )
             raise HTTPException(401, completion.get("error", "Authorization failed"))
 
-        now_ts = _now()
+        # Invalidate the consumed state + verifier.
+        conn.execute(
+            observer_connectors.update()
+            .where(observer_connectors.c.id == connector_id)
+            .values(
+                oauth_state_hash=None,
+                oauth_state_expires_at=None,
+                oauth_verifier_cipher=None,
+            )
+        )
         cred_values = dict(
             connector_id=connector_id,
             encrypted_refresh_token=_encrypt(request, completion["refresh_token"]) if completion.get("refresh_token") else None,
@@ -442,7 +558,7 @@ def email_callback(
         conn.execute(
             connector_poll_state.insert().values(
                 connector_id=connector_id,
-                mailbox=email or row["email_address"] or "",
+                mailbox=expected_email,
                 uid_validity=None,
                 last_uid=None,
                 last_seen_timestamp=None,
@@ -459,7 +575,7 @@ def email_callback(
         "connector_id": connector_id,
         "state": "CONNECTED",
         "provider": provider,
-        "email": email or row["email_address"],
+        "email": expected_email,
         "message": "Mailbox authorized and connector connected",
     }
 
@@ -570,7 +686,8 @@ def connector_validate(request: Request, identity: Merchant, connector_id: str):
             else:
                 try:
                     token = _decrypt(request, cred["encrypted_access_token"])
-                    ok = _validate_email_ownership(token, provider)
+                    # Re-validate mailbox ownership against the stored email.
+                    ok = _email_observer._validate_ownership(token, provider)
                     if not ok:
                         new_state = "TOKEN_EXPIRED"
                         error = "Mailbox ownership re-validation failed"
@@ -630,22 +747,39 @@ def connector_reconnect(request: Request, identity: Merchant, connector_id: str)
                 last_connected_at=None,
                 retry_count=0,
                 backoff_until=None,
+                oauth_state_hash=None,
+                oauth_state_expires_at=None,
+                oauth_verifier_cipher=None,
                 updated_at=now_ts,
             )
         )
     auth_result = _email_observer.generate_authorization(
-        connector_id=connector_id,
         email_address=row["email_address"] or "",
         redirect_uri=_EMAIL_CALLBACK,
         provider=row["provider"],
     )
     if not auth_result.get("ok"):
         raise HTTPException(422, auth_result.get("error", "Re-authorization URL generation failed"))
+
+    state = auth_result["state"]
+    verifier = auth_result["verifier"]
+    state_hash = hashlib.sha256(state.encode()).hexdigest()
+    expires_at = now_ts + OAUTH_STATE_TTL_SECONDS
+    with request.app.state.engine.begin() as conn:
+        conn.execute(
+            observer_connectors.update()
+            .where(observer_connectors.c.id == connector_id)
+            .values(
+                oauth_state_hash=state_hash,
+                oauth_state_expires_at=expires_at,
+                oauth_verifier_cipher=_encrypt(request, verifier),
+            )
+        )
     return {
         "connector_id": connector_id,
         "state": "AUTHORIZATION_REQUIRED",
         "authorization_url": auth_result["authorization_url"],
-        "expires_in": auth_result.get("expires_in", 600),
+        "expires_in": auth_result.get("expires_in", OAUTH_STATE_TTL_SECONDS),
     }
 
 
@@ -721,26 +855,3 @@ def observers_health(request: Request):
         db_reachable=db_ok,
         timestamp=_now(),
     ).model_dump()
-
-
-# ---------------------------------------------------------------------------
-# Internal helpers
-# ---------------------------------------------------------------------------
-
-def _validate_email_ownership(token: str, provider: str) -> bool:
-    """Lightweight ownership re-check via provider profile endpoint."""
-    try:
-        from urllib.request import Request as UrlRequest, urlopen
-        if provider in ("gmail", "google_workspace"):
-            url = "https://gmail.googleapis.com/gmail/v1/users/me/profile"
-        elif provider in ("outlook", "microsoft_365"):
-            url = "https://graph.microsoft.com/v1.0/me"
-        else:
-            return True
-        req = UrlRequest(url, headers={"Authorization": f"Bearer {token}", "Accept": "application/json"})
-        with urlopen(req, timeout=10) as resp:
-            data = json.loads(resp.read(65536).decode("utf-8", errors="replace"))
-        addr = (data.get("emailAddress") or data.get("userPrincipalName") or data.get("mail") or "").lower()
-        return bool(addr)
-    except Exception:
-        return False

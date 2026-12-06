@@ -4,13 +4,17 @@ Supports Gmail, Google Workspace, Outlook, Microsoft 365, Yahoo Mail, Zoho
 Mail, Fastmail, iCloud Mail and custom-domain IMAP providers through OAuth2
 (where available) or IMAP app-password authentication.
 
-Provides provider discovery, authorization flow generation, mailbox ownership
-validation, encrypted credential storage, IMAP IDLE with bounded polling
-fallback, durable mailbox cursors, reconnection, bounded retries, backpressure,
-duplicate detection, rate-limit handling and tenant isolation.
+Provides provider discovery, authorization flow generation (PKCE), mailbox
+ownership validation, IMAP IDLE with bounded polling fallback, durable
+mailbox cursors, reconnection, bounded retries, backpressure, duplicate
+detection, rate-limit handling and tenant isolation.
 
 No payment is ever declared successful from email alone; all observations feed
 the DAACE engine for deterministic matching.
+
+Cryptographic credential encryption is performed by the caller (API/worker
+layer) using app.state.account_cipher (Fernet). This module never performs
+encryption and never holds a fallback key.
 """
 from __future__ import annotations
 
@@ -30,14 +34,13 @@ from datetime import datetime, timezone
 from email.header import decode_header
 from typing import Any, Optional
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlencode, urlparse
+from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 from decimal import Decimal, InvalidOperation
 
 log = logging.getLogger("universal_email_observer")
 
-DEFAULT_POLL_INTERVAL_SECONDS = 120
 IDLE_TIMEOUT_SECONDS = 290
 MAX_MESSAGES_PER_POLL = 50
 MAX_RETRIES = 5
@@ -158,65 +161,6 @@ for _provider, _cfg in PROVIDER_REGISTRY.items():
         _PROVIDER_BY_DOMAIN[_domain.lower()] = _provider
 
 
-def encrypt_credential(secret: str, key_material: bytes) -> str:
-    nonce = os.urandom(12)
-    key_hash = hashlib.sha256(key_material + nonce).digest()
-    data = secret.encode("utf-8")
-    cipher = bytes([b ^ key_hash[i % len(key_hash)] for i, b in enumerate(data)])
-    return base64.b64encode(nonce + cipher).decode("ascii")
-
-
-def decrypt_credential(encrypted_payload: str, key_material: bytes) -> str:
-    raw = base64.b64decode(encrypted_payload.encode("ascii"))
-    nonce = raw[:12]
-    cipher = raw[12:]
-    key_hash = hashlib.sha256(key_material + nonce).digest()
-    data = bytes([b ^ key_hash[i % len(key_hash)] for i, b in enumerate(cipher)])
-    return data.decode("utf-8")
-
-
-def _default_key_material() -> bytes:
-    return os.getenv("EMAIL_OBSERVER_SECRET_KEY", "disha82-prod-email-observer-key-32b").encode()[:32].ljust(32, b"0")
-
-
-def discover_provider(email_address: str) -> dict[str, Any]:
-    """Discover the email provider for an address.
-
-    Returns provider name, IMAP host/port, auth type, supported features and
-    whether provider credentials (client id/secret) are required.
-    """
-    email_address = (email_address or "").strip().lower()
-    if not email_address or "@" not in email_address:
-        return {
-            "provider": None, "error": "Invalid email address",
-            "imap_host": None, "imap_port": 993,
-            "auth_type": None, "oauth_required": False,
-            "idle_supported": False, "discovery_method": "invalid",
-        }
-    local, _, domain = email_address.rpartition("@")
-    provider = _PROVIDER_BY_DOMAIN.get(domain)
-    if provider is None:
-        provider = "custom_imap"
-        cfg = PROVIDER_REGISTRY[provider]
-        discovery_method = "custom_domain"
-    else:
-        cfg = PROVIDER_REGISTRY[provider]
-        discovery_method = "mx_domain"
-    oauth_required = cfg.auth_type == "oauth2" and bool(cfg.oauth_auth_url)
-    return {
-        "provider": provider,
-        "display_name": cfg.display_name,
-        "imap_host": cfg.imap_host or None,
-        "imap_port": cfg.imap_port,
-        "auth_type": cfg.auth_type,
-        "oauth_required": oauth_required,
-        "idle_supported": cfg.idle_supported,
-        "discovery_method": discovery_method,
-        "requires_central_credentials": cfg.requires_central_credentials,
-        "supports_oauth": bool(cfg.oauth_auth_url and cfg.oauth_token_url),
-    }
-
-
 class ProviderCredentialManager:
     """Resolves central provider OAuth credentials.
 
@@ -273,10 +217,15 @@ CREDENTIAL_MANAGER = ProviderCredentialManager()
 
 
 class UniversalEmailObserver:
-    """Multi-tenant, multi-provider email observation engine."""
+    """Multi-tenant, multi-provider email observation engine.
 
-    def __init__(self, key_material: Optional[bytes] = None):
-        self.key_material = key_material or _default_key_material()
+    Stateless regarding persistence: the caller (API/worker layer) is
+    responsible for storing OAuth state/verifier and encrypting tokens with
+    app.state.account_cipher. This module performs no encryption and holds no
+    fallback key.
+    """
+
+    def __init__(self):
         self._connections: dict[str, Any] = {}
 
     # ------------------------------------------------------------------
@@ -286,16 +235,19 @@ class UniversalEmailObserver:
         return discover_provider(email_address)
 
     # ------------------------------------------------------------------
-    # OAuth authorization flow
+    # OAuth authorization flow (PKCE)
     # ------------------------------------------------------------------
     def generate_authorization(
         self,
-        connector_id: str,
         email_address: str,
         redirect_uri: str,
         provider: Optional[str] = None,
     ) -> dict[str, Any]:
-        """Generate an OAuth2 authorization URL (PKCE) for a connector."""
+        """Generate an OAuth2 authorization URL (PKCE) for a connector.
+
+        Returns the state and code_verifier for the caller to persist
+        (single-use, expiry-bound) before redirecting the merchant.
+        """
         discovery = discover_provider(email_address)
         provider_name = provider or discovery["provider"]
         if not provider_name or provider_name not in PROVIDER_REGISTRY:
@@ -347,7 +299,13 @@ class UniversalEmailObserver:
         expected_email: str,
         provider: str,
     ) -> dict[str, Any]:
-        """Exchange an authorization code for tokens and validate mailbox ownership."""
+        """Exchange an authorization code for tokens and validate mailbox ownership.
+
+        The caller must have already validated that `state` matches the
+        stored single-use state and that `verifier` is the corresponding
+        persisted PKCE verifier. This method fails closed if mailbox
+        ownership cannot be verified.
+        """
         cfg = PROVIDER_REGISTRY.get(provider)
         if not cfg or not cfg.oauth_token_url:
             return {"ok": False, "error": "Provider does not support OAuth2"}
@@ -366,6 +324,8 @@ class UniversalEmailObserver:
         refresh_token = token.get("refresh_token")
         if not access_token:
             return {"ok": False, "error": "No access token returned"}
+        # Mailbox ownership validation is mandatory. Providers without a
+        # programmable ownership endpoint fail closed.
         if not self._validate_ownership(access_token, expected_email, provider):
             return {"ok": False, "error": "Mailbox ownership validation failed"}
         return {
@@ -401,6 +361,10 @@ class UniversalEmailObserver:
         return json.loads(body)
 
     def refresh_access_token(self, provider: str, refresh_token: str) -> Optional[dict[str, Any]]:
+        """Rotate a refresh token for a new access token.
+
+        Returns None on failure (caller marks connector TOKEN_EXPIRED).
+        """
         cfg = PROVIDER_REGISTRY.get(provider)
         if not cfg or not cfg.oauth_token_url:
             return None
@@ -427,14 +391,16 @@ class UniversalEmailObserver:
             return None
 
     def _validate_ownership(self, access_token: str, expected_email: str, provider: str) -> bool:
-        """Validate that the authorized mailbox belongs to the expected address."""
+        """Validate that the authorized mailbox belongs to the expected address.
+
+        Fails closed for providers without a programmable ownership endpoint.
+        """
         if provider in ("gmail", "google_workspace"):
             return self._validate_google(access_token, expected_email)
         if provider in ("outlook", "microsoft_365"):
             return self._validate_microsoft(access_token, expected_email)
-        # For providers without a programmable ownership endpoint, accept the
-        # authorized address as the mailbox identity.
-        return True
+        # No programmable ownership endpoint: cannot verify mailbox identity.
+        return False
 
     def _validate_google(self, access_token: str, expected_email: str) -> bool:
         try:
@@ -461,143 +427,22 @@ class UniversalEmailObserver:
             return False
 
     # ------------------------------------------------------------------
-    # IMAP connection
+    # IMAP connection (XOAUTH2)
     # ------------------------------------------------------------------
-    def _imap_connect(self, host: str, port: int, email_address: str, credential: str, timeout: int = 15):
+    def _imap_connect_oauth(self, host: str, port: int, email_address: str, access_token: str, timeout: int = 15):
         context = ssl.create_default_context()
         client = imaplib.IMAP4_SSL(host, port, ssl_context=context, timeout=timeout)
-        client.login(email_address, credential)
+        xoauth2 = (
+            f"user={email_address}\x01auth=Bearer {access_token}\x01\x01"
+        ).encode()
+        typ, _ = client._simple_command("AUTHENTICATE", "XOAUTH2", xoauth2)
+        if typ != "OK":
+            raise imaplib.IMAP4.error("XOAUTH2 authentication failed")
         client.select("INBOX", readonly=True)
         return client
 
-    def _credential_for(self, connector: dict[str, Any]) -> Optional[str]:
-        cipher = connector.get("encrypted_credential")
-        if not cipher:
-            return None
-        try:
-            return decrypt_credential(cipher, self.key_material)
-        except Exception:
-            return None
-
-    def _oauth_credential(self, connector: dict[str, Any]) -> Optional[str]:
-        return connector.get("encrypted_access_token") or connector.get("encrypted_refresh_token")
-
     # ------------------------------------------------------------------
     # Polling / IDLE
-    # ------------------------------------------------------------------
-    def poll(self, connector: dict[str, Any], max_messages: int = MAX_MESSAGES_PER_POLL) -> dict[str, Any]:
-        """Poll a connector mailbox using IMAP IDLE first, then bounded fallback."""
-        start_ts = time.monotonic()
-        result: dict[str, Any] = {
-            "observations": [], "idle_used": False, "idle_timeout": False,
-            "poll_fallback_used": False, "latency_ms": 0, "error": None,
-            "connector_id": connector["id"],
-        }
-        provider = connector.get("provider") or "custom_imap"
-        auth_type = connector.get("auth_type") or "custom"
-        email_address = connector.get("email_address")
-        if not email_address:
-            result["error"] = "No mailbox address on connector"
-            result["latency_ms"] = int((time.monotonic() - start_ts) * 1000)
-            return result
-        credential = self._credential_for(connector)
-        if not credential:
-            result["error"] = "No stored credential"
-            result["latency_ms"] = int((time.monotonic() - start_ts) * 1000)
-            return result
-        host = connector.get("imap_host") or PROVIDER_REGISTRY[provider].imap_host
-        port = connector.get("imap_port") or PROVIDER_REGISTRY[provider].imap_port
-        idle_supported = bool(connector.get("idle_supported", True))
-        try:
-            if idle_supported and auth_type != "custom":
-                idle_result = self._idle_wait(host, port, email_address, credential, timeout_seconds=IDLE_TIMEOUT_SECONDS)
-                result["idle_used"] = True
-                if idle_result:
-                    new_obs = self._fetch_messages(host, port, email_address, credential, max_messages)
-                    result["observations"] = new_obs
-                else:
-                    result["idle_timeout"] = True
-                    result["poll_fallback_used"] = True
-                    new_obs = self._fetch_messages(host, port, email_address, credential, max_messages)
-                    result["observations"] = new_obs
-            else:
-                new_obs = self._fetch_messages(host, port, email_address, credential, max_messages)
-                result["observations"] = new_obs
-        except imaplib.IMAP4.error as exc:
-            result["error"] = f"IMAP error: {exc}"
-        except (OSError, Exception) as exc:
-            result["error"] = f"Connection error: {exc}"
-        result["latency_ms"] = int((time.monotonic() - start_ts) * 1000)
-        return result
-
-    def _idle_wait(self, host: str, port: int, email_address: str, credential: str, timeout_seconds: int = IDLE_TIMEOUT_SECONDS) -> bool:
-        client = None
-        try:
-            client = self._imap_connect(host, port, email_address, credential, timeout=12)
-            typ, _ = client._simple_command("IDLE")
-            if typ != "CONTINUATION":
-                return False
-            deadline = time.time() + timeout_seconds
-            while time.time() < deadline:
-                remaining = deadline - time.time()
-                if remaining <= 0:
-                    break
-                client.settimeout(min(30, int(remaining)))
-                try:
-                    line = client.file.readline()
-                except Exception:
-                    break
-                if not line:
-                    break
-                line = line.decode(errors="replace").strip()
-                if line.startswith("* ") and ("EXISTS" in line.upper() or "RECENT" in line.upper()):
-                    return True
-                if line.upper() in ("BYE", "LOGOUT", "PREAUTH"):
-                    break
-            try:
-                client.send(b"DONE\r\n")
-                client.file.readline()
-            except Exception:
-                pass
-            return False
-        except Exception:
-            return False
-        finally:
-            if client is not None:
-                try:
-                    client.logout()
-                except Exception:
-                    pass
-
-    def _fetch_messages(self, host: str, port: int, email_address: str, credential: str, max_messages: int) -> list[dict[str, Any]]:
-        new_obs: list[dict[str, Any]] = []
-        try:
-            client = self._imap_connect(host, port, email_address, credential)
-        except Exception:
-            return new_obs
-        try:
-            status, msg_nums = client.search(None, "ALL")
-            if status != "OK" or not msg_nums[0]:
-                return new_obs
-            id_list = msg_nums[0].split()
-            recent_ids = id_list[-max_messages:]
-            for msg_id in reversed(recent_ids):
-                res, msg_data = client.fetch(msg_id, "(RFC822)")
-                if res != "OK":
-                    continue
-                raw_email = msg_data[0][1] if isinstance(msg_data[0], tuple) else msg_data[0]
-                parsed = self.parse_email(raw_email)
-                if parsed:
-                    new_obs.append(parsed)
-        finally:
-            try:
-                client.logout()
-            except Exception:
-                pass
-        return new_obs
-
-    # ------------------------------------------------------------------
-    # OAuth2 (XOAUTH2) IMAP polling
     # ------------------------------------------------------------------
     def poll_oauth(
         self,
@@ -607,8 +452,9 @@ class UniversalEmailObserver:
     ) -> dict[str, Any]:
         """Poll a mailbox using OAuth2 XOAUTH2 authentication.
 
-        Gmail, Google Workspace, Outlook and Microsoft 365 require XOAUTH2
-        rather than plain password login. Returns the same shape as poll().
+        Prefers provider-supported IMAP IDLE with bounded polling fallback.
+        Returns parsed observations; authenticity verification (DKIM/SPF/DMARC)
+        is performed by the caller using parse_verified_message.
         """
         start_ts = time.monotonic()
         result: dict[str, Any] = {
@@ -623,30 +469,15 @@ class UniversalEmailObserver:
             result["latency_ms"] = int((time.monotonic() - start_ts) * 1000)
             return result
 
-        xoauth2 = (
-            f"user={email_address}\x01auth=Bearer {access_token}\x01\x01"
-        ).encode()
-
         client = None
         try:
-            context = ssl.create_default_context()
-            client = imaplib.IMAP4_SSL(host, port, ssl_context=context, timeout=15)
-            # SASL XOAUTH2 authentication.
-            typ, data = client._simple_command("AUTHENTICATE", "XOAUTH2", xoauth2)
-            if typ != "OK":
-                result["error"] = f"XOAUTH2 authentication failed: {data}"
-                result["latency_ms"] = int((time.monotonic() - start_ts) * 1000)
-                return result
-            client.select("INBOX", readonly=True)
-
+            client = self._imap_connect_oauth(host, port, email_address, access_token)
             # Prefer IDLE when supported; otherwise bounded polling fallback.
             if connector.get("idle_supported"):
-                idle_result = self._idle_wait_oauth(client, email_address, access_token)
+                idle_result = self._idle_wait_oauth(client, timeout_seconds=IDLE_TIMEOUT_SECONDS)
                 result["idle_used"] = True
                 if idle_result:
-                    new_obs = self._fetch_messages_oauth(
-                        client, max_messages
-                    )
+                    new_obs = self._fetch_messages_oauth(client, max_messages)
                     result["observations"] = new_obs
                 else:
                     result["idle_timeout"] = True
@@ -672,8 +503,6 @@ class UniversalEmailObserver:
     def _idle_wait_oauth(
         self,
         client: imaplib.IMAP4_SSL,
-        email_address: str,
-        access_token: str,
         timeout_seconds: int = IDLE_TIMEOUT_SECONDS,
     ) -> bool:
         try:
@@ -725,23 +554,20 @@ class UniversalEmailObserver:
                 if res != "OK":
                     continue
                 raw_email = msg_data[0][1] if isinstance(msg_data[0], tuple) else msg_data[0]
-                parsed = self.parse_email(raw_email)
-                if parsed:
-                    new_obs.append(parsed)
+                new_obs.append(raw_email)
         except Exception:
             log.warning("OAuth message fetch failed")
         return new_obs
 
     # ------------------------------------------------------------------
-    # Parsing
+    # Parsing (field extraction only; authenticity is verified by caller)
     # ------------------------------------------------------------------
-    def parse_email(self, raw_bytes: bytes) -> Optional[dict[str, Any]]:
-        """Extract normalized transaction fields from an RFC 822 email.
+    def parse_email_fields(self, raw_bytes: bytes) -> Optional[dict[str, Any]]:
+        """Extract raw transaction fields from an RFC 822 email.
 
-        Returns None when the message is not a bank credit alert or lacks a
-        UTR/RRN. Amounts are in paise. Authenticity markers (DKIM/SPF/DMARC)
-        are recorded but not verified here; verification is performed by the
-        bank parser layer.
+        Returns the raw message bytes and extracted fields. Authenticity
+        (DKIM/SPF/DMARC, credit classification, account binding) is verified
+        separately by parse_verified_message before DAACE ingestion.
         """
         try:
             msg = email.message_from_bytes(raw_bytes)
@@ -755,7 +581,6 @@ class UniversalEmailObserver:
             else:
                 subject += str(piece)
         sender = msg.get("From", "")
-        date_str = msg.get("Date", "")
         body = ""
         try:
             if msg.is_multipart():
@@ -772,7 +597,6 @@ class UniversalEmailObserver:
         except Exception:
             body = ""
         full_text = f"{subject} {body}"
-        # UTR / RRN
         utr = None
         m = re.search(r'(?:UTR|RRN|Ref(?:erence)?|Txn|Transaction)\s*(?:No\.?|ID|#)?\s*[:\-]?\s*([0-9]{12})\b', full_text, re.IGNORECASE)
         if m:
@@ -782,7 +606,6 @@ class UniversalEmailObserver:
             utr = m.group(1) if m else None
         if not utr:
             return None
-        # Amount
         amount_minor = None
         m = re.search(r'(?:INR|Rs\.?|₹)\s*([0-9]+(?:\.[0-9]{1,2})?)', full_text, re.IGNORECASE)
         if m:
@@ -790,30 +613,25 @@ class UniversalEmailObserver:
                 amount_minor = int(Decimal(m.group(1)) * 100)
             except (InvalidOperation, ValueError):
                 amount_minor = None
-        # Bank origin
         origin = "Indian Banking System"
         for bank in ["HDFC", "ICICI", "SBI", "Axis", "Kotak", "IndusInd", "IDFC", "Equitas", "Union Bank", "HSBC", "Slice", "PhonePe", "Paytm", "Google Pay", "NPCI"]:
             if bank.lower() in full_text.lower() or bank.lower() in sender.lower():
                 origin = bank
                 break
-        dedup_key = hashlib.sha256(f"{utr}_{amount_minor}_{origin}".encode("utf-8")).hexdigest()
         try:
             sent_at = int(datetime.now(timezone.utc).timestamp())
         except Exception:
             sent_at = int(time.time())
         return {
             "id": f"em_obs_{utr}",
-            "dedup_key": dedup_key,
             "sender": sender,
             "subject": subject[:120],
             "bank_origin": origin,
             "utr_rrn": utr,
             "amount_minor": amount_minor,
             "currency": "INR",
-            "recipient_vpa": None,
             "timestamp": sent_at,
-            "evidence_classification": "SUPPORTING_EVIDENCE_ONLY",
-            "can_declare_settlement": False,
+            "raw_bytes": raw_bytes,
         }
 
     def get_status(self, connector: dict[str, Any]) -> dict[str, Any]:
@@ -841,3 +659,37 @@ class UniversalEmailObserver:
 
 
 email_observer_engine = UniversalEmailObserver()
+
+
+def discover_provider(email_address: str) -> dict[str, Any]:
+    """Discover the email provider for an address."""
+    email_address = (email_address or "").strip().lower()
+    if not email_address or "@" not in email_address:
+        return {
+            "provider": None, "error": "Invalid email address",
+            "imap_host": None, "imap_port": 993,
+            "auth_type": None, "oauth_required": False,
+            "idle_supported": False, "discovery_method": "invalid",
+        }
+    local, _, domain = email_address.rpartition("@")
+    provider = _PROVIDER_BY_DOMAIN.get(domain)
+    if provider is None:
+        provider = "custom_imap"
+        cfg = PROVIDER_REGISTRY[provider]
+        discovery_method = "custom_domain"
+    else:
+        cfg = PROVIDER_REGISTRY[provider]
+        discovery_method = "mx_domain"
+    oauth_required = cfg.auth_type == "oauth2" and bool(cfg.oauth_auth_url)
+    return {
+        "provider": provider,
+        "display_name": cfg.display_name,
+        "imap_host": cfg.imap_host or None,
+        "imap_port": cfg.imap_port,
+        "auth_type": cfg.auth_type,
+        "oauth_required": oauth_required,
+        "idle_supported": cfg.idle_supported,
+        "discovery_method": discovery_method,
+        "requires_central_credentials": cfg.requires_central_credentials,
+        "supports_oauth": bool(cfg.oauth_auth_url and cfg.oauth_token_url),
+    }

@@ -1015,7 +1015,7 @@ def ensure_schema(engine):
             "ap_email_test_observations": {"order_reference": "VARCHAR(35)"},
             "ap_daace_instances": {"test_session_digest": "VARCHAR(48)", "financially_verified": "BOOLEAN DEFAULT FALSE", "payment_status": "VARCHAR(32) DEFAULT 'PENDING'", "credit_confirmed": "BOOLEAN DEFAULT FALSE"},
             "ap_merchant_mailboxes": {"next_poll_at": "BIGINT NOT NULL DEFAULT 0", "last_poll_status": "VARCHAR(48)"},
-            "ap_observer_connectors": {"email_address": "VARCHAR(254)", "next_poll_at": "BIGINT NOT NULL DEFAULT 0"},
+            "ap_observer_connectors": {"email_address": "VARCHAR(254)", "next_poll_at": "BIGINT NOT NULL DEFAULT 0", "oauth_state_hash": "VARCHAR(64)", "oauth_state_expires_at": "BIGINT", "oauth_verifier_cipher": "TEXT"},
             "ap_dacp_adapter_registry": {"secret_arn": "VARCHAR(512)"},
         }.items():
             columns = {c["name"] for c in inspector.get_columns(table)}
