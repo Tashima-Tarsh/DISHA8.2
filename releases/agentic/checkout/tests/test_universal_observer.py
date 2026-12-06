@@ -12,6 +12,7 @@ import os
 import secrets
 import time
 from decimal import Decimal
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 from urllib.parse import parse_qs, urlsplit
 
@@ -22,6 +23,7 @@ from sqlalchemy import create_engine, select, text
 
 from checkout import agentic_daace, observer_api, observer_workers
 from checkout.agentic_app import app
+from checkout.saas_intel_api import merchant_email_observer
 from checkout.agentic_storage import (
     accounts,
     daace_bank_evidence,
@@ -149,6 +151,11 @@ def test_google_callback_uses_persisted_mailbox_and_consumes_state(obs_setup, mo
     with engine.connect() as conn:
         assert conn.scalar(select(observer_connectors.c.state)) == "MONITORING"
         assert conn.scalar(select(connector_poll_state.c.last_seen_timestamp)) >= now_ts
+    status = merchant_email_observer(SimpleNamespace(app=app), merchant_id)
+    assert status["status"] == "CONNECTED_MONITORING"
+    assert status["receiving_vpa"] == "merchant@okbank"
+    assert status["last_sync_timestamp"] >= now_ts
+    assert merchant_email_observer(SimpleNamespace(app=app), "another-merchant")["status"] == "NOT_CONFIGURED"
 
 
 def test_gmail_fetch_uses_original_bytes_and_follows_pages(monkeypatch):
