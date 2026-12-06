@@ -28,6 +28,7 @@ import time
 from typing import Annotated, Optional
 
 from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select, text
 
@@ -49,6 +50,7 @@ from checkout.universal_email_observer import (
     discover_provider,
     UniversalEmailObserver,
     CREDENTIAL_MANAGER,
+    GOOGLE_MAIL_PROVIDERS,
     PROVIDER_REGISTRY,
 )
 from checkout.ocr_observer import ocr_observer
@@ -422,9 +424,6 @@ def email_callback(
     request: Request,
     state: str = "",
     code: str = "",
-    provider: str = "",
-    email: str = "",
-    connector_id: str = "",
 ):
     """OAuth2 callback from the provider.
 
@@ -433,37 +432,23 @@ def email_callback(
     stored merchant email, and marks the connector CONNECTED. Fails closed on
     any mismatch or missing state.
     """
-    if not code or not state or not provider or not connector_id:
+    if not code or not state:
         raise HTTPException(400, "Missing OAuth callback parameters")
 
     now_ts = _now()
     with request.app.state.engine.begin() as conn:
-        row = _connector_row(conn, connector_id)
-        identity = row["merchant_id"]
-        if row["mode"] != "EMAIL":
-            raise HTTPException(409, "Connector is not an email connector")
-        if row["state"] != "AUTHORIZATION_REQUIRED":
-            raise HTTPException(409, "Connector not in authorization state")
-
-        # Single-use state validation: hash, presence, expiry.
-        stored_hash = row["oauth_state_hash"]
-        state_expires = row["oauth_state_expires_at"]
-        if not stored_hash or not state_expires or now_ts > state_expires:
-            conn.execute(
-                observer_connectors.update()
-                .where(observer_connectors.c.id == connector_id)
-                .values(state="ERROR", last_error="OAuth state missing or expired",
-                        updated_at=now_ts)
-            )
+        row = conn.execute(
+            select(observer_connectors).where(
+                observer_connectors.c.oauth_state_hash == hashlib.sha256(state.encode()).hexdigest(),
+                observer_connectors.c.oauth_state_expires_at >= now_ts,
+                observer_connectors.c.mode == "EMAIL",
+                observer_connectors.c.state == "AUTHORIZATION_REQUIRED",
+            ).with_for_update()
+        ).mappings().one_or_none()
+        if row is None:
             raise HTTPException(401, "OAuth state missing or expired")
-        if hashlib.sha256(state.encode()).hexdigest() != stored_hash:
-            conn.execute(
-                observer_connectors.update()
-                .where(observer_connectors.c.id == connector_id)
-                .values(state="ERROR", last_error="OAuth state mismatch",
-                        updated_at=now_ts)
-            )
-            raise HTTPException(401, "OAuth state mismatch")
+        connector_id = row["id"]
+        provider = row["provider"]
 
         # Retrieve and consume the PKCE verifier (single-use).
         verifier_cipher = row["oauth_verifier_cipher"]
@@ -486,7 +471,7 @@ def email_callback(
             )
             raise HTTPException(401, "PKCE verifier undecryptable")
 
-        expected_email = email or row["email_address"] or ""
+        expected_email = row["email_address"]
         if not expected_email:
             conn.execute(
                 observer_connectors.update()
@@ -504,21 +489,22 @@ def email_callback(
             expected_email=expected_email,
             provider=provider,
         )
-        if not completion.get("ok"):
+        if not completion.get("ok") or (provider in GOOGLE_MAIL_PROVIDERS and not completion.get("refresh_token")):
             # Consume state: mark failed so it cannot be reused.
+            detail = completion.get("error") or "Google did not grant offline mailbox access"
             conn.execute(
                 observer_connectors.update()
                 .where(observer_connectors.c.id == connector_id)
                 .values(
                     state="ERROR",
-                    last_error=completion.get("error", "Authorization failed"),
+                    last_error=detail,
                     oauth_state_hash=None,
                     oauth_state_expires_at=None,
                     oauth_verifier_cipher=None,
                     updated_at=now_ts,
                 )
             )
-            raise HTTPException(401, completion.get("error", "Authorization failed"))
+            return JSONResponse(status_code=401, content={"detail": detail})
 
         # Invalidate the consumed state + verifier.
         conn.execute(
@@ -564,7 +550,7 @@ def email_callback(
                 last_seen_timestamp=None,
                 next_poll_at=now_ts,
                 poll_interval_seconds=120,
-                idle_supported=True,
+                idle_supported=PROVIDER_REGISTRY[provider].idle_supported,
                 consecutive_errors=0,
                 rate_limit_reset_at=None,
                 updated_at=now_ts,

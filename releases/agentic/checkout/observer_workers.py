@@ -1,8 +1,7 @@
 """Background observer workers for continuous polling of email and OCR sources.
 
-Uses event-driven IMAP IDLE (provider-supported) as the primary acquisition
-mechanism with bounded polling fallback — no fixed-interval active-checkout
-polling. Email authenticity is verified via the existing DISHA cryptographic
+Uses the read-only Gmail API for Google mailboxes and IMAP for other email
+providers. Email authenticity is verified via the existing DISHA cryptographic
 email verification mechanism (parse_verified_message: DKIM alignment, credit
 classification, exact RRN, account/VPA binding, signed-date freshness).
 Unauthenticated, debit, ambiguous or mismatched observations are rejected
@@ -17,12 +16,16 @@ priority).
 from __future__ import annotations
 
 import asyncio
+import base64
 import imaplib
 import logging
+import re
 import ssl
 import time
 from email.utils import parseaddr
 from typing import Optional
+from urllib.error import HTTPError
+from urllib.parse import urlencode
 
 from sqlalchemy import select
 
@@ -33,22 +36,26 @@ from checkout.agentic_storage import (
     observer_connectors,
     ocr_sources,
 )
-from checkout.universal_email_observer import email_observer_engine
+from checkout.universal_email_observer import GOOGLE_MAIL_PROVIDERS, email_observer_engine
 from checkout.bank_email_parsers import BANK_PARSER_REGISTRY
 from checkout.daace_observer_integration import ingest_email_observation, ingest_ocr_extraction
 from checkout import agentic_daace
 from checkout.ocr_observer import ocr_observer
 from checkout.email_test_pilot import parse_verified_message
+from checkout.merchant_mailbox import _google, _receiver_authentication
 
 log = logging.getLogger("observer_workers")
 
-# IDLE is event-driven: the connection waits for the server to push new-message
-# indications. After IDLE returns (push or timeout) we do a bounded fetch.
-IDLE_TIMEOUT_SECONDS = 290
-IDLE_FALLBACK_POLL_SECONDS = 300   # bounded poll after IDLE timeout
+IDLE_FALLBACK_POLL_SECONDS = 300
 ACTIVE_CHECKOUT_POLL_SECONDS = 60  # shorter interval only when a DAACE is active
 MAX_MESSAGES_PER_POLL = 50
 REFRESH_LEEWAY_SECONDS = 300       # rotate token 5 minutes before expiry
+GMAIL_INBOX_URL = "https://gmail.googleapis.com/gmail/v1/users/me/messages"
+GMAIL_ACTIVE_POLL_SECONDS = 5
+GMAIL_IDLE_POLL_SECONDS = 30
+GMAIL_SEARCH_OVERLAP_SECONDS = 30
+GMAIL_MAX_LOOKBACK_SECONDS = 300
+GMAIL_MAX_PAGES = 5
 
 
 def _auth_from_parsed(parsed: dict) -> dict:
@@ -75,7 +82,7 @@ def _bank_for_sender(sender: str) -> Optional[str]:
     for code, parser in BANK_PARSER_REGISTRY._parsers.items():
         if code == "UNKNOWN":
             continue
-        if any(d in domain for d in parser.sender_domains):
+        if any(domain == d or domain.endswith("." + d) for d in parser.sender_domains):
             return code
     return None
 
@@ -91,6 +98,46 @@ def _imap_connect_oauth(host: str, port: int, email_address: str, access_token: 
         raise imaplib.IMAP4.error("XOAUTH2 authentication failed")
     client.select("INBOX", readonly=True)
     return client
+
+
+def _fetch_google_messages(access_token: str, checkpoint: Optional[int], now_ts: int):
+    """Fetch original Gmail messages for the existing bank signature checks."""
+    floor = now_ts - GMAIL_MAX_LOOKBACK_SECONDS
+    after = max(floor, (checkpoint or floor) - GMAIL_SEARCH_OVERLAP_SECONDS)
+    domains = sorted({domain for parser in BANK_PARSER_REGISTRY._parsers.values()
+                      for domain in parser.sender_domains})
+    sender_filter = " ".join(f"from:{domain}" for domain in domains)
+    params = {"labelIds": "INBOX", "q": f"after:{after} before:{now_ts + 1} {{{sender_filter}}}",
+              "maxResults": MAX_MESSAGES_PER_POLL}
+    message_ids = set()
+    for _ in range(GMAIL_MAX_PAGES):
+        page = _google(f"{GMAIL_INBOX_URL}?{urlencode(params)}", access=access_token)
+        message_ids.update(message["id"] for message in page.get("messages", []))
+        if not page.get("nextPageToken"):
+            break
+        params["pageToken"] = page["nextPageToken"]
+    else:
+        raise ValueError("Gmail search reached its message limit")
+
+    messages = []
+    for message_id in sorted(message_ids):
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", message_id):
+            raise ValueError("Invalid Gmail message identifier")
+        try:
+            message = _google(f"{GMAIL_INBOX_URL}/{message_id}?format=raw&fields=raw,internalDate,sizeEstimate",
+                              access=access_token, response_limit=350000)
+        except HTTPError as exc:
+            if exc.code == 404:
+                continue  # Message was removed after listing.
+            raise
+        encoded = message["raw"]
+        if len(encoded) > 341336:
+            continue
+        raw = base64.b64decode(encoded + "=" * (-len(encoded) % 4), altchars=b"-_", validate=True)
+        received_at = int(message["internalDate"]) // 1000
+        if after <= received_at <= now_ts:
+            messages.append((received_at, raw))
+    return sorted(messages, key=lambda message: message[0])
 
 
 def _get_uid_validity(client: imaplib.IMAP4_SSL) -> Optional[int]:
@@ -216,13 +263,12 @@ def _mark_token_expired(engine, connector_id: str, now_ts: int):
 
 
 def poll_email_connectors(app) -> int:
-    """Poll all due email connectors using event-driven IMAP IDLE.
+    """Poll due Gmail API and IMAP email connectors.
 
     Returns the number of newly authenticated observations ingested.
 
     Connectors owning an active DAACE checkout are polled first (active-checkout
-    priority) with a shorter interval; all other connectors rely on event-driven
-    IDLE with a bounded fallback poll.
+    priority) with a shorter interval.
     """
     engine = app.state.engine
     now_ts = int(time.time())
@@ -261,20 +307,23 @@ def poll_email_connectors(app) -> int:
                 pass
 
     # Sort: active-checkout connectors first.
-    rows.sort(key=lambda r: r["account_id"] not in active_checkout_accounts)
+    rows.sort(key=lambda r: (r["account_id"] not in active_checkout_accounts,
+                             r["provider"] not in GOOGLE_MAIL_PROVIDERS))
 
     for row in rows:
         connector_id = row["id"]
         identity = row["merchant_id"]
         account_id = row["account_id"]
         provider = row["provider"]
+        uses_gmail_api = provider in GOOGLE_MAIL_PROVIDERS
         host = row["discovered_host"]
         port = row["discovered_port"] or 993
         email_address = row["email_address"]
         vpa = row["vpa"]
         last4 = row["last4"]
         stored_uid_validity = row["uid_validity"]
-        stored_last_uid = row["last_uid"] or 0
+        stored_last_uid = int(row["last_uid"] or 0)
+        gmail_checkpoint = row["last_seen_timestamp"]
 
         is_active = account_id in active_checkout_accounts
         interval = ACTIVE_CHECKOUT_POLL_SECONDS if is_active else IDLE_FALLBACK_POLL_SECONDS
@@ -295,24 +344,24 @@ def poll_email_connectors(app) -> int:
         max_uid_seen = stored_last_uid
         uid_validity = stored_uid_validity
         try:
-            client = _imap_connect_oauth(host, port, email_address, access_token)
-            current_uid_validity = _get_uid_validity(client)
-            if current_uid_validity:
-                uid_validity = current_uid_validity
-                if stored_uid_validity and current_uid_validity != stored_uid_validity:
-                    # Mailbox UIDVALIDITY changed: reset cursor (full rescan).
-                    stored_last_uid = 0
-                    max_uid_seen = 0
-            if row["idle_supported"]:
-                _idle_wait(client, IDLE_TIMEOUT_SECONDS)
-            new_raw, max_uid_seen = _fetch_new_messages(client, stored_last_uid, MAX_MESSAGES_PER_POLL)
-            interval = ACTIVE_CHECKOUT_POLL_SECONDS if is_active else IDLE_FALLBACK_POLL_SECONDS
+            if uses_gmail_api:
+                new_raw = _fetch_google_messages(access_token, gmail_checkpoint, now_ts)
+                interval = GMAIL_ACTIVE_POLL_SECONDS if is_active else GMAIL_IDLE_POLL_SECONDS
+            else:
+                client = _imap_connect_oauth(host, port, email_address, access_token)
+                current_uid_validity = _get_uid_validity(client)
+                if current_uid_validity:
+                    uid_validity = str(current_uid_validity)
+                    if stored_uid_validity and uid_validity != stored_uid_validity:
+                        stored_last_uid = 0
+                        max_uid_seen = 0
+                new_raw, max_uid_seen = _fetch_new_messages(client, stored_last_uid, MAX_MESSAGES_PER_POLL)
         except imaplib.IMAP4.error as exc:
             result_error = f"IMAP error: {exc}"
             interval = min(IDLE_FALLBACK_POLL_SECONDS * 2, 900)
-        except (OSError, Exception) as exc:
-            result_error = f"Connection error: {exc}"
-            interval = min(IDLE_FALLBACK_POLL_SECONDS * 2, 900)
+        except Exception as exc:
+            result_error = f"Mailbox request failed ({type(exc).__name__})"
+            interval = min(30 * 2 ** min(row["consecutive_errors"], 5), 600) if uses_gmail_api else 600
         finally:
             if client is not None:
                 try:
@@ -320,73 +369,91 @@ def poll_email_connectors(app) -> int:
                 except Exception:
                     pass
 
-        # Process each raw message through cryptographic verification.
-        with engine.begin() as conn2:
-            agentic_daace._lock_account(conn2, account_id)
-            for uid, raw in new_raw:
+        # Ingestion handles the receiving-account lock and replay protection.
+        for position, raw in new_raw:
+            try:
                 parsed = observer.parse_email_fields(raw)
-                if not parsed:
-                    continue
-                sender = parseaddr(parsed["sender"])[1]
-                bank_code = _bank_for_sender(sender)
-                if not bank_code:
-                    # Not a verified bank sender identity; reject.
-                    continue
-                # Cryptographic verification: DKIM, credit, RRN, account, freshness.
-                verified = parse_verified_message(
-                    parsed["raw_bytes"],
-                    mailbox=email_address,
-                    sender=sender,
-                    vpa=vpa,
-                    last4=last4,
+            except (LookupError, ValueError):
+                continue
+            if not parsed:
+                continue
+            sender = parseaddr(parsed["sender"])[1]
+            bank_code = _bank_for_sender(sender)
+            if not bank_code:
+                # Not a verified bank sender identity; reject.
+                continue
+            # Cryptographic verification: DKIM, credit, RRN, account, freshness.
+            verified = parse_verified_message(
+                parsed["raw_bytes"],
+                mailbox=email_address,
+                sender=sender,
+                vpa=vpa,
+                last4=last4,
+                require_vpa=uses_gmail_api,
+            )
+            if verified is None:
+                # Rejected: unauthenticated / debit / ambiguous / mismatched.
+                # Do NOT ingest; do not declare payment.
+                continue
+            if uses_gmail_api and (
+                abs(position - verified["sent_at"]) > GMAIL_MAX_LOOKBACK_SECONDS
+                or not _receiver_authentication(raw, sender.rsplit("@", 1)[1])
+            ):
+                continue
+            auth = _auth_from_parsed(verified)
+            try:
+                evidence = ingest_email_observation(
+                    engine,
+                    connector_id=connector_id,
+                    merchant_id=identity,
+                    account_id=account_id,
+                    parsed={
+                        "bank_origin": bank_code,
+                        "bank_name": BANK_PARSER_REGISTRY._parsers[bank_code].bank_name,
+                        "amount_minor": verified["amount_minor"],
+                        "currency": "INR",
+                        "utr_rrn": verified["reference"],
+                        "recipient_vpa": vpa,
+                        "timestamp": verified["sent_at"],
+                        "subject": parsed["subject"],
+                        "daace_reference": verified.get("daace_reference"),
+                        "order_reference": verified.get("order_reference"),
+                    },
+                    auth=auth,
+                    received_at=position if uses_gmail_api else verified["sent_at"],
                 )
-                if verified is None:
-                    # Rejected: unauthenticated / debit / ambiguous / mismatched.
-                    # Do NOT ingest; do not declare payment.
-                    continue
-                auth = _auth_from_parsed(verified)
-                try:
-                    ingest_email_observation(
-                        engine,
-                        connector_id=connector_id,
-                        merchant_id=identity,
-                        account_id=account_id,
-                        parsed={
-                            "bank_origin": bank_code,
-                            "bank_name": BANK_PARSER_REGISTRY._parsers[bank_code].bank_name,
-                            "amount_minor": verified["amount_minor"],
-                            "currency": "INR",
-                            "utr_rrn": verified["reference"],
-                            "recipient_vpa": vpa,
-                            "timestamp": verified["sent_at"],
-                            "subject": parsed["subject"],
-                            "daace_reference": verified.get("order_reference"),
-                            "order_reference": verified.get("order_reference"),
-                        },
-                        auth=auth,
-                        received_at=verified["sent_at"],
-                    )
+                if evidence["state"] not in ("duplicate", "rejected"):
                     total += 1
-                except Exception as exc:
-                    log.warning(
-                        "Email evidence ingestion failed for connector %s: %s",
-                        connector_id, exc,
-                    )
+            except Exception as exc:
+                if uses_gmail_api:
+                    result_error = "Verified Gmail evidence could not be persisted"
+                log.warning(
+                    "Email evidence ingestion failed for connector %s: %s",
+                    connector_id, exc,
+                )
+        with engine.begin() as conn2:
+            if uses_gmail_api and not result_error:
+                gmail_checkpoint = now_ts
+            if uses_gmail_api:
+                conn2.execute(
+                    observer_connectors.update()
+                    .where(observer_connectors.c.id == connector_id,
+                           observer_connectors.c.last_authorized_at == row["last_authorized_at"],
+                           observer_connectors.c.state.in_(("CONNECTED", "MONITORING", "DEGRADED")))
+                    .values(state="DEGRADED" if result_error else "MONITORING",
+                            last_poll_at=now_ts, last_error=result_error, updated_at=now_ts)
+                )
             # Schedule next poll and advance the UID cursor.
             conn2.execute(
                 connector_poll_state.update()
-                .where(connector_poll_state.c.connector_id == connector_id)
+                .where(connector_poll_state.c.connector_id == connector_id,
+                       connector_poll_state.c.next_poll_at == row["next_poll_at"])
                 .values(
                     next_poll_at=int(time.time()) + interval,
                     uid_validity=uid_validity,
-                    last_uid=max_uid_seen if max_uid_seen > stored_last_uid else stored_last_uid,
-                    consecutive_errors=0 if not result_error else
-                    (conn2.execute(
-                        select(connector_poll_state.c.consecutive_errors).where(
-                            connector_poll_state.c.connector_id == connector_id
-                        )
-                    ).scalar() or 0) + 1,
-                    last_error=result_error,
+                    last_uid=str(max_uid_seen) if max_uid_seen else None,
+                    last_seen_timestamp=gmail_checkpoint,
+                    consecutive_errors=row["consecutive_errors"] + 1 if result_error else 0,
                     updated_at=int(time.time()),
                 )
             )
@@ -471,9 +538,8 @@ async def observer_email_worker(app, stopped):
             await asyncio.to_thread(poll_email_connectors, app)
         except Exception:
             log.warning("Email observer worker failed")
-        # Event-driven: IDLE blocks internally; sleep briefly between cycles.
         try:
-            await asyncio.wait_for(stopped.wait(), timeout=30)
+            await asyncio.wait_for(stopped.wait(), timeout=GMAIL_ACTIVE_POLL_SECONDS)
         except TimeoutError:
             pass
 
