@@ -13,6 +13,7 @@ from checkout.agentic_storage import (
     amount_reservations,
     audit,
     evidence_consumption,
+    merchants,
     orders,
     reference_checkout_orders,
     settlement_states,
@@ -173,6 +174,16 @@ def settle_bank_reference_checkout(conn, *, merchant_id, account_id, upi_id, ale
     conn.execute(audit.insert().values(
         merchant_id=merchant_id, order_id=order["id"], event="PAYMENT_SETTLED", created=now,
     ))
+    callback_url = conn.scalar(select(merchants.c.callback_url).where(merchants.c.id == merchant_id))
+    if callback_url:
+        from checkout.agentic_api import enqueue_callback
+
+        enqueue_callback(conn, order["id"], merchant_id, callback_url, "PAYMENT_MATCHED", {
+            "order_id": order["id"],
+            "amount_paise": order["amount_minor"],
+            "transaction_reference": alert["reference"],
+            "observation_timestamp": alert["sent_at"],
+        }, now)
     return True
 
 
