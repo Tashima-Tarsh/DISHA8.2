@@ -47,6 +47,8 @@ MAX_RETRIES = 5
 BACKOFF_BASE_SECONDS = 5
 RATE_LIMIT_HEADER = "Retry-After"
 
+GOOGLE_MAIL_PROVIDERS = frozenset({"gmail", "google_workspace"})
+
 OAUTH_SCOPES = {
     "gmail": "https://www.googleapis.com/auth/gmail.readonly",
     "google_workspace": "https://www.googleapis.com/auth/gmail.readonly",
@@ -81,7 +83,7 @@ PROVIDER_REGISTRY: dict[str, ProviderConfig] = {
         auth_type="oauth2",
         oauth_auth_url="https://accounts.google.com/o/oauth2/v2/auth",
         oauth_token_url="https://oauth2.googleapis.com/token",
-        idle_supported=True,
+        idle_supported=False,
         discovery_domains=("gmail.com", "googlemail.com"),
         notes="OAuth2 required; app passwords only for legacy accounts",
     ),
@@ -90,7 +92,7 @@ PROVIDER_REGISTRY: dict[str, ProviderConfig] = {
         imap_host="imap.gmail.com", auth_type="oauth2",
         oauth_auth_url="https://accounts.google.com/o/oauth2/v2/auth",
         oauth_token_url="https://oauth2.googleapis.com/token",
-        idle_supported=True,
+        idle_supported=False,
         discovery_domains=(),
         notes="OAuth2 via Workspace administrator-consented client",
     ),
@@ -186,7 +188,10 @@ class ProviderCredentialManager:
             secret_arn = os.getenv(env_prefix + "SECRET_ARN")
             if secret_arn:
                 creds = self._fetch_secret(secret_arn)
-        self._cache[provider] = creds
+            elif provider == "google_workspace" and not (client_id or client_secret):
+                creds = self.get_credentials("gmail")
+        if creds is not None:
+            self._cache[provider] = creds
         if creds is None:
             log.warning("No central credentials configured for provider %s", provider)
         return creds

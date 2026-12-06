@@ -153,6 +153,11 @@ daace_key="arn:aws:kms:$AWS_REGION:$PROD_AWS_ACCOUNT:key/36bda3d0-67ef-4707-bfe1
 mailbox_client="${PROD_MERCHANT_GOOGLE_CLIENT_ID:-}"
 mailbox_secret="${PROD_MERCHANT_GOOGLE_SECRET_ARN:-}"
 mailbox_senders="${PROD_MERCHANT_GOOGLE_BANK_SENDERS:-}"
+observer_gmail_secret="${PROD_EMAIL_OBSERVER_GMAIL_SECRET_ARN:-}"
+if [[ -n "$observer_gmail_secret" && "$observer_gmail_secret" != "arn:aws:secretsmanager:$AWS_REGION:$PROD_AWS_ACCOUNT:secret:/disha8-2/production/runtime/email-observer-gmail-oauth-"* ]]; then
+  echo "::error::The Gmail observer requires its scoped production runtime secret ARN"
+  exit 1
+fi
 if [[ -n "$mailbox_client$mailbox_secret$mailbox_senders" ]]; then
   [[ -n "$mailbox_client" && -n "$mailbox_senders" && "$mailbox_secret" == "arn:aws:secretsmanager:$AWS_REGION:$PROD_AWS_ACCOUNT:secret:/disha8-2/production/runtime/merchant-google-oauth-"* ]] || {
     echo "::error::Merchant OAuth requires a client ID, approved senders and the scoped runtime secret ARN"
@@ -204,6 +209,12 @@ for k in "${components[@]}"; do
       .containerDefinitions |= map(if .name=="agentic" then
         .environment = ((.environment // [] | map(select(.name!="DISHA_AWS_MONITORING_ROLE_ARN"))) +
           [{name:"DISHA_AWS_MONITORING_ROLE_ARN",value:$monitoring_role}])
+      else . end)
+    else . end) |
+    (if $name=="agentic" and $ENV.PROD_EMAIL_OBSERVER_GMAIL_SECRET_ARN != null and $ENV.PROD_EMAIL_OBSERVER_GMAIL_SECRET_ARN != "" then
+      .containerDefinitions |= map(if .name=="agentic" then
+        .environment = ((.environment // [] | map(select(.name!="EMAIL_OBSERVER_GMAIL_SECRET_ARN"))) +
+          [{name:"EMAIL_OBSERVER_GMAIL_SECRET_ARN",value:$ENV.PROD_EMAIL_OBSERVER_GMAIL_SECRET_ARN}])
       else . end)
     else . end) |
     (if $name=="agentic" and $mailbox_secret!="" then

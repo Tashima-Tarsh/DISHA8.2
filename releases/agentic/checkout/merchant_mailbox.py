@@ -93,13 +93,16 @@ class _NoRedirect(HTTPRedirectHandler):
         return None
 
 
-def _google(url, *, data=None, access=None):
+def _google(url, *, data=None, access=None, response_limit=65536):
     headers = {"Accept": "application/json"}
     if access:
         headers["Authorization"] = f"Bearer {access}"
     request = OutboundRequest(url, data=urlencode(data).encode() if data else None, headers=headers)
     with build_opener(_NoRedirect()).open(request, timeout=8) as response:
-        return json.loads(response.read(65536))
+        body = response.read(response_limit + 1)
+        if len(body) > response_limit:
+            raise ValueError("Google API response exceeded the size limit")
+        return json.loads(body)
 
 
 def _token(**params):
