@@ -31,6 +31,9 @@ from checkout.agentic_api import (
 )
 from checkout.agentic_storage import (
     accounts,
+    connector_evidence,
+    connector_poll_state,
+    observer_connectors,
     merchant_mailboxes,
     agent_sessions,
     callback_outbox,
@@ -177,13 +180,15 @@ def merchant_overview(request: Request, identity: Merchant) -> dict[str, Any]:
 
 @router.get("/merchant/email-observer/status", response_model=dict)
 def merchant_email_observer(request: Request, identity: Merchant) -> dict[str, Any]:
-    """Expose only the observer assigned to the authenticated merchant's account."""
+    """Expose the observer assigned to the authenticated merchant's account."""
     with request.app.state.engine.connect() as conn:
-        row = conn.execute(select(email_test_config.c.status, email_test_config.c.last_poll,
-            accounts.c.vpa).join(accounts, accounts.c.id == email_test_config.c.account_id)
-            .where(accounts.c.merchant_id == identity)).mappings().first()
-    return {"is_configured": row is not None, "status": row["status"] if row else "NOT_CONFIGURED",
-            "last_sync_timestamp": row["last_poll"] if row else None,
+        row = conn.execute(select(observer_connectors.c.state,
+            observer_connectors.c.last_poll_at,
+            accounts.c.vpa).join(accounts, accounts.c.id == observer_connectors.c.account_id)
+            .where(observer_connectors.c.merchant_id == identity,
+                   observer_connectors.c.mode == "EMAIL")).mappings().first()
+    return {"is_configured": row is not None, "status": row["state"] if row else "NOT_CONFIGURED",
+            "last_sync_timestamp": row["last_poll_at"] if row else None,
             "receiving_vpa": row["vpa"] if row else None}
 
 
