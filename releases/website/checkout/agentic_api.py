@@ -499,6 +499,16 @@ def require_open_checkout(order):
         raise HTTPException(410, "Checkout closed")
 
 
+def checkout_observation(request: Request, order_id: str):
+    """Internal: verify and return checkout info for live observation."""
+    expected = checkout_info(request, order_id)
+    if expected["status"] not in {"AWAITING_PAYMENT", "PENDING"}:
+        raise HTTPException(410, "Checkout closed")
+    if expected["expires"] <= now():
+        raise HTTPException(410, "Checkout expired")
+    return expected
+
+
 @router.get("/checkout/{order_id}")
 def checkout_info(request: Request, order_id: str):
     with request.app.state.engine.connect() as conn:
