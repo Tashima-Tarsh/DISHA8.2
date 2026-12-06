@@ -1,3 +1,5 @@
+import json
+
 import pytest
 from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
@@ -212,6 +214,7 @@ def test_no_input_and_unique_discount_reservations(api, ready_mailbox):
 def test_repeated_exact_amount_requires_distinct_authenticated_order_reference(api, ready_mailbox):
     from checkout.agentic_api import now
     from checkout.agentic_settle import settle_bank_reference_checkout
+    from checkout.agentic_storage import callback_outbox
 
     client, engine, _ = api
     headers = merchant(client, "Reference checkout merchant")
@@ -232,12 +235,28 @@ def test_repeated_exact_amount_requires_distinct_authenticated_order_reference(a
              "order_reference": first["payment_reference"], "sent_at": timestamp}
     with engine.begin() as conn:
         merchant_id = conn.scalar(select(accounts.c.merchant_id).where(accounts.c.id == account_id))
+        callback_url = "https://merchant.example/callback"
+        conn.execute(merchants.update().where(merchants.c.id == merchant_id).values(callback_url=callback_url))
         context = dict(merchant_id=merchant_id, account_id=account_id, upi_id=first["upi_id"], now=timestamp)
         assert not settle_bank_reference_checkout(conn, alert=dict(alert, amount_minor=102), **context)
         assert not settle_bank_reference_checkout(conn, alert=dict(alert, order_reference="wrong"), **context)
         assert not settle_bank_reference_checkout(conn, alert=alert, **dict(context, upi_id="other@example"))
+        assert conn.scalar(select(callback_outbox.c.id)) is None
         assert settle_bank_reference_checkout(conn, alert=alert, **context)
+        assert not settle_bank_reference_checkout(conn, alert=alert, **context)
         assert not settle_bank_reference_checkout(conn, alert=dict(alert, order_reference=second["payment_reference"]), **context)
+        callback = conn.execute(select(callback_outbox)).mappings().one()
+        assert (callback["order_id"], callback["merchant_id"], callback["callback_url"]) == (
+            first["id"], merchant_id, callback_url,
+        )
+        assert json.loads(callback["payload_json"]) == {
+            "event_type": "PAYMENT_MATCHED",
+            "order_id": first["id"],
+            "amount_paise": 101,
+            "transaction_reference": alert["reference"],
+            "observation_timestamp": timestamp,
+            "timestamp": timestamp,
+        }
     first_status = client.get("/api/checkout/order/" + first["id"]).json()
     second_status = client.get("/api/checkout/order/" + second["id"]).json()
     assert (first_status["status"], first_status["rrn"]) == ("PAID", alert["reference"])
