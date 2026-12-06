@@ -440,3 +440,4 @@ def test_registration_requires_email_and_atomically_associates_mailbox(api):
         assert row["refresh_cipher"] is None
         assert len(conn.execute(select(accounts)).all()) == 1
         assert len(conn.execute(select(agent_sessions)).all()) == 1
+
