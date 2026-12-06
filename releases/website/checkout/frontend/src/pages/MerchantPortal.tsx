@@ -41,6 +41,17 @@ async function merchantApiRequest<T>(
   return apiRequest<T>(`https://merchant.disha8-2.thenitishkr.in/api${path}`, () => Promise.resolve(token), options)
 }
 
+// Unified observer connectors (EMAIL / OCR / HYBRID) on the agentic backend.
+async function observerApiRequest<T>(
+  path: string,
+  getToken: () => Promise<string | null>,
+  options: RequestInit = {},
+): Promise<T> {
+  const token = await getToken()
+  if (!token) throw new ApiError(401, 'Merchant session unavailable. Please sign in again.')
+  return apiRequest<T>(`https://merchant.disha8-2.thenitishkr.in/api/v1/connectors${path}`, () => Promise.resolve(token), options)
+}
+
 type MerchantTab = 'overview' | 'payments' | 'ledger' | 'upi' | 'android' | 'agents' | 'daace' | 'support'
 
 interface OverviewData {
@@ -234,6 +245,18 @@ export const MerchantPortal: React.FC = () => {
   const [accountNumber, setAccountNumber] = useState('')
   const [mobile, setMobile] = useState('')
   const [accountType, setAccountType] = useState('MERCHANT')
+
+  // OCR document observer state (unified connector API)
+  const [ocrSourceType, setOcrSourceType] = useState('bank_statement')
+  const [ocrSourceName, setOcrSourceName] = useState('')
+  const [ocrSourceEndpoint, setOcrSourceEndpoint] = useState('')
+  const [ocrEngine, setOcrEngine] = useState<'paddleocr' | 'doctr'>('paddleocr')
+  const [ocrLanguages, setOcrLanguages] = useState('en')
+  const [ocrConnectorId, setOcrConnectorId] = useState<string | null>(null)
+  const [ocrSourceId, setOcrSourceId] = useState<string | null>(null)
+  const [connectorStatus, setConnectorStatus] = useState<{ state: string; last_error: string | null } | null>(null)
+  const [ocrBusy, setOcrBusy] = useState(false)
+  const [statusBusy, setStatusBusy] = useState(false)
 
   // Android Workspace state
 
@@ -443,6 +466,65 @@ export const MerchantPortal: React.FC = () => {
       setStatusNotice(err instanceof Error ? err.message : 'Failed to register UPI account.')
     } finally {
       setRegistrationBusy(false)
+    }
+  }
+
+  const handleRegisterOcrSource = async () => {
+    setOcrBusy(true)
+    setStatusNotice('')
+    try {
+      const result = await observerApiRequest<{ connector_id: string; source_id: string; state: string; ocr_engine: string }>('/ocr/connect', getToken, {
+        method: 'POST',
+        body: JSON.stringify({
+          account_id: selectedAccountId,
+          source_type: ocrSourceType,
+          source_name: ocrSourceName,
+          source_endpoint: ocrSourceEndpoint || undefined,
+          prefer_engine: ocrEngine,
+          languages: ocrLanguages,
+        }),
+      })
+      setOcrConnectorId(result.connector_id)
+      setOcrSourceId(result.source_id)
+      setStatusNotice(`OCR source registered (${result.ocr_engine}). Connector ${result.state}.`)
+      refreshAll()
+    } catch (err) {
+      setStatusNotice(err instanceof Error ? err.message : 'OCR source registration failed.')
+    } finally {
+      setOcrBusy(false)
+    }
+  }
+
+  const handleFetchConnectorStatus = async () => {
+    if (!ocrConnectorId) return
+    setStatusBusy(true)
+    setStatusNotice('')
+    try {
+      const result = await observerApiRequest<{ state: string; provider: string | null; mode: string; last_error: string | null; certified: boolean }>(`/${ocrConnectorId}/status`, getToken)
+      setConnectorStatus({ state: result.state, last_error: result.last_error })
+      setStatusNotice(`Connector ${result.state}${result.last_error ? ' — ' + result.last_error : ''}.`)
+    } catch (err) {
+      setStatusNotice(err instanceof Error ? err.message : 'Connector status check failed.')
+    } finally {
+      setStatusBusy(false)
+    }
+  }
+
+  const handleRevokeConnector = async () => {
+    if (!ocrConnectorId || !window.confirm('Revoke this connector and delete its credentials?')) return
+    setStatusBusy(true)
+    setStatusNotice('')
+    try {
+      await observerApiRequest<null>(`/${ocrConnectorId}`, getToken, { method: 'DELETE' })
+      setOcrConnectorId(null)
+      setOcrSourceId(null)
+      setConnectorStatus(null)
+      setStatusNotice('Connector revoked and credentials deleted.')
+      refreshAll()
+    } catch (err) {
+      setStatusNotice(err instanceof Error ? err.message : 'Connector revocation failed.')
+    } finally {
+      setStatusBusy(false)
     }
   }
 
@@ -916,6 +998,93 @@ export const MerchantPortal: React.FC = () => {
                     {observerQ.data?.last_sync_timestamp && <p className="text-xs text-[#525B58]">Last sync: {formatDateTimeIN(observerQ.data.last_sync_timestamp)}</p>}
                   </div>
                 </div>
+              </div>
+              <div className="disha-card p-6 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h3 className="disha-saas-heading text-base font-bold text-[#1C2120]">OCR Document Observer</h3>
+                    <p className="text-xs text-[#525B58]">Authorized bank-generated documents only. OCR does not establish bank connectivity.</p>
+                  </div>
+                </div>
+                <form onSubmit={(e) => { e.preventDefault(); void handleRegisterOcrSource() }} className="grid grid-cols-1 sm:grid-cols-4 gap-3 space-y-2 sm:space-y-0">
+                  <select
+                    value={ocrSourceType}
+                    onChange={(e) => setOcrSourceType(e.target.value)}
+                    className="px-3 py-2 rounded-lg bg-[#FAF8F4] border border-[#E5E0D5] text-xs"
+                  >
+                    <option value="bank_statement">Bank statement</option>
+                    <option value="transaction_report">Transaction report</option>
+                    <option value="credit_record">Credit record</option>
+                    <option value="table_image">Transaction image</option>
+                  </select>
+                  <input
+                    required
+                    value={ocrSourceName}
+                    onChange={(e) => setOcrSourceName(e.target.value)}
+                    placeholder="Source name"
+                    className="px-3 py-2 rounded-lg bg-[#FAF8F4] border border-[#E5E0D5] text-xs"
+                  />
+                  <input
+                    value={ocrSourceEndpoint}
+                    onChange={(e) => setOcrSourceEndpoint(e.target.value)}
+                    placeholder="Authorized source endpoint (optional)"
+                    className="px-3 py-2 rounded-lg bg-[#FAF8F4] border border-[#E5E0D5] text-xs"
+                  />
+                  <select
+                    value={ocrEngine}
+                    onChange={(e) => setOcrEngine(e.target.value as 'paddleocr' | 'doctr')}
+                    className="px-3 py-2 rounded-lg bg-[#FAF8F4] border border-[#E5E0D5] text-xs"
+                  >
+                    <option value="paddleocr">PaddleOCR</option>
+                    <option value="doctr">docTR</option>
+                  </select>
+                  <input
+                    value={ocrLanguages}
+                    onChange={(e) => setOcrLanguages(e.target.value)}
+                    placeholder="Languages (e.g. en,hi)"
+                    className="px-3 py-2 rounded-lg bg-[#FAF8F4] border border-[#E5E0D5] text-xs"
+                  />
+                  <button
+                    type="submit"
+                    disabled={ocrBusy || !selectedAccountId}
+                    className="sm:col-span-4 py-2 rounded-lg text-xs font-bold bg-[#065F46] hover:bg-[#08785C] text-white disabled:opacity-50"
+                  >
+                    {ocrBusy ? 'Registering…' : 'Register OCR Source'}
+                  </button>
+                  {ocrConnectorId && (
+                    <div className="sm:col-span-4 p-3 rounded-lg bg-[#FAF8F4] border border-[#E5E0D5] text-xs space-y-1">
+                      <p className="font-mono truncate">{ocrConnectorId}</p>
+                      <p className="font-mono truncate text-[#525B58]">source {ocrSourceId ?? '-'}</p>
+                    </div>
+                  )}
+                  <div className="sm:col-span-4 flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={statusBusy || !ocrConnectorId}
+                      onClick={handleFetchConnectorStatus}
+                      className="px-3 py-2 rounded-lg text-xs font-semibold bg-[#FAF8F4] border border-[#E5E0D5] disabled:opacity-50"
+                    >
+                      {statusBusy ? 'Checking…' : 'Connector Status'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={statusBusy || !ocrConnectorId}
+                      onClick={handleRevokeConnector}
+                      className="px-3 py-2 rounded-lg text-xs font-semibold bg-[#FEF3C7] border border-[#E5E0D5] text-[#B45309] disabled:opacity-50"
+                    >
+                      Revoke
+                    </button>
+                  </div>
+                  {connectorStatus && (
+                    <div className="sm:col-span-4 p-2.5 rounded-lg text-xs">
+                      <div className="flex items-center gap-1">
+                        <span className={`w-1.5 h-1.5 rounded-full ${connectorStatus.state === 'CONNECTED' ? 'bg-[#065F46]' : connectorStatus.state === 'TOKEN_EXPIRED' || connectorStatus.state === 'ERROR' ? 'bg-[#BE123C]' : 'bg-[#B45309]'}`} />
+                        <span className="font-semibold">{connectorStatus.state}</span>
+                      </div>
+                      {connectorStatus.last_error && <p className="text-[#525B58]">{connectorStatus.last_error}</p>}
+                    </div>
+                  )}
+                </form>
               </div>
               <div className="disha-card p-6 space-y-4">
                 <div className="flex items-center justify-between">

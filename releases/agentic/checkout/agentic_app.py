@@ -27,6 +27,8 @@ from checkout.agentic_onboarding import router as onboarding_router
 from checkout.merchant_auth import router as merchant_auth_router
 from checkout.saas_intel_api import router as saas_intel_router
 from checkout.email_test_pilot import router as email_test_router, poll_loop
+from checkout.observer_api import router as observer_api_router
+from checkout.observer_workers import observer_email_worker, observer_ocr_worker
 from checkout import agentic_daace
 from checkout.api_activity import ApiActivity
 from checkout.dacp import DACP
@@ -224,6 +226,8 @@ async def lifespan(app):
         )
         email_task = asyncio.create_task(poll_loop(app, stopped))
         merchant_mailbox_task = asyncio.create_task(merchant_mailbox_loop(app, stopped))
+        observer_email_task = asyncio.create_task(observer_email_worker(app, stopped))
+        observer_ocr_task = asyncio.create_task(observer_ocr_worker(app, stopped))
         reaper_task = asyncio.create_task(reap_daace_timeouts(engine, stopped))
         worker_task = asyncio.create_task(
             _execution_worker_loop(app.state.execution_worker, engine, stopped)
@@ -237,6 +241,8 @@ async def lifespan(app):
             stopped.set()
             await merchant_mailbox_task
             await email_task
+            await observer_email_task
+            await observer_ocr_task
             await reaper_task
             await worker_task
             await callback_worker_task
@@ -273,6 +279,7 @@ app.include_router(merchant_auth_router)
 app.include_router(merchant_mailbox_router)
 app.include_router(saas_intel_router)
 app.include_router(email_test_router)
+app.include_router(observer_api_router)
 app.include_router(dacp_router)
 app.state.api_activity = ApiActivity()
 
