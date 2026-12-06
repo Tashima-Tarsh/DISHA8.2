@@ -5,6 +5,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from threading import Lock
+from typing import Optional
 
 import boto3
 from botocore.config import Config
@@ -167,3 +168,75 @@ def billing():
 
 def credits():
     return _cached(_credits, 900)
+
+
+# ---------------------------------------------------------------------------
+# Observer control-plane CloudWatch metrics
+# ---------------------------------------------------------------------------
+
+OBSERVER_NAMESPACE = "DISHA82/Observer"
+
+
+def put_observer_metrics(metric_data: list[dict]) -> dict:
+    """Publish connector/observer health metrics to CloudWatch.
+
+    Each metric_data entry: {MetricName, Dimensions, Value, Unit, Timestamp?}.
+    Dimensions must include MerchantId and ConnectorMode for tenant isolation.
+    Returns the CloudWatch response or an unavailable status when the
+    monitoring role is not configured.
+    """
+    if os.getenv("DISHA_AWS_MONITORING_ROLE_ARN") != ROLE:
+        return {"status": "UNAVAILABLE", "reason": "Monitoring role not configured"}
+    try:
+        session = _session()
+        cw = _client(session, "cloudwatch")
+        # CloudWatch accepts max 20 metrics per call.
+        for start in range(0, len(metric_data), 20):
+            batch = metric_data[start:start + 20]
+            cw.put_metric_data(Namespace=OBSERVER_NAMESPACE, MetricData=batch)
+        return {"status": "QUERIED", "published": len(metric_data)}
+    except _ERRORS as error:
+        return {"status": "UNAVAILABLE", "reason": _reason(error)}
+
+
+def observer_health_metric(merchant_id: str, mode: str, state: str,
+                           latency_ms: Optional[float] = None,
+                           poll_interval: Optional[int] = None) -> list[dict]:
+    """Build a standard set of observer health metrics for one connector."""
+    now_ts = time.time()
+    base_dims = [{"Name": "MerchantId", "Value": merchant_id},
+                 {"Name": "ConnectorMode", "Value": mode}]
+    metrics = [
+        {
+            "MetricName": "ConnectorState",
+            "Dimensions": base_dims,
+            "Value": 1.0,
+            "Unit": "Count",
+            "Timestamp": now_ts,
+        },
+        {
+            "MetricName": "ConnectorStateValue",
+            "Dimensions": base_dims + [{"Name": "State", "Value": state}],
+            "Value": 1.0,
+            "Unit": "Count",
+            "Timestamp": now_ts,
+        },
+    ]
+    if latency_ms is not None:
+        metrics.append({
+            "MetricName": "PollLatencyMs",
+            "Dimensions": base_dims,
+            "Value": float(latency_ms),
+            "Unit": "Milliseconds",
+            "Timestamp": now_ts,
+        })
+    if poll_interval is not None:
+        metrics.append({
+            "MetricName": "PollIntervalSeconds",
+            "Dimensions": base_dims,
+            "Value": float(poll_interval),
+            "Unit": "Seconds",
+            "Timestamp": now_ts,
+        })
+    return metrics
+

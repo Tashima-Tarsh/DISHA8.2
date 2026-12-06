@@ -498,6 +498,199 @@ refund_requests = Table(
 )
 
 # ============================================================================
+# OBSERVER CONTROL PLANE — Universal Email & OCR Merchant Connector
+# Centralized, multi-tenant connector state for email and OCR observation.
+# One connector row per (merchant_id, account_id, mode). Tenant isolation is
+# enforced by the composite (merchant_id, account_id) foreign key.
+# Connector states: NOT_CONFIGURED, AUTHORIZATION_REQUIRED, CONNECTING,
+# CONNECTED, MONITORING, DEGRADED, TOKEN_EXPIRED, REAUTHORIZATION_REQUIRED,
+# SOURCE_UNSUPPORTED, ERROR, REVOKED.
+# Observation modes: EMAIL, OCR, HYBRID.
+# ============================================================================
+
+OBSERVER_CONNECTOR_STATES = (
+    "NOT_CONFIGURED", "AUTHORIZATION_REQUIRED", "CONNECTING", "CONNECTED",
+    "MONITORING", "DEGRADED", "TOKEN_EXPIRED", "REAUTHORIZATION_REQUIRED",
+    "SOURCE_UNSUPPORTED", "ERROR", "REVOKED",
+)
+OBSERVER_MODES = ("EMAIL", "OCR", "HYBRID")
+EMAIL_PROVIDERS = (
+    "gmail", "google_workspace", "outlook", "microsoft_365", "yahoo",
+    "zoho", "fastmail", "icloud", "custom_imap",
+)
+
+observer_connectors = Table(
+    "ap_observer_connectors", metadata,
+    Column("id", String(48), primary_key=True),
+    Column("merchant_id", String(32), nullable=False, index=True),
+    Column("account_id", String(32), nullable=False, index=True),
+    Column("mode", String(16), nullable=False, server_default=text("'EMAIL'")),
+    Column("provider", String(32), nullable=True),
+    Column("state", String(32), nullable=False, server_default=text("'NOT_CONFIGURED'")),
+    Column("auth_provider", String(32), nullable=True),
+    Column("discovered_host", String(255), nullable=True),
+    Column("discovered_port", Integer, nullable=True),
+    Column("discovery_method", String(32), nullable=True),
+    Column("email_address", String(254), nullable=True),
+    Column("last_authorized_at", BigInteger, nullable=True),
+    Column("last_connected_at", BigInteger, nullable=True),
+    Column("last_poll_at", BigInteger, nullable=True),
+    Column("last_sync_at", BigInteger, nullable=True),
+    Column("last_error", Text, nullable=True),
+    Column("retry_count", Integer, nullable=False, server_default=text("0")),
+    Column("max_retries", Integer, nullable=False, server_default=text("5")),
+    Column("backoff_until", BigInteger, nullable=True),
+    Column("cursor_key", String(128), nullable=True),
+    Column("cursor_value", String(255), nullable=True),
+    Column("upstream_sha", String(64), nullable=True),
+    Column("license_reviewed", Boolean, nullable=False, server_default=text("FALSE")),
+    Column("certified", Boolean, nullable=False, server_default=text("FALSE")),
+    Column("created_at", BigInteger, nullable=False),
+    Column("updated_at", BigInteger, nullable=False),
+    ForeignKeyConstraint(
+        ["merchant_id", "account_id"], ["ap_accounts.merchant_id", "ap_accounts.id"],
+        ondelete="CASCADE",
+    ),
+    UniqueConstraint("merchant_id", "account_id", "mode", name="uq_observer_connector_mode"),
+)
+
+connector_credentials = Table(
+    "ap_connector_credentials", metadata,
+    Column("connector_id", String(48), ForeignKey("ap_observer_connectors.id", ondelete="CASCADE"), primary_key=True),
+    Column("encrypted_refresh_token", Text, nullable=True),
+    Column("encrypted_access_token", Text, nullable=True),
+    Column("encrypted_app_password", Text, nullable=True),
+    Column("token_type", String(32), nullable=True),
+    Column("token_expires_at", BigInteger, nullable=True),
+    Column("scopes", Text, nullable=True),
+    Column("created_at", BigInteger, nullable=False),
+    Column("updated_at", BigInteger, nullable=False),
+)
+
+connector_poll_state = Table(
+    "ap_connector_poll_state", metadata,
+    Column("connector_id", String(48), ForeignKey("ap_observer_connectors.id", ondelete="CASCADE"), primary_key=True),
+    Column("mailbox", String(254), nullable=True),
+    Column("uid_validity", String(64), nullable=True),
+    Column("last_uid", String(64), nullable=True),
+    Column("last_seen_timestamp", BigInteger, nullable=True),
+    Column("next_poll_at", BigInteger, nullable=False, server_default="0"),
+    Column("poll_interval_seconds", Integer, nullable=False, server_default=text("120")),
+    Column("idle_supported", Boolean, nullable=False, server_default=text("FALSE")),
+    Column("consecutive_errors", Integer, nullable=False, server_default=text("0")),
+    Column("rate_limit_reset_at", BigInteger, nullable=True),
+    Column("updated_at", BigInteger, nullable=False),
+)
+
+bank_parser_registry = Table(
+    "ap_bank_parser_registry", metadata,
+    Column("bank_code", String(16), primary_key=True),
+    Column("bank_name", String(120), nullable=False),
+    Column("country", String(8), nullable=False, server_default=text("'IN'")),
+    Column("documented_email_available", Boolean, nullable=False, server_default=text("FALSE")),
+    Column("parser_available", Boolean, nullable=False, server_default=text("FALSE")),
+    Column("authenticated_upi_credit_coverage", Boolean, nullable=False, server_default=text("FALSE")),
+    Column("production_certified", Boolean, nullable=False, server_default=text("FALSE")),
+    Column("parser_module", String(128), nullable=True),
+    Column("parser_version", String(32), nullable=True),
+    Column("source_repository", String(255), nullable=True),
+    Column("source_commit", String(64), nullable=True),
+    Column("license", String(64), nullable=True),
+    Column("supported_languages", Text, nullable=True),
+    Column("notes", Text, nullable=True),
+    Column("updated_at", BigInteger, nullable=False),
+)
+
+bank_capability = Table(
+    "ap_bank_capability", metadata,
+    Column("bank_code", String(16), ForeignKey("ap_bank_parser_registry.bank_code", ondelete="CASCADE"), primary_key=True),
+    Column("real_time_email_notification", Boolean, nullable=False, server_default=text("FALSE")),
+    Column("statement_only_email", Boolean, nullable=False, server_default=text("FALSE")),
+    Column("ocr_authorized_source", Boolean, nullable=False, server_default=text("FALSE")),
+    Column("documented_notification_format", Text, nullable=True),
+    Column("authentication_controls", Text, nullable=True),
+    Column("blocker", Text, nullable=True),
+    Column("certification_status", String(32), nullable=False, server_default=text("'NOT_CERTIFIED'")),
+    Column("updated_at", BigInteger, nullable=False),
+)
+
+ocr_sources = Table(
+    "ap_ocr_sources", metadata,
+    Column("id", String(48), primary_key=True),
+    Column("merchant_id", String(32), nullable=False, index=True),
+    Column("account_id", String(32), nullable=False, index=True),
+    Column("source_type", String(32), nullable=False),
+    Column("source_name", String(150), nullable=False),
+    Column("source_endpoint", String(512), nullable=True),
+    Column("authorized", Boolean, nullable=False, server_default=text("FALSE")),
+    Column("ocr_engine", String(32), nullable=False, server_default=text("'paddleocr'")),
+    Column("languages", Text, nullable=True),
+    Column("last_ingested_at", BigInteger, nullable=True),
+    Column("created_at", BigInteger, nullable=False),
+    Column("updated_at", BigInteger, nullable=False),
+    ForeignKeyConstraint(
+        ["merchant_id", "account_id"], ["ap_accounts.merchant_id", "ap_accounts.id"],
+        ondelete="CASCADE",
+    ),
+)
+
+ocr_extractions = Table(
+    "ap_ocr_extractions", metadata,
+    Column("id", String(48), primary_key=True),
+    Column("source_id", String(48), ForeignKey("ap_ocr_sources.id", ondelete="CASCADE"), nullable=False, index=True),
+    Column("document_type", String(64), nullable=False),
+    Column("bank_code", String(16), nullable=True),
+    Column("engine_used", String(32), nullable=False),
+    Column("amount_paise", Integer, nullable=True),
+    Column("currency", String(8), nullable=True),
+    Column("rrn", String(128), nullable=True),
+    Column("upi_id", String(321), nullable=True),
+    Column("account_identifier", String(128), nullable=True),
+    Column("transaction_timestamp", BigInteger, nullable=True),
+    Column("credit_debit", String(16), nullable=True),
+    Column("remarks", Text, nullable=True),
+    Column("evidence_digest", String(64), nullable=False),
+    Column("authenticity_verified", Boolean, nullable=False, server_default=text("FALSE")),
+    Column("receipt_image_hash", String(64), nullable=True),
+    Column("created_at", BigInteger, nullable=False),
+)
+
+connector_evidence = Table(
+    "ap_connector_evidence", metadata,
+    Column("id", String(48), primary_key=True),
+    Column("connector_id", String(48), ForeignKey("ap_observer_connectors.id", ondelete="CASCADE"), nullable=False, index=True),
+    Column("account_id", String(32), nullable=False, index=True),
+    Column("merchant_id", String(32), nullable=False, index=True),
+    Column("source_type", String(16), nullable=False),
+    Column("amount_paise", Integer, nullable=False),
+    Column("currency", String(8), nullable=False, server_default=text("'INR'")),
+    Column("rrn", String(128), nullable=True, index=True),
+    Column("upi_id", String(321), nullable=True),
+    Column("receiving_account_identifier", String(128), nullable=True),
+    Column("transaction_timestamp", BigInteger, nullable=False),
+    Column("credit_debit", String(16), nullable=False),
+    Column("checkout_reference", String(35), nullable=True),
+    Column("sender_authentication", Text, nullable=True),
+    Column("evidence_digest", String(64), nullable=False, unique=True, index=True),
+    Column("raw_reference", String(128), nullable=True),
+    Column("matched_daace_id", String(48), nullable=True, index=True),
+    Column("consumed", Boolean, nullable=False, server_default=text("FALSE")),
+    Column("observer_ingestion_timestamp", BigInteger, nullable=False),
+    Column("created_at", BigInteger, nullable=False),
+)
+
+connector_worker_assignments = Table(
+    "ap_connector_worker_assignments", metadata,
+    Column("id", String(48), primary_key=True),
+    Column("connector_id", String(48), ForeignKey("ap_observer_connectors.id", ondelete="CASCADE"), nullable=False, index=True),
+    Column("worker_id", String(48), nullable=False, index=True),
+    Column("worker_type", String(32), nullable=False),
+    Column("assigned_at", BigInteger, nullable=False),
+    Column("last_heartbeat", BigInteger, nullable=True),
+    Column("active", Boolean, nullable=False, server_default=text("TRUE")),
+)
+
+# ============================================================================
 # DAACE — DISHA Adaptive Agent Collection Engine
 # Durable collection state. One DAACE identity per accepted payment request.
 # Receiving-resource ownership is PostgreSQL-enforced via row locking and the
@@ -822,6 +1015,7 @@ def ensure_schema(engine):
             "ap_email_test_observations": {"order_reference": "VARCHAR(35)"},
             "ap_daace_instances": {"test_session_digest": "VARCHAR(48)", "financially_verified": "BOOLEAN DEFAULT FALSE", "payment_status": "VARCHAR(32) DEFAULT 'PENDING'", "credit_confirmed": "BOOLEAN DEFAULT FALSE"},
             "ap_merchant_mailboxes": {"next_poll_at": "BIGINT NOT NULL DEFAULT 0", "last_poll_status": "VARCHAR(48)"},
+            "ap_observer_connectors": {"email_address": "VARCHAR(254)", "next_poll_at": "BIGINT NOT NULL DEFAULT 0"},
             "ap_dacp_adapter_registry": {"secret_arn": "VARCHAR(512)"},
         }.items():
             columns = {c["name"] for c in inspector.get_columns(table)}
