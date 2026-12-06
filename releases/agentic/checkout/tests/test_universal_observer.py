@@ -5,20 +5,25 @@ bank capability registry, observer engine credential encryption, OCR engine
 status (unavailable -> unsupported), and DAACE observer ingestion with
 mocked DAACE (no real provider connections, no live mailboxes).
 """
+import base64
 import hashlib
 import json
 import os
 import secrets
 import time
 from decimal import Decimal
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
+from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, select, text
 
-from checkout import agentic_daace
+from checkout import agentic_daace, observer_api, observer_workers
 from checkout.agentic_app import app
+from checkout.saas_intel_api import merchant_email_observer
 from checkout.agentic_storage import (
     accounts,
     daace_bank_evidence,
@@ -32,6 +37,7 @@ from checkout.agentic_storage import (
     ocr_sources,
 )
 from checkout.universal_email_observer import (
+    ProviderCredentialManager,
     UniversalEmailObserver,
     discover_provider,
     PROVIDER_REGISTRY,
@@ -100,7 +106,79 @@ def test_discover_gmail():
     assert r["provider"] == "gmail"
     assert r["imap_host"] == "imap.gmail.com"
     assert r["oauth_required"] is True
-    assert r["idle_supported"] is True
+    assert r["idle_supported"] is False
+
+
+def test_workspace_reuses_gmail_credentials_without_a_workspace_override(monkeypatch):
+    monkeypatch.setenv("EMAIL_OBSERVER_GMAIL_CLIENT_ID", "test-client")
+    monkeypatch.setenv("EMAIL_OBSERVER_GMAIL_CLIENT_SECRET", "test-secret")
+    for suffix in ("CLIENT_ID", "CLIENT_SECRET", "SECRET_ARN"):
+        monkeypatch.delenv(f"EMAIL_OBSERVER_GOOGLE_WORKSPACE_{suffix}", raising=False)
+    assert ProviderCredentialManager().get_credentials("google_workspace") == {
+        "client_id": "test-client", "client_secret": "test-secret",
+    }
+
+
+def test_google_callback_uses_persisted_mailbox_and_consumes_state(obs_setup, monkeypatch):
+    engine, merchant_id, account_id, now_ts = obs_setup
+    cipher = Fernet(Fernet.generate_key())
+    monkeypatch.setattr(app.state, "engine", engine, raising=False)
+    monkeypatch.setattr(app.state, "account_cipher", cipher, raising=False)
+    with engine.begin() as conn:
+        conn.execute(observer_connectors.insert().values(
+            id="google-mail", merchant_id=merchant_id, account_id=account_id,
+            mode="EMAIL", state="AUTHORIZATION_REQUIRED", provider="gmail",
+            email_address="merchant@example.test", created_at=now_ts, updated_at=now_ts,
+            oauth_state_hash=hashlib.sha256(b"test-state").hexdigest(),
+            oauth_state_expires_at=now_ts + 600,
+            oauth_verifier_cipher=cipher.encrypt(b"test-verifier").decode(),
+        ))
+    completion = MagicMock(return_value={"ok": True, "access_token": "test-access", "refresh_token": "test-refresh"})
+    monkeypatch.setattr(observer_api._email_observer, "complete_authorization", completion)
+    client = TestClient(app)
+    url = "/api/v1/connectors/email/callback?code=test-code&state=test-state"
+    result = client.get(url)
+    assert result.status_code == 200, result.text
+    assert result.json()["state"] == "CONNECTED"
+    assert completion.call_args.kwargs["expected_email"] == "merchant@example.test"
+    assert completion.call_args.kwargs["provider"] == "gmail"
+    assert client.get(url + "&email=other@example.test&provider=outlook").status_code == 401
+    completion.assert_called_once()
+
+    monkeypatch.setattr(observer_workers, "_fetch_google_messages", lambda *_: [])
+    monkeypatch.setattr(observer_workers, "_imap_connect_oauth", lambda *_: pytest.fail("Gmail must use the API"))
+    assert observer_workers.poll_email_connectors(app) == 0
+    with engine.connect() as conn:
+        assert conn.scalar(select(observer_connectors.c.state)) == "MONITORING"
+        assert conn.scalar(select(connector_poll_state.c.last_seen_timestamp)) >= now_ts
+    status = merchant_email_observer(SimpleNamespace(app=app), merchant_id)
+    assert status["status"] == "CONNECTED_MONITORING"
+    assert status["receiving_vpa"] == "merchant@okbank"
+    assert status["last_sync_timestamp"] >= now_ts
+    assert merchant_email_observer(SimpleNamespace(app=app), "another-merchant")["status"] == "NOT_CONFIGURED"
+
+
+def test_gmail_fetch_uses_original_bytes_and_follows_pages(monkeypatch):
+    original = b"From: alerts@slice.bank.in\r\nSubject: UPI alert\r\n\r\nOriginal bytes"
+    requested_pages = []
+
+    def google(url, *, access, **kwargs):
+        assert access == "test-access"
+        parsed = urlsplit(url)
+        assert parsed.netloc == "gmail.googleapis.com"
+        query = parse_qs(parsed.query)
+        if parsed.path.endswith("/messages"):
+            assert query["labelIds"] == ["INBOX"]
+            requested_pages.append(query.get("pageToken"))
+            if query.get("pageToken") is None:
+                return {"messages": [{"id": "one"}], "nextPageToken": "next"}
+            return {"messages": [{"id": "one"}]}
+        assert query["format"] == ["raw"]
+        return {"raw": base64.urlsafe_b64encode(original).decode().rstrip("="), "internalDate": "999000"}
+
+    monkeypatch.setattr(observer_workers, "_google", google)
+    assert observer_workers._fetch_google_messages("test-access", 990, 1000) == [(999, original)]
+    assert requested_pages == [None, ["next"]]
 
 
 def test_discover_outlook():

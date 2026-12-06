@@ -18,7 +18,7 @@ from datetime import datetime, timezone
 from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
-from sqlalchemy import func, select
+from sqlalchemy import case, func, select
 
 from checkout import aws_monitoring
 from checkout.android_bridge import android_bridge
@@ -31,8 +31,6 @@ from checkout.agentic_api import (
 )
 from checkout.agentic_storage import (
     accounts,
-    connector_evidence,
-    connector_poll_state,
     observer_connectors,
     merchant_mailboxes,
     agent_sessions,
@@ -180,15 +178,30 @@ def merchant_overview(request: Request, identity: Merchant) -> dict[str, Any]:
 
 @router.get("/merchant/email-observer/status", response_model=dict)
 def merchant_email_observer(request: Request, identity: Merchant) -> dict[str, Any]:
-    """Expose the observer assigned to the authenticated merchant's account."""
+    """Prefer a monitoring connector belonging to the authenticated merchant."""
     with request.app.state.engine.connect() as conn:
-        row = conn.execute(select(observer_connectors.c.state,
-            observer_connectors.c.last_poll_at,
-            accounts.c.vpa).join(accounts, accounts.c.id == observer_connectors.c.account_id)
+        row = conn.execute(select(
+            observer_connectors.c.state.label("status"),
+            observer_connectors.c.last_poll_at.label("last_poll"),
+            accounts.c.vpa,
+        ).join(accounts, (accounts.c.id == observer_connectors.c.account_id)
+               & (accounts.c.merchant_id == observer_connectors.c.merchant_id))
             .where(observer_connectors.c.merchant_id == identity,
-                   observer_connectors.c.mode == "EMAIL")).mappings().first()
-    return {"is_configured": row is not None, "status": row["state"] if row else "NOT_CONFIGURED",
-            "last_sync_timestamp": row["last_poll_at"] if row else None,
+                   observer_connectors.c.mode == "EMAIL")
+            .order_by(case((observer_connectors.c.state == "MONITORING", 0), else_=1),
+                      observer_connectors.c.last_poll_at.desc().nulls_last(),
+                      observer_connectors.c.id).limit(1)).mappings().first()
+        if row is None:
+            row = conn.execute(select(email_test_config.c.status, email_test_config.c.last_poll,
+                accounts.c.vpa).join(accounts, accounts.c.id == email_test_config.c.account_id)
+                .where(accounts.c.merchant_id == identity)
+                .order_by(email_test_config.c.last_poll.desc().nulls_last(), email_test_config.c.id)
+                .limit(1)).mappings().first()
+    status = row["status"] if row else "NOT_CONFIGURED"
+    if status == "MONITORING":
+        status = "CONNECTED_MONITORING"
+    return {"is_configured": row is not None, "status": status,
+            "last_sync_timestamp": row["last_poll"] if row else None,
             "receiving_vpa": row["vpa"] if row else None}
 
 
