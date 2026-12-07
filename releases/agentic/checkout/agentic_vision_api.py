@@ -10,7 +10,7 @@ from pathlib import Path
 from threading import BoundedSemaphore, Lock
 
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 from checkout.agentic_api import checkout_order, checkout_info, require_open_checkout, now
@@ -181,8 +181,59 @@ def _reserve_daace_vision_attempt():
         _daace_vision_attempts.append(stamp)
 
 
+_DIAGNOSTIC_EVENTS = frozenset({
+    "VISION_TRIGGERED", "VISION_UNSUPPORTED", "VISION_EXPIRED",
+    "VISION_PERMISSION_REQUESTED", "VISION_CAPTURE_STARTED", "VISION_CAPTURE_FAILED",
+    "VISION_SOURCE_REJECTED", "VISION_BROWSER_AWAY", "VISION_BROWSER_RETURNED",
+    "VISION_FRAME_SENT", "VISION_FRAME_FAILED", "VISION_HTTP_REJECTED", "VISION_STOPPED",
+})
+_diagnostic_lock = Lock()
+_diagnostic_times = deque()
+_diagnostic_seen = {}
+
+
+def _trace_key(daace_id):
+    return hashlib.sha256(daace_id.encode()).hexdigest()[:24]
+
+
+@router.post("/api/daace/{daace_id}/vision/diagnostic/{event}", status_code=204)
+def daace_vision_diagnostic(request: Request, daace_id: str, event: str):
+    require_same_origin(request)
+    if event not in _DIAGNOSTIC_EVENTS or not re.fullmatch(r"daace_[0-9a-f]{40}", daace_id):
+        raise HTTPException(404, "Diagnostic unavailable")
+    stamp = time.monotonic()
+    key = (_trace_key(daace_id), event)
+    with _diagnostic_lock:
+        while _diagnostic_times and _diagnostic_times[0][0] <= stamp - 120:
+            _, expired = _diagnostic_times.popleft()
+            _diagnostic_seen.pop(expired, None)
+        if key in _diagnostic_seen:
+            return Response(status_code=204)
+        if len(_diagnostic_times) >= 600:
+            raise HTTPException(429, "Diagnostic busy")
+        _diagnostic_seen[key] = stamp
+        _diagnostic_times.append((stamp, key))
+    with request.app.state.engine.connect() as conn:
+        instance = agentic_daace.get_daace(conn, daace_id)
+    if not instance:
+        raise HTTPException(404, "Diagnostic unavailable")
+    # Client reports are untrusted telemetry, not payment evidence.
+    _daace_vision_log.warning("DAACE_VISION_DIAGNOSTIC source=client ref=%s trace=%s event=%s",
+                              instance["public_identity"], key[0], event)
+    return Response(status_code=204)
+
+
 @router.post("/api/daace/{daace_id}/vision/receipt")
 async def daace_receipt_vision(request: Request, daace_id: str):
+    trace = _trace_key(daace_id) if re.fullmatch(r"daace_[0-9a-f]{40}", daace_id) else "invalid"
+    try:
+        return await _daace_receipt_vision_impl(request, daace_id, trace)
+    except HTTPException as exc:
+        _daace_vision_log.warning("DAACE_VISION_REJECTED source=server trace=%s status=%s", trace, exc.status_code)
+        raise
+
+
+async def _daace_receipt_vision_impl(request: Request, daace_id: str, trace: str):
     require_same_origin(request)
     if request.headers.get("content-type", "").split(";")[0] not in {"image/png", "image/jpeg", "image/webp"}:
         raise HTTPException(415, "Unsupported receipt format")
@@ -196,8 +247,10 @@ async def daace_receipt_vision(request: Request, daace_id: str):
             if len(data) + len(chunk) > MAX_BYTES:
                 raise HTTPException(413, "Receipt too large")
             data.extend(chunk)
+        _daace_vision_log.warning("DAACE_VISION_FRAME_RECEIVED source=server ref=%s trace=%s", expected["public_identity"], trace)
         try:
             analysis = await run_in_threadpool(analyze_live_frame, bytes(data))
+            _daace_vision_log.warning("DAACE_VISION_OCR_COMPLETED source=server ref=%s trace=%s", expected["public_identity"], trace)
         except ValueError:
             raise HTTPException(422, "Invalid receipt") from None
         except (subprocess.SubprocessError, OSError):
@@ -219,6 +272,6 @@ async def daace_receipt_vision(request: Request, daace_id: str):
     else:
         decision = "VISUAL_MATCH"
     # Do not retain images, OCR text, or raw transaction references.
-    _daace_vision_log.info("DAACE_RECEIPT_VISION ref=%s decision=%s", expected["public_identity"], decision)
+    _daace_vision_log.warning("DAACE_RECEIPT_VISION source=server ref=%s trace=%s decision=%s", expected["public_identity"], trace, decision)
     return {"decision": decision, "financially_verified": False,
             "checkout_changed": False, "media_retained": False}

@@ -81,3 +81,32 @@ def test_reject_malformed_id_and_body(client, monkeypatch):
     monkeypatch.setattr(vision, "MAX_BYTES", 2)
     assert client.post(PATH, headers=HEADERS, content=b"xxx").status_code == 413
     analyze.assert_not_called()
+
+
+def test_diagnostic_is_bounded_and_nonfinancial(client, caplog):
+    path = f"/api/daace/{ID}/vision/diagnostic/VISION_UNSUPPORTED"
+    vision._diagnostic_times.clear()
+    vision._diagnostic_seen.clear()
+    try:
+        assert client.post(path, headers=HEADERS).status_code == 204
+        assert client.post(path, headers=HEADERS).status_code == 204
+        assert caplog.text.count("event=VISION_UNSUPPORTED") == 1
+        assert "ref=DISHA-ABCDEF123456" in caplog.text
+        assert "source=client" in caplog.text
+        assert client.post(path, headers=dict(HEADERS, origin="https://example.invalid")).status_code == 403
+        assert client.post(path.replace("VISION_UNSUPPORTED", "PAYMENT_VERIFIED"), headers=HEADERS).status_code == 404
+    finally:
+        vision._diagnostic_times.clear()
+        vision._diagnostic_seen.clear()
+
+
+def test_server_trace_has_no_private_receipt_fields(client, caplog):
+    assert client.post(PATH, headers=HEADERS, content=b"fixture").status_code == 200
+    assert "DAACE_VISION_FRAME_RECEIVED" in caplog.text
+    assert "DAACE_VISION_OCR_COMPLETED" in caplog.text
+    assert "decision=VISUAL_MATCH" in caplog.text
+    assert MATCH["reference"] not in caplog.text
+    assert MATCH["payee"] not in caplog.text
+    assert client.post(PATH, headers=dict(HEADERS, origin="https://example.invalid"), content=b"x").status_code == 403
+    assert "DAACE_VISION_REJECTED" in caplog.text
+    assert "status=403" in caplog.text
