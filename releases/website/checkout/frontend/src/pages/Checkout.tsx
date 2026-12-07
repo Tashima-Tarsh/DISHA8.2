@@ -8,6 +8,7 @@ import { API_ORIGIN } from '../lib/api'
 import { formatINR } from '../lib/format'
 import { HimalayanScene } from '../components/checkout/HimalayanScene'
 import { SecurityEmblem3D } from '../components/checkout/SecurityEmblem3D'
+import { ReceiptVision } from '../components/checkout/ReceiptVision'
 
 interface DaaceInstance {
   id: string
@@ -144,7 +145,7 @@ export const Checkout: React.FC = () => {
     }
   }, [amountInput, startingTest])
 
-  const fetchDaace = useCallback(async () => {
+  const fetchDaace = useCallback(async (initial = false) => {
     if (!daaceId) {
       setStage('verify')
       setDaace(null)
@@ -153,7 +154,7 @@ export const Checkout: React.FC = () => {
       return
     }
     try {
-      setLoading(true)
+      if (initial) setLoading(true)
       const res = await fetch(`${API_ORIGIN}/api/daace/${encodeURIComponent(daaceId)}`)
       if (res.status === 404) {
         setStage('unavailable')
@@ -205,7 +206,7 @@ export const Checkout: React.FC = () => {
   }, [daaceId, clearPoll])
 
   useEffect(() => {
-    fetchDaace()
+    fetchDaace(true)
   }, [fetchDaace])
 
   useEffect(() => {
@@ -510,6 +511,9 @@ export const Checkout: React.FC = () => {
               <div className="text-xs text-[#525B58]">
                 Payment note: <span className="font-mono font-semibold text-[#1C2120]">{daace.public_identity}</span>
               </div>
+              {remainingSeconds !== null && remainingSeconds > 0 && daace.observation_window_ends_at && (
+                <ReceiptVision key={daaceId} daaceId={daaceId} deadline={daace.observation_window_ends_at} />
+              )}
               <div className="text-xs text-[#525B58]">Waiting for genuine bank credit on the allocated receiving account.</div>
             </motion.div>
           )}

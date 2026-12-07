@@ -145,3 +145,80 @@ async def receipt_observation(request: Request, order_id: str, dry_run: bool = F
     except IntegrityError:
         raise HTTPException(409, "Receipt already observed for another checkout") from None
     return observation_result(order_id)
+
+# Explicit, receipt-only DAACE observation. Never authoritative bank evidence.
+import logging
+from checkout import agentic_daace
+from checkout.agentic_login import require_same_origin
+from checkout.agentic_vision import analyze_live_frame
+
+_daace_vision_log = logging.getLogger(__name__)
+_daace_vision_lock = Lock()
+_daace_vision_attempts = deque()
+
+
+def _active_daace_receipt(request, daace_id):
+    if not re.fullmatch(r"daace_[0-9a-f]{40}", daace_id):
+        raise HTTPException(404, "Collection not found")
+    with request.app.state.engine.connect() as conn:
+        instance = agentic_daace.get_daace(conn, daace_id)
+    if not instance:
+        raise HTTPException(404, "Collection not found")
+    deadline = instance.get("observation_window_ends_at")
+    if (instance["terminal"] or instance["state"] not in {"COPIED", "OBSERVING"}
+            or not deadline or deadline <= now()):
+        raise HTTPException(410, "Observation window closed")
+    return instance
+
+
+def _reserve_daace_vision_attempt():
+    with _daace_vision_lock:
+        stamp = time.monotonic()
+        while _daace_vision_attempts and _daace_vision_attempts[0] <= stamp - 60:
+            _daace_vision_attempts.popleft()
+        if len(_daace_vision_attempts) >= 30:
+            raise HTTPException(429, "Vision observation busy")
+        _daace_vision_attempts.append(stamp)
+
+
+@router.post("/api/daace/{daace_id}/vision/receipt")
+async def daace_receipt_vision(request: Request, daace_id: str):
+    require_same_origin(request)
+    if request.headers.get("content-type", "").split(";")[0] not in {"image/png", "image/jpeg", "image/webp"}:
+        raise HTTPException(415, "Unsupported receipt format")
+    expected = await run_in_threadpool(_active_daace_receipt, request, daace_id)
+    _reserve_daace_vision_attempt()
+    if not slots.acquire(blocking=False):
+        raise HTTPException(429, "Vision observation busy")
+    try:
+        data = bytearray()
+        async for chunk in request.stream():
+            if len(data) + len(chunk) > MAX_BYTES:
+                raise HTTPException(413, "Receipt too large")
+            data.extend(chunk)
+        try:
+            analysis = await run_in_threadpool(analyze_live_frame, bytes(data))
+        except ValueError:
+            raise HTTPException(422, "Invalid receipt") from None
+        except (subprocess.SubprocessError, OSError):
+            raise HTTPException(503, "Vision engine unavailable") from None
+    finally:
+        slots.release()
+    # Deadline and active-session recheck after OCR.
+    await run_in_threadpool(_active_daace_receipt, request, daace_id)
+    if analysis.get("sensitive_content"):
+        decision = "SENSITIVE_CONTENT_REJECTED"
+    elif not analysis.get("success"):
+        decision = "SUCCESS_UNCONFIRMED"
+    elif analysis.get("amount_minor") != expected["amount_paise"]:
+        decision = "AMOUNT_UNCONFIRMED"
+    elif not analysis.get("payee") or analysis["payee"].casefold() != expected["receiving_vpa"].casefold():
+        decision = "RECIPIENT_UNCONFIRMED"
+    elif not re.fullmatch(r"[0-9]{12}", analysis.get("reference") or ""):
+        decision = "REFERENCE_UNCONFIRMED"
+    else:
+        decision = "VISUAL_MATCH"
+    # Do not retain images, OCR text, or raw transaction references.
+    _daace_vision_log.info("DAACE_RECEIPT_VISION ref=%s decision=%s", expected["public_identity"], decision)
+    return {"decision": decision, "financially_verified": False,
+            "checkout_changed": False, "media_retained": False}
