@@ -1,5 +1,5 @@
 """Canonical DAACE receipt observations are informational and fail closed."""
-from unittest.mock import Mock
+from unittest.mock import MagicMock, Mock
 import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
@@ -20,7 +20,7 @@ def client(monkeypatch):
     app = FastAPI()
     app.include_router(vision.router)
     # An engine with no transaction/write API: only the read-only lookup is permitted.
-    engine = Mock()
+    engine = MagicMock()
     engine.begin.side_effect = AssertionError("Financial write attempted")
     app.state.engine = engine
     monkeypatch.setattr(vision.agentic_daace, "get_daace", lambda conn, ident: dict(INSTANCE))

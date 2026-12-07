@@ -8,7 +8,6 @@ import { API_ORIGIN } from '../lib/api'
 import { formatINR } from '../lib/format'
 import { HimalayanScene } from '../components/checkout/HimalayanScene'
 import { SecurityEmblem3D } from '../components/checkout/SecurityEmblem3D'
-import { ReceiptVision } from '../components/checkout/ReceiptVision'
 
 interface DaaceInstance {
   id: string
@@ -88,6 +87,8 @@ export const Checkout: React.FC = () => {
   const [amountError, setAmountError] = useState('')
   const chimePlayedRef = useRef(false)
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null)
+  const copiedForJourney = useRef('')
+  const refreshInFlight = useRef(false)
 
   const clearPoll = useCallback(() => {
     if (pollRef.current) {
@@ -153,6 +154,8 @@ export const Checkout: React.FC = () => {
       setLoading(false)
       return
     }
+    if (refreshInFlight.current) return
+    refreshInFlight.current = true
     try {
       if (initial) setLoading(true)
       const res = await fetch(`${API_ORIGIN}/api/daace/${encodeURIComponent(daaceId)}`)
@@ -201,6 +204,7 @@ export const Checkout: React.FC = () => {
       setStage('unavailable')
       setError('Unable to reach DISHA 8.2.')
     } finally {
+      refreshInFlight.current = false
       setLoading(false)
     }
   }, [daaceId, clearPoll])
@@ -216,10 +220,50 @@ export const Checkout: React.FC = () => {
     return () => clearPoll()
   }, [daaceId, stage, fetchDaace, loading, clearPoll])
 
+  // Migrate the legacy browser-return tracker to the canonical DAACE journey.
+  // Visibility signals are observations, never evidence of money movement.
+  useEffect(() => {
+    if (!daaceId || !daace || daace.terminal || !['pay', 'observing'].includes(stage)) return
+    let hidden = false
+    const signal = (event: 'browser_hidden' | 'browser_visible') => {
+      void fetch(`${API_ORIGIN}/api/daace/${encodeURIComponent(daaceId)}/signal`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ event, client_ts: Math.floor(Date.now() / 1000) }),
+        keepalive: true,
+      }).catch(() => {})
+    }
+    const onVisibility = () => {
+      if (copiedForJourney.current !== daaceId) return
+      if (document.visibilityState === 'hidden') {
+        if (!hidden) { hidden = true; signal('browser_hidden') }
+      } else if (hidden) {
+        hidden = false
+        signal('browser_visible')
+        void fetchDaace()
+      }
+    }
+    const onFocus = () => {
+      if (document.visibilityState === 'visible' && copiedForJourney.current === daaceId) {
+        if (hidden) onVisibility()
+        else void fetchDaace()
+      }
+    }
+    document.addEventListener('visibilitychange', onVisibility)
+    window.addEventListener('focus', onFocus)
+    window.addEventListener('pageshow', onFocus)
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility)
+      window.removeEventListener('focus', onFocus)
+      window.removeEventListener('pageshow', onFocus)
+    }
+  }, [daaceId, daace?.terminal, stage, fetchDaace])
+
   const handleCopyUpi = async () => {
     if (!daace?.receiving_vpa || !daaceId) return
     try {
       await navigator.clipboard.writeText(daace.receiving_vpa)
+      copiedForJourney.current = daaceId
       setCopied(true)
       await fetch(`${API_ORIGIN}/api/daace/${encodeURIComponent(daaceId)}/signal`, {
         method: 'POST',
@@ -511,9 +555,6 @@ export const Checkout: React.FC = () => {
               <div className="text-xs text-[#525B58]">
                 Payment note: <span className="font-mono font-semibold text-[#1C2120]">{daace.public_identity}</span>
               </div>
-              {remainingSeconds !== null && remainingSeconds > 0 && daace.observation_window_ends_at && (
-                <ReceiptVision key={daaceId} daaceId={daaceId} deadline={daace.observation_window_ends_at} />
-              )}
               <div className="text-xs text-[#525B58]">Waiting for genuine bank credit on the allocated receiving account.</div>
             </motion.div>
           )}
