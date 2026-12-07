@@ -5,6 +5,7 @@ import { motion, AnimatePresence } from 'framer-motion'
 import { Check, Copy, X, Lock, Sparkles, RefreshCw } from 'lucide-react'
 
 import { API_ORIGIN } from '../lib/api'
+import { startReceiptObservation } from '../lib/receiptVision'
 import { formatINR } from '../lib/format'
 import { HimalayanScene } from '../components/checkout/HimalayanScene'
 import { SecurityEmblem3D } from '../components/checkout/SecurityEmblem3D'
@@ -87,6 +88,11 @@ export const Checkout: React.FC = () => {
   const [amountError, setAmountError] = useState('')
   const chimePlayedRef = useRef(false)
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null)
+  const copiedForJourney = useRef('')
+  const refreshInFlight = useRef(false)
+  const stopVisionRef = useRef<(() => void) | null>(null)
+  const visionAttemptId = useRef('')
+  const [visionStatus, setVisionStatus] = useState('')
 
   const clearPoll = useCallback(() => {
     if (pollRef.current) {
@@ -144,7 +150,7 @@ export const Checkout: React.FC = () => {
     }
   }, [amountInput, startingTest])
 
-  const fetchDaace = useCallback(async () => {
+  const fetchDaace = useCallback(async (initial = false) => {
     if (!daaceId) {
       setStage('verify')
       setDaace(null)
@@ -152,8 +158,10 @@ export const Checkout: React.FC = () => {
       setLoading(false)
       return
     }
+    if (refreshInFlight.current) return
+    refreshInFlight.current = true
     try {
-      setLoading(true)
+      if (initial) setLoading(true)
       const res = await fetch(`${API_ORIGIN}/api/daace/${encodeURIComponent(daaceId)}`)
       if (res.status === 404) {
         setStage('unavailable')
@@ -200,12 +208,13 @@ export const Checkout: React.FC = () => {
       setStage('unavailable')
       setError('Unable to reach DISHA 8.2.')
     } finally {
+      refreshInFlight.current = false
       setLoading(false)
     }
   }, [daaceId, clearPoll])
 
   useEffect(() => {
-    fetchDaace()
+    fetchDaace(true)
   }, [fetchDaace])
 
   useEffect(() => {
@@ -215,10 +224,74 @@ export const Checkout: React.FC = () => {
     return () => clearPoll()
   }, [daaceId, stage, fetchDaace, loading, clearPoll])
 
+  // Migrate the legacy browser-return tracker to the canonical DAACE journey.
+  // Visibility signals are observations, never evidence of money movement.
+  useEffect(() => {
+    if (!daaceId || !daace || daace.terminal || !['pay', 'observing'].includes(stage)) return
+    let hidden = false
+    const signal = (event: 'browser_hidden' | 'browser_visible') => {
+      void fetch(`${API_ORIGIN}/api/daace/${encodeURIComponent(daaceId)}/signal`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ event, client_ts: Math.floor(Date.now() / 1000) }),
+        keepalive: true,
+      }).catch(() => {})
+    }
+    const onVisibility = () => {
+      if (copiedForJourney.current !== daaceId) return
+      if (document.visibilityState === 'hidden') {
+        if (!hidden) { hidden = true; signal('browser_hidden') }
+      } else if (hidden) {
+        hidden = false
+        signal('browser_visible')
+        void fetchDaace()
+      }
+    }
+    const onFocus = () => {
+      if (document.visibilityState === 'visible' && copiedForJourney.current === daaceId) {
+        if (hidden) onVisibility()
+        else void fetchDaace()
+      }
+    }
+    document.addEventListener('visibilitychange', onVisibility)
+    window.addEventListener('focus', onFocus)
+    window.addEventListener('pageshow', onFocus)
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility)
+      window.removeEventListener('focus', onFocus)
+      window.removeEventListener('pageshow', onFocus)
+    }
+  }, [daaceId, daace?.terminal, stage, fetchDaace])
+
+  useEffect(() => {
+    setVisionStatus('')
+    visionAttemptId.current = ''
+    return () => { stopVisionRef.current?.(); stopVisionRef.current = null }
+  }, [daaceId])
+
+  useEffect(() => {
+    if (!['pay', 'observing'].includes(stage) || daace?.terminal) {
+      stopVisionRef.current?.()
+      stopVisionRef.current = null
+    }
+  }, [stage, daace?.terminal])
+
   const handleCopyUpi = async () => {
     if (!daace?.receiving_vpa || !daaceId) return
     try {
-      await navigator.clipboard.writeText(daace.receiving_vpa)
+      const copy = navigator.clipboard.writeText(daace.receiving_vpa)
+      if (daace.observation_window_ends_at && visionAttemptId.current !== daaceId) {
+        visionAttemptId.current = daaceId
+        stopVisionRef.current = startReceiptObservation({
+          daaceId,
+          deadline: daace.observation_window_ends_at,
+          copied: copy,
+          onStatus: setVisionStatus,
+          onObserved: () => { void fetchDaace() },
+        })
+      }
+      await copy
+      copiedForJourney.current = daaceId
       setCopied(true)
       await fetch(`${API_ORIGIN}/api/daace/${encodeURIComponent(daaceId)}/signal`, {
         method: 'POST',
@@ -399,6 +472,7 @@ export const Checkout: React.FC = () => {
                 </div>
               </div>
 
+              <p className="text-[10px] text-[#525B58]">Copy may request optional Vision sharing. Select only a receipt window or tab; never share PINs, OTPs or payment-entry screens. Frames are checked after return. You may cancel and still pay.</p>
               <button
                 type="button"
                 onClick={handleCopyUpi}
@@ -422,6 +496,7 @@ export const Checkout: React.FC = () => {
                 Payment note: <span className="font-mono font-semibold text-[#1C2120]">{daace.public_identity}</span>
               </div>
               <div className="text-xs text-[#525B58]">Receiving resource exclusively allocated to this session.</div>
+              {visionStatus && <p role="status" className="text-xs text-[#525B58]">{visionStatus}</p>}
               <p className="text-xs text-[#525B58]">Awaiting authenticated bank credit.</p>
             </motion.div>
           )}
@@ -472,6 +547,7 @@ export const Checkout: React.FC = () => {
                 <p className="text-xs text-[#1C2120] leading-relaxed">
                   Open any UPI app (Google Pay, PhonePe, Paytm, etc.), pay to:
                 </p>
+                <p className="text-[10px] text-[#525B58]">Copy may request optional Vision sharing. Select only a receipt window or tab; never share PINs, OTPs or payment-entry screens. Frames are checked after return. You may cancel and still pay.</p>
                 <div className="mt-2 flex items-center gap-2 bg-white p-2 rounded-xl border border-[#E5E0D5]">
                   <span className="text-xs font-mono text-[#1C2120] break-all">{daace.receiving_vpa}</span>
                   <button
@@ -510,6 +586,7 @@ export const Checkout: React.FC = () => {
               <div className="text-xs text-[#525B58]">
                 Payment note: <span className="font-mono font-semibold text-[#1C2120]">{daace.public_identity}</span>
               </div>
+              {visionStatus && <p role="status" className="text-xs text-[#525B58]">{visionStatus}</p>}
               <div className="text-xs text-[#525B58]">Waiting for genuine bank credit on the allocated receiving account.</div>
             </motion.div>
           )}
