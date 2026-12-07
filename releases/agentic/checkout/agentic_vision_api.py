@@ -196,9 +196,18 @@ def _trace_key(daace_id):
     return hashlib.sha256(daace_id.encode()).hexdigest()[:24]
 
 
+def _require_daace_vision_origin(request):
+    # The canonical React checkout is hosted on the public website. Its exact
+    # origin is already in the application CORS policy, but not in the login
+    # origin allowlist. Scope this exception to DAACE Vision endpoints only.
+    if request.headers.get("origin") == "https://disha8-2.thenitishkr.in":
+        return
+    require_same_origin(request)
+
+
 @router.post("/api/daace/{daace_id}/vision/diagnostic/{event}", status_code=204)
 def daace_vision_diagnostic(request: Request, daace_id: str, event: str):
-    require_same_origin(request)
+    _require_daace_vision_origin(request)
     if event not in _DIAGNOSTIC_EVENTS or not re.fullmatch(r"daace_[0-9a-f]{40}", daace_id):
         raise HTTPException(404, "Diagnostic unavailable")
     stamp = time.monotonic()
@@ -234,7 +243,7 @@ async def daace_receipt_vision(request: Request, daace_id: str):
 
 
 async def _daace_receipt_vision_impl(request: Request, daace_id: str, trace: str):
-    require_same_origin(request)
+    _require_daace_vision_origin(request)
     if request.headers.get("content-type", "").split(";")[0] not in {"image/png", "image/jpeg", "image/webp"}:
         raise HTTPException(415, "Unsupported receipt format")
     expected = await run_in_threadpool(_active_daace_receipt, request, daace_id)
