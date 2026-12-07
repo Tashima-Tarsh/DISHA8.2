@@ -3209,6 +3209,25 @@ def daace_get(request: Request, daace_id: str):
     return instance
 
 
+class GooglePayDiagnosticInput(BaseModel):
+    tezResponse: str = Field(default="", max_length=8192)
+    signature: str = Field(default="", max_length=160)
+    signatureKeyId: str = Field(default="", max_length=64)
+
+
+@router.post("/daace/{daace_id}/google-pay-response")
+def daace_google_pay_response(request: Request, daace_id: str, item: GooglePayDiagnosticInput):
+    """Read-only diagnostic: authenticate provider response, never settle a payment."""
+    from checkout.google_pay_response import verify_response
+    with request.app.state.engine.connect() as conn:
+        instance = agentic_daace.get_daace(conn, daace_id)
+    if instance is None:
+        raise HTTPException(404, "DAACE not found")
+    return verify_response(item.tezResponse, item.signature, item.signatureKeyId,
+                           vpa=instance["receiving_vpa"], amount_paise=instance["amount_paise"],
+                           reference=instance["public_identity"])
+
+
 @router.post("/daace/{daace_id}/signal", status_code=202)
 def daace_signal(request: Request, daace_id: str, item: DaaceSignalInput):
     """Record a browser journey signal. Server timestamps are authoritative."""

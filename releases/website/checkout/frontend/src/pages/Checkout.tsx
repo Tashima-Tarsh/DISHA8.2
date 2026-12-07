@@ -7,6 +7,7 @@ import { Check, Copy, X, Lock, Sparkles, RefreshCw } from 'lucide-react'
 import { API_ORIGIN } from '../lib/api'
 import { startReceiptObservation } from '../lib/receiptVision'
 import { formatINR } from '../lib/format'
+import { GooglePayResponseLab } from '../components/checkout/GooglePayResponseLab'
 import { HimalayanScene } from '../components/checkout/HimalayanScene'
 import { SecurityEmblem3D } from '../components/checkout/SecurityEmblem3D'
 
@@ -73,6 +74,7 @@ export const Checkout: React.FC = () => {
   const navigate = useNavigate()
   const { orderId: routeDaaceId } = useParams<{ orderId: string }>()
   const queryDaaceId = new URLSearchParams(window.location.search).get('daace')
+  const googlePayLab = new URLSearchParams(window.location.search).get('gpay_lab') === '1'
   const daaceId = routeDaaceId || queryDaaceId || ''
 
   const [daace, setDaace] = useState<DaaceInstance | null>(null)
@@ -142,7 +144,7 @@ export const Checkout: React.FC = () => {
       if (!/^\/checkout\/daace_[0-9a-f]{40}$/.test(data.checkout_path)) throw new Error('Invalid checkout link.')
       setStage('verify')
       setDaace(null)
-      navigate(data.checkout_path, { replace: true })
+      navigate(data.checkout_path + (googlePayLab ? '?gpay_lab=1' : ''), { replace: true })
     } catch (error) {
       setError(error instanceof Error ? error.message : 'Test checkout unavailable.')
     } finally {
@@ -335,6 +337,7 @@ export const Checkout: React.FC = () => {
       <HimalayanScene celebrating={stage === 'certified'} />
 
       <div className="relative z-10 w-full max-w-[420px]">
+        {googlePayLab && daace && <GooglePayResponseLab key={daace.id} session={daace} active={stage === 'observing' && remainingSeconds !== null && remainingSeconds > 0} />}
         <AnimatePresence mode="wait">
           {/* LOADING */}
           {loading && (
