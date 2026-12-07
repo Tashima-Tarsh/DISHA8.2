@@ -110,3 +110,34 @@ def test_server_trace_has_no_private_receipt_fields(client, caplog):
     assert client.post(PATH, headers=dict(HEADERS, origin="https://example.invalid"), content=b"x").status_code == 403
     assert "DAACE_VISION_REJECTED" in caplog.text
     assert "status=403" in caplog.text
+
+
+def test_canonical_react_origin_with_production_allowlist(client, monkeypatch, caplog):
+    monkeypatch.setenv("AGENTIC_LOGIN_ALLOWED_ORIGINS",
+                       "https://superadmin.disha8-2.thenitishkr.in,"
+                       "https://merchant.disha8-2.thenitishkr.in,"
+                       "https://checkout.disha8-2.thenitishkr.in")
+    headers = dict(HEADERS, origin="https://disha8-2.thenitishkr.in")
+    diagnostic = f"/api/daace/{ID}/vision/diagnostic/VISION_TRIGGERED"
+    vision._diagnostic_times.clear()
+    vision._diagnostic_seen.clear()
+    try:
+        assert client.post(diagnostic, headers=headers).status_code == 204
+        assert "event=VISION_TRIGGERED" in caplog.text
+        result = client.post(PATH, headers=headers, content=b"fixture")
+        assert result.status_code == 200
+        assert result.json()["decision"] == "VISUAL_MATCH"
+        assert result.json()["financially_verified"] is False
+        for origin in ("https://disha8-2.thenitishkr.in.evil.invalid",
+                       "http://disha8-2.thenitishkr.in", "null", ""):
+            invalid = dict(HEADERS, origin=origin)
+            assert client.post(diagnostic, headers=invalid).status_code == 403
+            assert client.post(PATH, headers=invalid, content=b"x").status_code == 403
+        # The existing shared login guard is deliberately not broadened.
+        from types import SimpleNamespace
+        with pytest.raises(HTTPException) as exc:
+            vision.require_same_origin(SimpleNamespace(method="POST", headers=headers))
+        assert exc.value.status_code == 403
+    finally:
+        vision._diagnostic_times.clear()
+        vision._diagnostic_seen.clear()
