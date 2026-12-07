@@ -3,22 +3,23 @@
 Canonical frontend: React checkout under releases/website/checkout/frontend.
 Canonical backend: releases/agentic/checkout.
 
-The existing Copy UPI ID and payment journey are unchanged. Successful copy arms
-browser visibility tracking. Leaving and returning records browser_hidden and
-browser_visible signals and triggers a fresh DAACE status request. Normal polling
-continues without replacing the checkout with its loading screen on every tick.
+The existing Copy UPI ID and payment journey are retained. Copy starts the
+browser's optional permission chooser synchronously with the existing click.
+A payer can decline. Full-monitor sharing is rejected; select only a receipt
+window or tab without sensitive information. No new manual receipt-upload or
+preview step has been added. The disclosed, permissioned capture loop starts
+only after the browser leaves and returns to focus, never while it is hidden
+or unfocused. A single request is in flight at a time, with 2.5-second checks,
+the existing DAACE deadline, and cleanup on match, sensitive-content rejection,
+another loss of focus, navigation, revocation, or terminal state.
 
-The DAACE-bound receipt Vision endpoint reuses the existing OCR and strict
-amount, recipient and reference checks. It rejects expired sessions and private
-content, and records only a minimal observation verdict. It cannot mark a
-payer-controlled image as financially verified or dispatch a payment-success
-callback.
+Browser-return signals and status polling continue. The DAACE-bound receipt
+Vision endpoint reuses existing OCR and exact amount, recipient and reference
+checks. The minimal observation verdict is not financial verification.
+No raw media, raw OCR or raw reference is retained by the endpoint.
+Independent authenticated bank confirmation still controls settlement.
 
-No receipt selection, upload, extra UI or capture before payment is introduced
-by this migration. The frontend does not send receipt frames automatically.
-The original getDisplayMedia acquisition is blocked on browsers lacking the API;
-where supported it requires a browser permission prompt and user activation.
-Copying text does not authorize screen capture. A usable, consented receipt
-source must be established before the endpoint can be exercised by live checkout.
-This is a partial migration, not a complete observer-free payment solution.
-CI success does not establish external Android app visibility or payment settlement.
+This is not proof of Android external application capture. getDisplayMedia
+requires browser support, user activation and the browser's permission chooser.
+Unsupported or denied capture leaves the existing payment flow available.
+CI and an actual supported-browser payment test must validate this migration.

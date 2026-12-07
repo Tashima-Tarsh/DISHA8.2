@@ -5,6 +5,7 @@ import { motion, AnimatePresence } from 'framer-motion'
 import { Check, Copy, X, Lock, Sparkles, RefreshCw } from 'lucide-react'
 
 import { API_ORIGIN } from '../lib/api'
+import { startReceiptObservation } from '../lib/receiptVision'
 import { formatINR } from '../lib/format'
 import { HimalayanScene } from '../components/checkout/HimalayanScene'
 import { SecurityEmblem3D } from '../components/checkout/SecurityEmblem3D'
@@ -89,6 +90,9 @@ export const Checkout: React.FC = () => {
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null)
   const copiedForJourney = useRef('')
   const refreshInFlight = useRef(false)
+  const stopVisionRef = useRef<(() => void) | null>(null)
+  const visionAttemptId = useRef('')
+  const [visionStatus, setVisionStatus] = useState('')
 
   const clearPoll = useCallback(() => {
     if (pollRef.current) {
@@ -259,10 +263,34 @@ export const Checkout: React.FC = () => {
     }
   }, [daaceId, daace?.terminal, stage, fetchDaace])
 
+  useEffect(() => {
+    setVisionStatus('')
+    visionAttemptId.current = ''
+    return () => { stopVisionRef.current?.(); stopVisionRef.current = null }
+  }, [daaceId])
+
+  useEffect(() => {
+    if (!['pay', 'observing'].includes(stage) || daace?.terminal) {
+      stopVisionRef.current?.()
+      stopVisionRef.current = null
+    }
+  }, [stage, daace?.terminal])
+
   const handleCopyUpi = async () => {
     if (!daace?.receiving_vpa || !daaceId) return
     try {
-      await navigator.clipboard.writeText(daace.receiving_vpa)
+      const copy = navigator.clipboard.writeText(daace.receiving_vpa)
+      if (daace.observation_window_ends_at && visionAttemptId.current !== daaceId) {
+        visionAttemptId.current = daaceId
+        stopVisionRef.current = startReceiptObservation({
+          daaceId,
+          deadline: daace.observation_window_ends_at,
+          copied: copy,
+          onStatus: setVisionStatus,
+          onObserved: () => { void fetchDaace() },
+        })
+      }
+      await copy
       copiedForJourney.current = daaceId
       setCopied(true)
       await fetch(`${API_ORIGIN}/api/daace/${encodeURIComponent(daaceId)}/signal`, {
@@ -444,6 +472,7 @@ export const Checkout: React.FC = () => {
                 </div>
               </div>
 
+              <p className="text-[10px] text-[#525B58]">Copy may request optional Vision sharing. Select only a receipt window or tab; never share PINs, OTPs or payment-entry screens. Frames are checked after return. You may cancel and still pay.</p>
               <button
                 type="button"
                 onClick={handleCopyUpi}
@@ -467,6 +496,7 @@ export const Checkout: React.FC = () => {
                 Payment note: <span className="font-mono font-semibold text-[#1C2120]">{daace.public_identity}</span>
               </div>
               <div className="text-xs text-[#525B58]">Receiving resource exclusively allocated to this session.</div>
+              {visionStatus && <p role="status" className="text-xs text-[#525B58]">{visionStatus}</p>}
               <p className="text-xs text-[#525B58]">Awaiting authenticated bank credit.</p>
             </motion.div>
           )}
@@ -517,6 +547,7 @@ export const Checkout: React.FC = () => {
                 <p className="text-xs text-[#1C2120] leading-relaxed">
                   Open any UPI app (Google Pay, PhonePe, Paytm, etc.), pay to:
                 </p>
+                <p className="text-[10px] text-[#525B58]">Copy may request optional Vision sharing. Select only a receipt window or tab; never share PINs, OTPs or payment-entry screens. Frames are checked after return. You may cancel and still pay.</p>
                 <div className="mt-2 flex items-center gap-2 bg-white p-2 rounded-xl border border-[#E5E0D5]">
                   <span className="text-xs font-mono text-[#1C2120] break-all">{daace.receiving_vpa}</span>
                   <button
@@ -555,6 +586,7 @@ export const Checkout: React.FC = () => {
               <div className="text-xs text-[#525B58]">
                 Payment note: <span className="font-mono font-semibold text-[#1C2120]">{daace.public_identity}</span>
               </div>
+              {visionStatus && <p role="status" className="text-xs text-[#525B58]">{visionStatus}</p>}
               <div className="text-xs text-[#525B58]">Waiting for genuine bank credit on the allocated receiving account.</div>
             </motion.div>
           )}
