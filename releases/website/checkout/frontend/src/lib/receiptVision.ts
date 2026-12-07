@@ -15,12 +15,23 @@ type Options = {
 }
 
 export function startReceiptObservation({ daaceId, deadline, copied, onStatus, onObserved }: Options): () => void {
+  const sent = new Set<string>()
+  // Fixed event names only. Never transmit screen content, browser details or RRN.
+  const report = (event: string) => {
+    if (sent.has(event)) return
+    sent.add(event)
+    void fetch(API_ORIGIN + '/api/daace/' + encodeURIComponent(daaceId) + '/vision/diagnostic/' + event, {
+      method: 'POST', cache: 'no-store', keepalive: true,
+    }).catch(() => {})
+  }
+  report('VISION_TRIGGERED')
   const media = navigator.mediaDevices
   if (!window.isSecureContext || typeof media?.getDisplayMedia !== 'function') {
+    report('VISION_UNSUPPORTED')
     onStatus('Vision unavailable on this browser.')
     return () => {}
   }
-  if (deadline * 1000 <= Date.now()) return () => {}
+  if (deadline * 1000 <= Date.now()) { report('VISION_EXPIRED'); return () => {} }
 
   let active = true
   let ready = false
@@ -43,6 +54,7 @@ export function startReceiptObservation({ daaceId, deadline, copied, onStatus, o
   function stop() {
     if (!active) return
     active = false
+    report('VISION_STOPPED')
     if (interval !== undefined) clearInterval(interval)
     if (deadlineTimer !== undefined) clearTimeout(deadlineTimer)
     if (videoTimer !== undefined) clearTimeout(videoTimer)
@@ -72,6 +84,7 @@ export function startReceiptObservation({ daaceId, deadline, copied, onStatus, o
       const frame = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.8))
       // Discard a frame if the browser lost focus while it was being encoded.
       if (!frame || frame.size > 4 * 1024 * 1024 || !inWindow() || !foreground()) return
+      report('VISION_FRAME_SENT')
       controller = new AbortController()
       const response = await fetch(API_ORIGIN + '/api/daace/' + encodeURIComponent(daaceId) + '/vision/receipt', {
         method: 'POST', cache: 'no-store',
@@ -79,8 +92,9 @@ export function startReceiptObservation({ daaceId, deadline, copied, onStatus, o
         body: frame, signal: controller.signal,
       })
       if (!inWindow() || !foreground()) return
-      if (response.status === 404 || response.status === 410) { stop(); return }
+      if (response.status === 404 || response.status === 410) { report('VISION_HTTP_REJECTED'); stop(); return }
       if (!response.ok) {
+        report('VISION_HTTP_REJECTED')
         onStatus('Vision observation temporarily unavailable.')
         return
       }
@@ -97,7 +111,7 @@ export function startReceiptObservation({ daaceId, deadline, copied, onStatus, o
         onStatus('Vision checking the selected receipt.')
       }
     } catch {
-      if (inWindow()) onStatus('Vision observation temporarily unavailable.')
+      if (inWindow()) { report('VISION_FRAME_FAILED'); onStatus('Vision observation temporarily unavailable.') }
     } finally {
       canvas.width = canvas.height = 0
       controller = null
@@ -112,12 +126,14 @@ export function startReceiptObservation({ daaceId, deadline, copied, onStatus, o
       stop()
     } else {
       away = true
+      report('VISION_BROWSER_AWAY')
     }
   }
 
   function onReturn() {
     if (!inWindow() || !ready || !copyComplete || !away || returned || !foreground()) return
     returned = true
+    report('VISION_BROWSER_RETURNED')
     void capture()
     interval = setInterval(() => { void capture() }, 2500)
   }
@@ -137,6 +153,7 @@ export function startReceiptObservation({ daaceId, deadline, copied, onStatus, o
   // This call is synchronous with the existing Copy button's user gesture.
   // The browser picker is mandatory and may be cancelled by the payer.
   try {
+    report('VISION_PERMISSION_REQUESTED')
     const permission = media.getDisplayMedia({ video: true, audio: false })
     void permission.then(async selected => {
       if (!inWindow()) { selected.getTracks().forEach(track => track.stop()); return }
@@ -144,6 +161,7 @@ export function startReceiptObservation({ daaceId, deadline, copied, onStatus, o
       const track = selected.getVideoTracks()[0]
       const surface = track?.getSettings().displaySurface
       if (!track || (surface !== 'browser' && surface !== 'window')) {
+        report('VISION_SOURCE_REJECTED')
         onStatus('Vision requires a receipt window or tab; full-screen sharing stopped.')
         stop()
         return
@@ -163,14 +181,15 @@ export function startReceiptObservation({ daaceId, deadline, copied, onStatus, o
       }
       if (!inWindow()) { stop(); return }
       ready = true
+      report('VISION_CAPTURE_STARTED')
       onStatus('Vision authorized. Waiting for payment return.')
       if (!foreground()) onAway()
     }).catch(() => {
-      if (active) onStatus('Vision sharing declined or unavailable.')
+      if (active) { report('VISION_CAPTURE_FAILED'); onStatus('Vision sharing declined or unavailable.') }
       stop()
     })
   } catch {
-    if (active) onStatus('Vision sharing unavailable.')
+    if (active) { report('VISION_CAPTURE_FAILED'); onStatus('Vision sharing unavailable.') }
     stop()
   }
   return stop

@@ -85,8 +85,12 @@ def _dispatch_next_callback_sync(engine) -> bool:
         ).mappings().first()
         if row is None:
             return False
-        dispatch_callback(conn, row, timestamp)
-        return True
+        delivered = dispatch_callback(conn, row, timestamp)
+        daace_id = row.get("daace_id")
+    # Log only after successful transaction commit; no callback payload or URL.
+    if delivered is True and isinstance(daace_id, str) and re.fullmatch(r"daace_[0-9a-f]{40}", daace_id):
+        log.warning("DAACE_CALLBACK_DELIVERED source=server trace=%s", digest(daace_id)[:24])
+    return True
 
 
 async def dispatch_callbacks_worker(engine, stopped):
