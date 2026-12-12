@@ -7,6 +7,7 @@ import { Check, Copy, X, Lock, Sparkles, RefreshCw } from 'lucide-react'
 import { API_ORIGIN } from '../lib/api'
 import { startReceiptObservation } from '../lib/receiptVision'
 import { formatINR } from '../lib/format'
+import { buildDirectUpiUri } from '../lib/directUpiUri'
 import { HimalayanScene } from '../components/checkout/HimalayanScene'
 import { SecurityEmblem3D } from '../components/checkout/SecurityEmblem3D'
 
@@ -79,6 +80,7 @@ export const Checkout: React.FC = () => {
   const [stage, setStage] = useState<DaaceStage>('verify')
   const [copied, setCopied] = useState(false)
   const [qr, setQr] = useState('')
+  const [qrError, setQrError] = useState(false)
   const [clock, setClock] = useState(Date.now())
   useEffect(() => { const timer = setInterval(() => setClock(Date.now()), 1000); return () => clearInterval(timer) }, [])
   const [error, setError] = useState('')
@@ -311,9 +313,13 @@ export const Checkout: React.FC = () => {
   useEffect(() => {
     let active = true
     setQr('')
+    setQrError(false)
     if (daace?.receiving_vpa && daace.observation_window_ends_at) {
-      const uri = 'upi://pay?' + new URLSearchParams({ pa: daace.receiving_vpa, am: (daace.amount_paise / 100).toFixed(2), cu: 'INR', tn: daace.public_identity }).toString()
-      QRCode.toDataURL(uri, { width: 220, margin: 2 }).then(value => { if (active) setQr(value) }).catch(() => {})
+      const { receiving_vpa, amount_paise, public_identity } = daace
+      void Promise.resolve().then(() => buildDirectUpiUri(receiving_vpa, amount_paise, public_identity))
+        .then(uri => QRCode.toDataURL(uri, { width: 220, margin: 2, errorCorrectionLevel: 'H' }))
+        .then(value => { if (active) setQr(value) })
+        .catch(() => { if (active) setQrError(true) })
     }
     return () => { active = false }
   }, [daace?.receiving_vpa, daace?.amount_paise, daace?.public_identity, daace?.observation_window_ends_at])
@@ -536,6 +542,7 @@ export const Checkout: React.FC = () => {
                 </div>
               </div>
 
+              {qrError && <p role="status" className="text-xs text-[#525B58]">QR unavailable. Use the exact payment details below.</p>}
               {qr && (
                 <div className="flex flex-col items-center gap-2">
                   <img src={qr} alt="Scan to pay via UPI" className="w-36 h-36 rounded-xl bg-white shadow-sm" />
