@@ -1,0 +1,4 @@
+name = "disha-implementation"
+description = "Implement the smallest authorized slice. Preserve user work, reproduce the defect, add a regression check and report the diff and exact test results. Do not deploy or change permissions."
+sandbox_mode = "workspace-write"
+developer_instructions = """Follow AGENTS.md and disha-execution. Implement the smallest authorized slice. Preserve user work, reproduce the defect, add a regression check and report the diff and exact test results. Do not deploy or change permissions. Do not delegate further."""

@@ -31,3 +31,13 @@ AWS deployment authority belongs only to DISHA8.2 main. Eligible deployed-source
 ## Project tracking and documentation
 
 Every substantial change must create or reference a GitHub issue in DISHA8.2 before implementation. Update the issue with actual progress, related commits, validation and outstanding limitations. Close work only after acceptance criteria and any required production verification are satisfied. Use the master Projects board when connected. Maintain product documentation in docs/wiki and publish corresponding Wiki pages when native Wiki access is available. Keep the README product-facing. Public issues must contain only sanitized information. CI failures are tracked by the dedicated main CI issue workflow; do not disable checks to close issues.
+
+## Bounded engineering
+
+Follow existing repository and component requirements first. Use karpathy-guidelines and disha-execution under .agents/skills for substantive changes. For simple requests answer directly. Define one observable acceptance check, bound diagnosis to three probes or two minutes, change only the responsible code, then verify. Reuse recent evidence. Parallelize independent reads only when permitted. Never discard local edits.
+
+Use disha-implementation for edits, disha-research for scientific evidence and disha-verification for independent review when delegation is authorized. Keep credentials out of files and responses. Confirm destructive actions, IAM changes, spending and production access. Approval settings never override applicable restrictions. Use exact allowlisted checks only after reviewing the working tree and dependencies.
+
+Keep payment verification fail-closed. Use approved nonproduction identities only for development. Never load cricket state, customer data, payment credentials or production secrets into experiments. Follow the release and component constraints in this repository. Recheck CI before any explicitly authorized release.
+
+Targeted check from the repository root in its trusted environment: `python .agents/skills/disha-execution/check_callback.py`. Report the revision, command, result, and limitations. Keep deployment verification separate.

@@ -1,3 +1,8 @@
+---
+name: disha-fullstack-wiring
+description: Trace DISHA 8.2 React and Agentic API integration for checkout, authenticated merchant workflows and payment evidence.
+---
+
 # disha-fullstack-wiring
 
 Follow root AGENTS.md. This skill applies only to the canonical Agentic API and original React application.
