@@ -1,0 +1,151 @@
+{
+  "$schema": "https://app.kilo.ai/config.json",
+  "permission": {
+    "*": "ask",
+    "read": {
+      "*": "ask",
+      "AGENTS.md": "allow",
+      "**/AGENTS.md": "allow",
+      ".agents/skills/**": "allow",
+      "releases/agentic/checkout/tests/*.py": "allow",
+      "**/.env*": "deny",
+      "**/.aws/**": "deny",
+      "**/*.pem": "deny"
+    },
+    "skill": {
+      "*": "ask",
+      "disha-execution": "allow",
+      "karpathy-guidelines": "allow"
+    },
+    "bash": {
+      "*": "ask",
+      "git status --short": "allow",
+      "git diff --check": "allow",
+      "git diff --stat": "allow",
+      "git rev-parse HEAD": "allow",
+      "git branch --show-current": "allow",
+      "git reset *": "ask",
+      "git clean *": "ask",
+      "git push *": "ask",
+      "aws *": "ask",
+      "python .agents/skills/disha-execution/check_callback.py": "allow"
+    },
+    "edit": "ask",
+    "external_directory": "ask",
+    "doom_loop": "ask"
+  },
+  "agent": {
+    "disha-implementation": {
+      "mode": "primary",
+      "description": "Implement the smallest authorized slice. Preserve user work, reproduce the defect, add a regression check and report the diff and exact test results. Do not deploy or change permissions.",
+      "prompt": "Follow AGENTS.md and disha-execution. Implement the smallest authorized slice. Preserve user work, reproduce the defect, add a regression check and report the diff and exact test results. Do not deploy or change permissions. Do not delegate further.",
+      "permission": {
+        "*": "ask",
+        "read": {
+          "*": "ask",
+          "AGENTS.md": "allow",
+          "**/AGENTS.md": "allow",
+          ".agents/skills/**": "allow",
+          "releases/agentic/checkout/tests/*.py": "allow",
+          "**/.env*": "deny",
+          "**/.aws/**": "deny",
+          "**/*.pem": "deny"
+        },
+        "skill": {
+          "*": "ask",
+          "disha-execution": "allow",
+          "karpathy-guidelines": "allow"
+        },
+        "bash": {
+          "*": "ask",
+          "git status --short": "allow",
+          "git diff --check": "allow",
+          "git diff --stat": "allow",
+          "git rev-parse HEAD": "allow",
+          "git branch --show-current": "allow",
+          "git reset *": "ask",
+          "git clean *": "ask",
+          "git push *": "ask",
+          "aws *": "ask",
+          "python .agents/skills/disha-execution/check_callback.py": "allow"
+        },
+        "edit": "ask",
+        "external_directory": "ask",
+        "doom_loop": "ask",
+        "task": "deny"
+      }
+    },
+    "disha-research": {
+      "mode": "subagent",
+      "description": "Investigate primary evidence read-only. Specify a falsifiable hypothesis, data timestamps, leakage controls, matched baseline, budget and uncertainty. No training, writes, paid services or promotion.",
+      "prompt": "Follow AGENTS.md and disha-execution. Investigate primary evidence read-only. Specify a falsifiable hypothesis, data timestamps, leakage controls, matched baseline, budget and uncertainty. No training, writes, paid services or promotion. Do not delegate further.",
+      "permission": {
+        "*": "ask",
+        "read": {
+          "*": "ask",
+          "AGENTS.md": "allow",
+          "**/AGENTS.md": "allow",
+          ".agents/skills/**": "allow",
+          "releases/agentic/checkout/tests/*.py": "allow",
+          "**/.env*": "deny",
+          "**/.aws/**": "deny",
+          "**/*.pem": "deny"
+        },
+        "skill": {
+          "*": "ask",
+          "disha-execution": "allow",
+          "karpathy-guidelines": "allow"
+        },
+        "bash": {
+          "*": "deny",
+          "git status --short": "allow",
+          "git diff --check": "allow",
+          "git diff --stat": "allow",
+          "git rev-parse HEAD": "allow",
+          "git branch --show-current": "allow"
+        },
+        "edit": "deny",
+        "external_directory": "ask",
+        "doom_loop": "ask",
+        "task": "deny",
+        "mcp": "deny"
+      }
+    },
+    "disha-verification": {
+      "mode": "subagent",
+      "description": "Independently inspect the final diff and acceptance criteria. Reproduce checks with safe read-only tools and look for negative cases, leaks and false success. Report findings by severity with evidence. Do not repair or approve your own work.",
+      "prompt": "Follow AGENTS.md and disha-execution. Independently inspect the final diff and acceptance criteria. Reproduce checks with safe read-only tools and look for negative cases, leaks and false success. Report findings by severity with evidence. Do not repair or approve your own work. Do not delegate further.",
+      "permission": {
+        "*": "ask",
+        "read": {
+          "*": "ask",
+          "AGENTS.md": "allow",
+          "**/AGENTS.md": "allow",
+          ".agents/skills/**": "allow",
+          "releases/agentic/checkout/tests/*.py": "allow",
+          "**/.env*": "deny",
+          "**/.aws/**": "deny",
+          "**/*.pem": "deny"
+        },
+        "skill": {
+          "*": "ask",
+          "disha-execution": "allow",
+          "karpathy-guidelines": "allow"
+        },
+        "bash": {
+          "*": "deny",
+          "git status --short": "allow",
+          "git diff --check": "allow",
+          "git diff --stat": "allow",
+          "git rev-parse HEAD": "allow",
+          "git branch --show-current": "allow"
+        },
+        "edit": "deny",
+        "external_directory": "ask",
+        "doom_loop": "ask",
+        "task": "deny",
+        "mcp": "deny"
+      }
+    }
+  }
+}

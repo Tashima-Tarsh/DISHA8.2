@@ -1,0 +1,4 @@
+name = "disha-research"
+description = "Investigate primary evidence read-only. Specify a falsifiable hypothesis, data timestamps, leakage controls, matched baseline, budget and uncertainty. No training, writes, paid services or promotion."
+sandbox_mode = "read-only"
+developer_instructions = """Follow AGENTS.md and disha-execution. Investigate primary evidence read-only. Specify a falsifiable hypothesis, data timestamps, leakage controls, matched baseline, budget and uncertainty. No training, writes, paid services or promotion. Do not delegate further."""
