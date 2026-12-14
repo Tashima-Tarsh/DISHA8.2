@@ -3,6 +3,7 @@ import { useParams } from 'react-router-dom'
 import QRCode from 'qrcode'
 import { API_ORIGIN } from '../lib/api'
 import { formatINR } from '../lib/format'
+import { buildDirectUpiUri } from '../lib/directUpiUri'
 
 interface Order {
   amount_minor: number
@@ -16,6 +17,7 @@ export function ReferenceCheckout() {
   const { orderId } = useParams()
   const [order, setOrder] = useState<Order | null>(null)
   const [qr, setQr] = useState('')
+  const [qrError, setQrError] = useState(false)
   const [error, setError] = useState('')
   const [copied, setCopied] = useState(false)
 
@@ -56,14 +58,13 @@ export function ReferenceCheckout() {
   useEffect(() => {
     let active = true
     setQr('')
+    setQrError(false)
     setCopied(false)
     if (status === 'PENDING' && upiId && amount && reference) {
-      const uri = 'upi://pay?' + new URLSearchParams({
-        pa: upiId, am: (amount / 100).toFixed(2), cu: 'INR', tn: reference,
-      }).toString()
-      void QRCode.toDataURL(uri, { width: 220, margin: 2 }).then(data => {
-        if (active) setQr(data)
-      }).catch(() => {})
+      void Promise.resolve().then(() => buildDirectUpiUri(upiId, amount, reference))
+        .then(uri => QRCode.toDataURL(uri, { width: 220, margin: 2, errorCorrectionLevel: 'H' }))
+        .then(data => { if (active) setQr(data) })
+        .catch(() => { if (active) setQrError(true) })
     }
     return () => { active = false }
   }, [upiId, amount, reference, status])
@@ -79,6 +80,7 @@ export function ReferenceCheckout() {
         {status === 'PENDING' && order && <>
           <p className="text-2xl font-bold">{formatINR(order.amount_minor)}</p>
           {qr && <img src={qr} className="mx-auto w-44 h-44" alt="Scan this UPI payment QR" />}
+          {qrError && <p role="status">QR unavailable. Use the exact payment details below.</p>}
           <button type="button" className="underline" onClick={() => {
             void navigator.clipboard.writeText(order.upi_id).then(() => setCopied(true)).catch(() => setCopied(false))
           }}>{copied ? 'UPI ID copied' : 'Copy UPI ID'} ({order.upi_id})</button>
