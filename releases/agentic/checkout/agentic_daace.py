@@ -519,6 +519,10 @@ def reconcile_late_evidence(conn: Connection, evidence_id: str) -> Optional[dict
         return None
 
     daace = eligible[0]
+    # Historical credit cannot belong to a collection created after the credit.
+    # Preserve it as unassigned evidence, without blocking a new checkout.
+    if bank_ts < daace["created_at"]:
+        return None
     daace_id = daace["id"]
 
     # Bind the evidence to this DAACE and mark it for reconciliation.

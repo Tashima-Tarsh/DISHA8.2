@@ -654,6 +654,30 @@ def test_late_authentic_evidence_transitions_to_reconciliation(daace_engine):
     assert inst["rrn_consumed"] is True
 
 
+def test_historical_credit_cannot_block_new_checkout(daace_engine):
+    """A historical same-amount bank email must not claim a new DAACE."""
+    engine, m_id, acc_id = daace_engine
+    base_ts = int(time.time()) - 100
+    with engine.begin() as conn:
+        d = _setup_observing_daace(conn, m_id, acc_id, 100, base_ts)
+        evidence_id = _ingest(conn, acc_id, 100, "262626262626", base_ts,
+                              bank_offset=-172800, ingestion_offset=5)
+        assert agentic_daace.attempt_deterministic_match(conn, evidence_id) is None
+        evidence = conn.execute(select(daace_bank_evidence).where(
+            daace_bank_evidence.c.id == evidence_id)).mappings().one()
+        assert evidence["matched_daace_id"] is None
+        assert not evidence["consumed"]
+        inst = agentic_daace.get_daace(conn, d["id"])
+        assert inst["state"] == "OBSERVING"
+        assert inst["bank_rrn"] is None
+        assert not inst["financially_verified"]
+        agentic_daace.expire_timeouts(conn, now_ts=base_ts + 61)
+        assert agentic_daace.active_owner(conn, acc_id) is None
+        fresh = agentic_daace.create_daace(
+            conn, merchant_id=m_id, account_id=acc_id, amount_paise=100)
+        assert fresh["id"] != d["id"]
+
+
 def test_late_evidence_ambiguous_not_assigned(daace_engine):
     """Late credit for the same account+amount with two eligible DAACEs
     must not be arbitrarily assigned (ambiguous correlation)."""
